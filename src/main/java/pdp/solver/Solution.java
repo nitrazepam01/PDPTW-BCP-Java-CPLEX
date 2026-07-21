@@ -1,0 +1,136 @@
+package pdp.solver;
+
+import pdp.data.*;
+
+import java.util.*;
+
+/**
+ * A PDPTW solution containing a set of vehicle tours.
+ * Extended to track Branch-and-Price and cut statistics.
+ */
+public class Solution {
+    private final PDPTWInstance instance;
+    private final List<PdpTour> tours;
+    private final double totalCost;
+    private final int numVehicles;
+    private final int columnGenIterations;
+    private final int totalColumns;
+    private final int numCuts;
+    private final int branchNodesExplored;
+    private final double solveTime;
+
+    public Solution(PDPTWInstance instance, List<PdpTour> tours,
+                    double totalCost, int numVehicles,
+                    int columnGenIterations, int totalColumns,
+                    double solveTime) {
+        this(instance, tours, totalCost, numVehicles,
+                columnGenIterations, totalColumns, solveTime, 0, 0);
+    }
+
+    public Solution(PDPTWInstance instance, List<PdpTour> tours,
+                    double totalCost, int numVehicles,
+                    int columnGenIterations, int totalColumns,
+                    double solveTime,
+                    int numCuts, int branchNodesExplored) {
+        this.instance = instance;
+        this.tours = new ArrayList<>(tours);
+        this.totalCost = totalCost;
+        this.numVehicles = numVehicles;
+        this.columnGenIterations = columnGenIterations;
+        this.totalColumns = totalColumns;
+        this.solveTime = solveTime;
+        this.numCuts = numCuts;
+        this.branchNodesExplored = branchNodesExplored;
+    }
+
+    // === Getters ===
+
+    public List<PdpTour> getTours() { return tours; }
+    public double getTotalCost() { return totalCost; }
+    public int getNumVehicles() { return numVehicles; }
+    public double getSolveTime() { return solveTime; }
+    public int getNumCuts() { return numCuts; }
+    public int getBranchNodesExplored() { return branchNodesExplored; }
+
+    /**
+     * Check if the solution covers all requests exactly once (each request's
+     * pickup and delivery appear exactly once in the whole solution).
+     */
+    public boolean isFeasible() {
+        Set<Integer> pickups = new HashSet<>();
+        Set<Integer> deliveries = new HashSet<>();
+        for (PdpTour tour : tours) {
+            for (int node : tour.getNodeSequence()) {
+                if (node <= 0 || node >= instance.getNumNodes() - 1) continue;
+                if (!instance.isPickup(node) && !instance.isDelivery(node)) continue;
+                int reqId = instance.getRequestId(node);
+                if (instance.isPickup(node)) {
+                    if (!pickups.add(reqId)) return false;   // duplicate pickup
+                } else {
+                    if (!deliveries.add(reqId)) return false; // duplicate delivery
+                }
+            }
+        }
+        Set<Integer> served = new HashSet<>(pickups);
+        served.retainAll(deliveries);
+        return served.size() == instance.getNumRequests();
+    }
+
+    @Override
+    public String toString() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("============================================\n");
+        sb.append("PDPTW SOLUTION\n");
+        sb.append("============================================\n");
+        sb.append(String.format("Instance: %s%n", instance.getName()));
+        sb.append(String.format("Requests: %d%n", instance.getNumRequests()));
+        sb.append(String.format("Total Cost: %.4f%n", totalCost));
+        sb.append(String.format("Vehicles Used: %d / %d%n", numVehicles, instance.getNumVehicles()));
+        sb.append(String.format("CG Iterations: %d%n", columnGenIterations));
+        sb.append(String.format("Total Columns: %d%n", totalColumns));
+        sb.append(String.format("SR Cuts Added: %d%n", numCuts));
+        sb.append(String.format("B&B Nodes Explored: %d%n", branchNodesExplored));
+        sb.append(String.format("Solve Time: %.2f s%n", solveTime));
+        sb.append(String.format("Feasible: %b%n", isFeasible()));
+        sb.append("\nRoutes:\n");
+        for (PdpTour tour : tours) {
+            sb.append("  ").append(tour).append("\n");
+        }
+        sb.append("============================================");
+        return sb.toString();
+    }
+
+    /**
+     * A single vehicle tour in the solution.
+     */
+    public static class PdpTour {
+        private final int vehicleId;
+        private final List<Integer> nodeSequence;
+        private final double cost;
+        private final double load;
+
+        public PdpTour(int vehicleId, List<Integer> nodeSequence, double cost, double load) {
+            this.vehicleId = vehicleId;
+            this.nodeSequence = new ArrayList<>(nodeSequence);
+            this.cost = cost;
+            this.load = load;
+        }
+
+        public int getVehicleId() { return vehicleId; }
+        public List<Integer> getNodeSequence() { return nodeSequence; }
+        public double getCost() { return cost; }
+        public double getLoad() { return load; }
+
+        @Override
+        public String toString() {
+            StringBuilder sb = new StringBuilder();
+            sb.append(String.format("V%d: [", vehicleId));
+            for (int i = 0; i < nodeSequence.size(); i++) {
+                if (i > 0) sb.append(" -> ");
+                sb.append(nodeSequence.get(i));
+            }
+            sb.append(String.format("]  cost=%.2f  load=%.1f", cost, load));
+            return sb.toString();
+        }
+    }
+}

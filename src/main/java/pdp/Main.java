@@ -1,0 +1,208 @@
+package pdp;
+
+import pdp.data.*;
+import pdp.solver.*;
+import pdp.cuts.*;
+
+import java.io.*;
+import java.util.*;
+
+/**
+ * Main entry point for the PDPTW solver with complete algorithm support.
+ *
+ * Algorithm features based on Gschwind et al. (2018):
+ * - Bidirectional labeling with REFs (Section 3)
+ * - NG-route relaxation (Section 4.1)
+ * - Subset-Row cuts (Section 4.2)
+ * - Branch-and-Price (Section 5)
+ *
+ * Usage:
+ *   java pdp.Main [instance_file] [options]
+ *   Options:
+ *     --bp           Enable Branch-and-Price (default: LP only)
+ *     --nocuts       Disable Subset-Row cuts
+ *     --nong         Disable NG-route relaxation
+ *     --ngk=<int>    NG-set size (default: 6)
+ *     --nodes=<int>  Max B&B nodes (default: 100)
+ *     --time=<sec>   Time limit in seconds (default: 300)
+ */
+public class Main {
+
+    public static void main(String[] args) {
+        // Parse options
+        String instanceFile = null;
+        boolean branchAndPrice = false;
+        boolean enableCuts = true;
+        boolean enableNGRoutes = true; // NG relaxation (Section 4.1) for tractability
+        int ngKSize = 6;
+        int maxBranchNodes = 100;
+        double timeLimit = 300.0;
+
+        if (args.length > 0 && !args[0].startsWith("--")) {
+            instanceFile = args[0];
+            for (int i = 1; i < args.length; i++) {
+                String arg = args[i];
+                switch (arg) {
+                    case "--bp" -> branchAndPrice = true;
+                    case "--nocuts" -> enableCuts = false;
+                    case "--nong" -> enableNGRoutes = false;
+                    default -> {
+                        if (arg.startsWith("--ngk=")) {
+                            ngKSize = Integer.parseInt(arg.substring(6));
+                        } else if (arg.startsWith("--nodes=")) {
+                            maxBranchNodes = Integer.parseInt(arg.substring(8));
+                        } else if (arg.startsWith("--time=")) {
+                            timeLimit = Double.parseDouble(arg.substring(7));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (instanceFile != null) {
+            solveFromFile(instanceFile, branchAndPrice, enableCuts,
+                    enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+        } else {
+            // If a PDPTW_instances folder exists in the project root, run all instances
+            File instDir = new File("PDPTW_instances");
+            if (instDir.exists() && instDir.isDirectory()) {
+                System.out.println("Found PDPTW_instances folder. Running all instances inside...");
+                runInstancesFolder(instDir, branchAndPrice, enableCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+            } else {
+                runDemo(branchAndPrice, enableCuts, enableNGRoutes, ngKSize);
+            }
+        }
+    }
+
+    private static void runInstancesFolder(File folder, boolean branchAndPrice, boolean enableCuts,
+                                           boolean enableNGRoutes, int ngKSize, int maxBranchNodes, double timeLimit) {
+        List<File> toProcess = new ArrayList<>();
+        collectInstanceFiles(folder, toProcess);
+        for (File f : toProcess) {
+            System.out.println("\n=== Running instance: " + f.getAbsolutePath() + " ===\n");
+            solveFromFile(f.getAbsolutePath(), branchAndPrice, enableCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+        }
+    }
+
+    private static void collectInstanceFiles(File folder, List<File> out) {
+        File[] sub = folder.listFiles();
+        if (sub == null) return;
+        for (File f : sub) {
+            if (f.isDirectory()) {
+                collectInstanceFiles(f, out);
+            } else if (f.isFile()) {
+                String name = f.getName().toLowerCase();
+                // Accept typical benchmark names like lc101.txt, lr102.txt, lrc103.txt
+                if (name.matches("^[a-z]{1,3}\\d{3}\\.txt$") && !name.endsWith("_reverse.txt")) {
+                    out.add(f);
+                }
+            }
+        }
+    }
+
+    private static void solveFromFile(String filePath, boolean bp, boolean cuts,
+                                       boolean ng, int ngK, int maxNodes, double timeLim) {
+        try {
+            System.out.println("Loading instance from: " + filePath);
+            // Quick sanity check: skip files that are solver outputs (start with 'Instance:' or 'PDPTW SOLUTION')
+            try (BufferedReader br = new BufferedReader(new FileReader(filePath))) {
+                String line;
+                int checked = 0;
+                boolean looksLikeInstance = false;
+                while ((line = br.readLine()) != null && checked < 20) {
+                    line = line.trim();
+                    if (line.isEmpty()) continue;
+                    checked++;
+                    // if a line contains at least 3 numbers, it's likely an instance data line
+                    int numbers = 0;
+                    for (String tok : line.split("\\s+")) {
+                        if (tok.matches("[-+]?\\d+(\\.\\d+)?")) numbers++;
+                    }
+                    if (numbers >= 3) {
+                        looksLikeInstance = true;
+                        break;
+                    }
+                }
+                if (!looksLikeInstance) {
+                    System.out.println("  Skipping file (doesn't look like an instance): " + filePath);
+                    return;
+                }
+            }
+            PDPTWInstance instance = PDPTWInstance.loadFromFile(filePath);
+            System.out.println("Loaded: " + instance);
+
+            PDPTWSolver solver = new PDPTWSolver(instance);
+            solver.setEnableBranchAndPrice(bp);
+            solver.setEnableCuts(cuts);
+            solver.setEnableNGRoutes(ng);
+            solver.setNgKSize(ngK);
+            solver.setMaxBranchNodes(maxNodes);
+            solver.setTimeLimit(timeLim);
+
+            Solution solution = solver.solve();
+
+            String outputPath = filePath + ".solution.txt";
+            try (PrintWriter out = new PrintWriter(outputPath)) {
+                out.println(solution);
+            }
+            System.out.println("\nSolution saved to: " + outputPath);
+
+        } catch (IOException e) {
+            System.err.println("Error: " + e.getMessage());
+            e.printStackTrace();
+        }
+    }
+
+    private static void runDemo(boolean branchAndPrice, boolean enableCuts,
+                                boolean enableNGRoutes, int ngKSize) {
+        System.out.println("╔══════════════════════════════════════════════╗");
+        System.out.println("║  PDPTW Demo - Full Algorithm Implementation ║");
+        System.out.println("║  Gschwind, Irnich, Rothenbächer, Tilk 2018  ║");
+        System.out.println("╚══════════════════════════════════════════════╝");
+        System.out.println();
+        System.out.println("Algorithm Features:");
+        System.out.println("  [YES] Bidirectional Labeling (Sections 3.1-3.4)");
+        System.out.println("  [" + (enableNGRoutes ? "YES" : " NO") + "] NG-Route Relaxation (Section 4.1, K=" + ngKSize + ")");
+        System.out.println("  [" + (enableCuts ? "YES" : " NO") + "] Subset-Row Cuts (Section 4.2)");
+        System.out.println("  [" + (branchAndPrice ? "YES" : " NO") + "] Branch-and-Price (Section 5)");
+        System.out.println();
+
+        // Create example instance: 3 requests with specific NG-neighbors
+        Node depotStart = new Node(0, -1, Node.NodeType.DEPOT, 50, 50, 0, 200, 0, 0);
+        Node depotEnd = new Node(1, -1, Node.NodeType.DEPOT, 50, 50, 0, 200, 0, 0);
+
+        // Request 0: pickup near NW, delivery near NE
+        Node p0 = new Node(2, 0, Node.NodeType.PICKUP, 20, 20, 0, 100, 10, 5);
+        Node d0 = new Node(3, 0, Node.NodeType.DELIVERY, 80, 20, 20, 180, 10, -5);
+        Request r0 = new Request(0, p0, d0, 5);
+
+        // Request 1: pickup near SW, delivery near SE
+        Node p1 = new Node(4, 1, Node.NodeType.PICKUP, 20, 80, 0, 100, 10, 4);
+        Node d1 = new Node(5, 1, Node.NodeType.DELIVERY, 80, 80, 20, 180, 10, -4);
+        Request r1 = new Request(1, p1, d1, 4);
+
+        // Request 2: pickup near center, delivery near center (cross pattern)
+        Node p2 = new Node(6, 2, Node.NodeType.PICKUP, 40, 40, 5, 95, 10, 3);
+        Node d2 = new Node(7, 2, Node.NodeType.DELIVERY, 60, 60, 25, 185, 10, -3);
+        Request r2 = new Request(2, p2, d2, 3);
+
+        List<Request> requests = Arrays.asList(r0, r1, r2);
+        double vehicleCapacity = 8.0; // Tight capacity to force multiple vehicles
+        double maxRouteDuration = 250.0;
+        int numVehicles = 3;
+
+        PDPTWInstance instance = new PDPTWInstance(
+                "Demo_3req", depotStart, depotEnd, requests,
+                vehicleCapacity, maxRouteDuration, numVehicles);
+
+        PDPTWSolver solver = new PDPTWSolver(instance);
+        solver.setEnableBranchAndPrice(branchAndPrice);
+        solver.setEnableCuts(enableCuts);
+        solver.setEnableNGRoutes(enableNGRoutes);
+        solver.setNgKSize(ngKSize);
+        solver.setMaxBranchNodes(50);
+        solver.setTimeLimit(120.0);
+
+        solver.solve();
+    }
+}

@@ -1,0 +1,15 @@
+# Build output
+target/
+out/
+sources.txt
+
+# IDE
+.idea/workspace.xml
+*.iml
+
+# Generated solutions
+PDPTW_instances/**/*.solution.txt
+
+# OS
+Thumbs.db
+.DS_Store

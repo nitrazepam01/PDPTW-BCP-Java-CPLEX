@@ -1,0 +1,183 @@
+package pdp.labeling;
+
+import pdp.data.*;
+import pdp.cuts.SubsetRowCut;
+
+import java.util.*;
+
+/**
+ * Resource extension functions (REFs) for the PDPTW pricing subproblem.
+ *
+ * Implements the &alpha;-split reduced-cost extension of Gschwind et al. (2018):
+ *   arcRC(from,to) = t_{from,to}
+ *                    - 0.5 * split(from,&alpha;) - 0.5 * split(to,&alpha;)
+ *   split(vertex,&alpha;) = &mu;                       (depot)
+ *                          &alpha; &middot; &pi;_r       (pickup of r)
+ *                          (1-&alpha;) &middot; &pi;_r   (delivery of r)
+ * Forward labels use &alpha;=1, backward labels &alpha;=0.  Subset-Row cut
+ * duals (&sigma;) are incorporated through the per-cut relevant-visit count,
+ * and the NG-route relaxation (Section 4.1) is handled through the critical set.
+ */
+public class ResourceExtensionFunction {
+
+    public static final double FORWARD_ALPHA = 1.0;
+    public static final double BACKWARD_ALPHA = 0.0;
+    private static final double EPS = 1e-9;
+
+    private final PDPTWInstance instance;
+    private final NGRouteManager ngManager;
+
+    private double[] requestDuals;   // indexed by request id
+    private double fleetDual;        // mu
+    private List<SubsetRowCut> cuts = new ArrayList<>();
+
+    public ResourceExtensionFunction(PDPTWInstance instance, NGRouteManager ngManager) {
+        this.instance = instance;
+        this.ngManager = ngManager;
+        this.requestDuals = new double[instance.getNumRequests()];
+        this.fleetDual = 0.0;
+    }
+
+    public void setDuals(double[] requestDuals, double fleetDual) {
+        this.requestDuals = requestDuals.clone();
+        this.fleetDual = fleetDual;
+    }
+
+    public void setCuts(List<SubsetRowCut> cuts) {
+        this.cuts = (cuts == null) ? new ArrayList<>() : new ArrayList<>(cuts);
+    }
+
+    // =====================================================================
+    // Split vertex dual
+    // =====================================================================
+
+    private double splitVertexDual(int vertexId, double alpha) {
+        if (vertexId == instance.getStartDepotIndex() || vertexId == instance.getEndDepotIndex()) {
+            return fleetDual;
+        }
+        Node node = instance.getNode(vertexId);
+        int r = node.getRequestId();
+        if (r < 0 || r >= requestDuals.length) return 0.0;
+        double pi = requestDuals[r];
+        if (node.isPickup()) return alpha * pi;
+        if (node.isDelivery()) return (1.0 - alpha) * pi;
+        return 0.0;
+    }
+
+    private double arcReducedCost(int from, int to, double alpha) {
+        return instance.getTravelTime(from, to)
+                - 0.5 * splitVertexDual(from, alpha)
+                - 0.5 * splitVertexDual(to, alpha);
+    }
+
+    // =====================================================================
+    // Forward extension
+    // =====================================================================
+
+    public Label extendForward(Label label, int nextVertexId) {
+        int last = label.getCurrentNode();
+        if (nextVertexId == instance.getStartDepotIndex()) return null;
+
+        Node next = instance.getNode(nextVertexId);
+        BitSet completed = (BitSet) label.getCompleted().clone();
+        BitSet open = (BitSet) label.getOpen().clone();
+        BitSet ngCrit = (BitSet) label.getNgCrit().clone();
+
+        if (nextVertexId == instance.getEndDepotIndex()) {
+            if (!open.isEmpty() || completed.isEmpty()) return null;
+        } else if (next.isPickup()) {
+            int r = next.getRequestId();
+            if (open.get(r) || completed.get(r)) return null;
+            // NG feasibility: cannot revisit a request in the critical set
+            if (ngManager != null && ngCrit.get(r)) return null;
+            open.set(r);
+            if (ngManager != null) ngCrit = ngManager.updateCriticalSet(ngCrit, nextVertexId);
+        } else if (next.isDelivery()) {
+            int r = next.getRequestId();
+            if (!open.get(r)) return null;
+            open.clear(r);
+            completed.set(r);
+            if (ngManager != null) ngCrit.clear(r);
+        } else {
+            return null;
+        }
+
+        double arrival = label.getTime() + instance.getNode(last).getServiceTime()
+                + instance.getTravelTime(last, nextVertexId);
+        double time = Math.max(arrival, next.getReadyTime());
+        if (time > next.getDueTime() + EPS) return null;
+
+        double load = label.getLoad() + next.getLoad();
+        if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return null;
+
+        double rc = label.getReducedCost() + arcReducedCost(last, nextVertexId, FORWARD_ALPHA);
+        int[] visits = label.getSrVisits().clone();
+        for (int c = 0; c < cuts.size(); c++) {
+            SubsetRowCut cut = cuts.get(c);
+            int before = visits[c];
+            int after = before;
+            if (next.isPickup() && cut.containsRequest(next.getRequestId())) after = before + 1;
+            visits[c] = after;
+            rc += cut.transitionAdjustment(before, after);
+        }
+
+        List<Integer> path = label.getVertexIds();
+        path.add(nextVertexId);
+        return new Label(true, nextVertexId, rc, time, load, completed, open, ngCrit, visits, path);
+    }
+
+    // =====================================================================
+    // Backward extension
+    // =====================================================================
+
+    public Label extendBackward(Label label, int previousVertexId) {
+        int first = label.getCurrentNode();
+        if (previousVertexId == instance.getEndDepotIndex()) return null;
+
+        Node prev = instance.getNode(previousVertexId);
+        BitSet completed = (BitSet) label.getCompleted().clone();
+        BitSet open = (BitSet) label.getOpen().clone();
+        BitSet ngCrit = (BitSet) label.getNgCrit().clone();
+
+        if (previousVertexId == instance.getStartDepotIndex()) {
+            if (!open.isEmpty() || completed.isEmpty()) return null;
+        } else if (prev.isDelivery()) {
+            int r = prev.getRequestId();
+            if (open.get(r) || completed.get(r)) return null;
+            if (ngManager != null && ngCrit.get(r)) return null;
+            open.set(r);
+            if (ngManager != null) ngCrit = ngManager.updateCriticalSet(ngCrit, previousVertexId);
+        } else if (prev.isPickup()) {
+            int r = prev.getRequestId();
+            if (!open.get(r)) return null;
+            open.clear(r);
+            completed.set(r);
+            if (ngManager != null) ngCrit.clear(r);
+        } else {
+            return null;
+        }
+
+        double latest = Math.min(prev.getDueTime(),
+                label.getTime() - prev.getServiceTime() - instance.getTravelTime(previousVertexId, first));
+        if (latest < prev.getReadyTime() - EPS) return null;
+
+        double load = label.getLoad() - instance.getNode(label.getCurrentNode()).getLoad();
+        if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return null;
+
+        double rc = label.getReducedCost() + arcReducedCost(previousVertexId, first, BACKWARD_ALPHA);
+        int[] visits = label.getSrVisits().clone();
+        for (int c = 0; c < cuts.size(); c++) {
+            SubsetRowCut cut = cuts.get(c);
+            int before = visits[c];
+            int after = before;
+            if (prev.isDelivery() && cut.containsRequest(prev.getRequestId())) after = before + 1;
+            visits[c] = after;
+            rc += cut.transitionAdjustment(before, after);
+        }
+
+        List<Integer> path = new ArrayList<>();
+        path.add(previousVertexId);
+        path.addAll(label.getVertexIds());
+        return new Label(false, previousVertexId, rc, latest, load, completed, open, ngCrit, visits, path);
+    }
+}

@@ -1,0 +1,379 @@
+package pdp.colgen;
+
+import pdp.data.*;
+import pdp.cuts.*;
+import pdp.branching.BranchingRule;
+
+import java.util.*;
+
+/**
+ * Restricted Master Problem (RMP) for PDPTW column generation.
+ *
+ * Constraint structure (matching Gschwind et al. 2018 / the reference impl):
+ *   (1) \sum a_{rk} \theta_k  >=  1   \forall r \in R           (set covering)
+ *   (2) \sum \theta_k          <=  K                            (vehicle limit)
+ *   (3) \sum c_{sk} \theta_k   <=  floor(|S|/l)   \forall s \in S (Subset-Row cuts)
+ *   (4) branching constraints (vehicle count / arc / precedence)
+ *   (5) \theta_k >= 0
+ *
+ * Duals: pi_r (request, >=0), mu (fleet, <=0), sigma_s (cut, <=0) are exposed
+ * through {@link #getRequestDuals()}, {@link #getFleetDual()} and
+ * {@link #getCutDuals()} for the pricing subproblem.
+ */
+public class MasterProblem {
+
+    private final PDPTWInstance instance;
+    private final int numRequests;
+    private final int numBaseConstraints; // numRequests + 1 (vehicle limit)
+
+    // Column pool
+    private final List<Column> columns;
+    private final List<double[]> coefficients;
+    private final List<Double> objectiveCoeffs;
+
+    // Current primal and dual solution
+    private double[] solution;
+    private double[] dualPrices;
+    private double objectiveValue;
+    private boolean solved;
+    private boolean lastSolveFeasible;
+
+    // SR cuts
+    private final List<SubsetRowCut> activeCuts;
+    private int numCutConstraints;
+
+    // Branching constraints
+    private List<BranchingRule> branchingRules;
+    private final List<BranchConstraint> branchConstraints;
+
+    // Constraint type for each row
+    private enum ConType {EQ, LE, GE}
+
+    private ConType[] constraintTypes;
+    private double[] constraintRHS;
+
+    public MasterProblem(PDPTWInstance instance) {
+        this.instance = instance;
+        this.numRequests = instance.getNumRequests();
+        this.numBaseConstraints = numRequests + 1;
+        this.columns = new ArrayList<>();
+        this.coefficients = new ArrayList<>();
+        this.objectiveCoeffs = new ArrayList<>();
+        this.activeCuts = new ArrayList<>();
+        this.branchingRules = new ArrayList<>();
+        this.branchConstraints = new ArrayList<>();
+        this.lastSolveFeasible = false;
+    }
+
+    // ========================================================================
+    // Column management
+    // ========================================================================
+
+    public void addColumn(Column column) {
+        columns.add(column);
+        objectiveCoeffs.add(column.getCost());
+        coefficients.add(buildCoefficients(column));
+    }
+
+    private double[] buildCoefficients(Column column) {
+        int totalCons = getNumConstraints();
+        double[] coeff = new double[totalCons];
+
+        // (1) Set covering constraints
+        for (int r : column.getServedRequestArray()) {
+            if (r >= 0 && r < numRequests) coeff[r] = 1.0;
+        }
+        // (2) Vehicle limit (artificial columns do not consume a vehicle)
+        coeff[numRequests] = column.getFleetCoefficient();
+        // (3) SR cut constraints
+        for (int s = 0; s < activeCuts.size(); s++) {
+            coeff[numBaseConstraints + s] = activeCuts.get(s).getCoefficient(column.getServedRequests());
+        }
+        // (4) Branching constraints
+        for (int b = 0; b < branchConstraints.size(); b++) {
+            coeff[numBaseConstraints + activeCuts.size() + b] = branchConstraints.get(b).getCoefficient(column);
+        }
+        return coeff;
+    }
+
+    // ========================================================================
+    // SR cut management
+    // ========================================================================
+
+    public void addCut(SubsetRowCut cut) {
+        if (!activeCuts.contains(cut)) {
+            activeCuts.add(cut);
+            numCutConstraints = activeCuts.size();
+            rebuildCoefficients();
+        }
+    }
+
+    public void addCuts(List<SubsetRowCut> cuts) {
+        boolean changed = false;
+        for (SubsetRowCut cut : cuts) {
+            if (!activeCuts.contains(cut)) {
+                activeCuts.add(cut);
+                changed = true;
+            }
+        }
+        if (changed) {
+            numCutConstraints = activeCuts.size();
+            rebuildCoefficients();
+        }
+    }
+
+    public List<SubsetRowCut> getActiveCuts() {
+        return Collections.unmodifiableList(activeCuts);
+    }
+
+    // ========================================================================
+    // Branching management
+    // ========================================================================
+
+    public void setBranchingRules(List<BranchingRule> rules) {
+        this.branchingRules = rules != null ? new ArrayList<>(rules) : new ArrayList<>();
+        this.branchConstraints.clear();
+        for (BranchingRule rule : this.branchingRules) {
+            branchConstraints.add(new BranchConstraint(rule));
+        }
+        rebuildCoefficients();
+    }
+
+    public List<BranchingRule> getBranchingRules() {
+        return branchingRules;
+    }
+
+    // ========================================================================
+    // LP solve
+    // ========================================================================
+
+    public double solve() {
+        if (columns.isEmpty()) return Double.NaN;
+        solved = false;
+        lastSolveFeasible = false;
+
+        // CPLEX is not bundled in this build (no native library / license), so the
+        // RMP is solved with the built-in two-phase simplex fallback (LPSolver),
+        // which returns correct primal/dual solutions for the pricing subproblem.
+        solveWithFallback();
+
+        return solved ? objectiveValue : Double.NaN;
+    }
+
+    private void solveWithFallback() {
+        int numCols = columns.size();
+        int numCons = getNumConstraints();
+
+        buildConstraintMeta();
+
+        double[] obj = new double[numCols];
+        for (int k = 0; k < numCols; k++) obj[k] = objectiveCoeffs.get(k);
+
+        LPSolver.ConSense[] senses = new LPSolver.ConSense[numCons];
+        double[] rhs = new double[numCons];
+        for (int c = 0; c < numCons; c++) {
+            switch (constraintTypes[c]) {
+                case EQ: senses[c] = LPSolver.ConSense.EQ; break;
+                case LE: senses[c] = LPSolver.ConSense.LE; break;
+                case GE: senses[c] = LPSolver.ConSense.GE; break;
+            }
+            rhs[c] = constraintRHS[c];
+        }
+
+        LPSolver solver = new LPSolver(numCols, numCons, obj, senses, rhs);
+        for (int c = 0; c < numCons; c++) {
+            for (int k = 0; k < numCols; k++) {
+                double coeff = coefficients.get(k)[c];
+                if (Math.abs(coeff) > 1e-10) solver.setConstraintCoeff(c, k, coeff);
+            }
+        }
+
+        LPSolver.Result result = solver.solve();
+        if (result.feasible) {
+            this.solution = result.primal;
+            this.dualPrices = result.duals;
+            this.objectiveValue = result.objectiveValue;
+            solved = true;
+            lastSolveFeasible = true;
+
+            // Propagate cut duals (sigma) onto the cut objects for pricing.
+            for (int s = 0; s < activeCuts.size(); s++) {
+                activeCuts.get(s).setSigma(dualPrices[numBaseConstraints + s]);
+            }
+        }
+    }
+
+    private void buildConstraintMeta() {
+        int numCons = getNumConstraints();
+        constraintTypes = new ConType[numCons];
+        constraintRHS = new double[numCons];
+
+        // (1) Set covering constraints: \sum a_{rk} theta_k >= 1
+        for (int r = 0; r < numRequests; r++) {
+            constraintTypes[r] = ConType.GE;
+            constraintRHS[r] = 1.0;
+        }
+
+        // (2) Vehicle limit: \sum theta_k <= numVehicles
+        constraintTypes[numRequests] = ConType.LE;
+        constraintRHS[numRequests] = instance.getNumVehicles();
+
+        // (3) SR cut constraints: \sum c_{sk} theta_k <= floor(|S|/l)
+        for (int s = 0; s < activeCuts.size(); s++) {
+            int idx = numBaseConstraints + s;
+            constraintTypes[idx] = ConType.LE;
+            constraintRHS[idx] = activeCuts.get(s).getRhs();
+        }
+
+        // (4) Branching constraints
+        for (int b = 0; b < branchConstraints.size(); b++) {
+            int idx = numBaseConstraints + activeCuts.size() + b;
+            BranchConstraint bc = branchConstraints.get(b);
+            constraintRHS[idx] = bc.getRHS();
+            switch (bc.getType()) {
+                case VEHICLE_COUNT:
+                    constraintTypes[idx] = bc.getRule().isLeftBranch() ? ConType.LE : ConType.GE;
+                    break;
+                case ARC_FORBID:
+                    constraintTypes[idx] = ConType.EQ;
+                    constraintRHS[idx] = 0.0;
+                    break;
+                case ARC_FORCE:
+                    constraintTypes[idx] = ConType.GE;
+                    constraintRHS[idx] = 1.0;
+                    break;
+                default:
+                    constraintTypes[idx] = ConType.EQ;
+                    constraintRHS[idx] = 1.0;
+                    break;
+            }
+        }
+    }
+
+    // ========================================================================
+    // Dual query methods for pricing
+    // ========================================================================
+
+    public double[] getDualPrices() {
+        return dualPrices != null ? dualPrices.clone() : new double[getNumConstraints()];
+    }
+
+    public double getObjectiveValue() {
+        return objectiveValue;
+    }
+
+    /** Request duals pi_r (length = numRequests), indexed by request id. */
+    public double[] getRequestDuals() {
+        double[] rd = new double[numRequests];
+        if (dualPrices != null) {
+            int n = Math.min(numRequests, dualPrices.length);
+            System.arraycopy(dualPrices, 0, rd, 0, n);
+        }
+        return rd;
+    }
+
+    /** Fleet dual mu (dual of the vehicle-limit constraint). */
+    public double getFleetDual() {
+        if (dualPrices != null && dualPrices.length > numRequests) return dualPrices[numRequests];
+        return 0.0;
+    }
+
+    /** Cut duals sigma_s (length = number of active cuts). */
+    public double[] getCutDuals() {
+        double[] cd = new double[activeCuts.size()];
+        if (dualPrices != null) {
+            for (int s = 0; s < activeCuts.size(); s++) {
+                cd[s] = dualPrices[numBaseConstraints + s];
+            }
+        }
+        return cd;
+    }
+
+    public double[] getSolution() {
+        return solution != null ? solution.clone() : null;
+    }
+
+    public List<Column> getColumns() {
+        return Collections.unmodifiableList(columns);
+    }
+
+    public int getNumConstraints() {
+        return numBaseConstraints + activeCuts.size() + branchConstraints.size();
+    }
+
+    public int getColumnCount() {
+        return columns.size();
+    }
+
+    public boolean wasLastSolveFeasible() {
+        return lastSolveFeasible;
+    }
+
+    public void dispose() {
+        // No native resources to release in the fallback-only build.
+    }
+
+    // ========================================================================
+    // Internal helpers
+    // ========================================================================
+
+    private void rebuildCoefficients() {
+        coefficients.clear();
+        for (Column col : columns) {
+            coefficients.add(buildCoefficients(col));
+        }
+    }
+
+    // ========================================================================
+    // Branching constraint wrapper
+    // ========================================================================
+
+    private static class BranchConstraint {
+        final BranchingRule rule;
+        final BranchingRule.BranchType type;
+
+        BranchConstraint(BranchingRule rule) {
+            this.rule = rule;
+            this.type = rule.getType();
+        }
+
+        BranchingRule getRule() {
+            return rule;
+        }
+
+        BranchingRule.BranchType getType() {
+            return type;
+        }
+
+        double getCoefficient(Column column) {
+            switch (type) {
+                case VEHICLE_COUNT:
+                    return column.getNodeSequence().length > 2 ? 1.0 : 0.0;
+                case ARC_FORBID:
+                case ARC_FORCE:
+                    int[] seq = column.getNodeSequence();
+                    for (int i = 1; i < seq.length; i++) {
+                        if (seq[i - 1] == rule.getNodeA() && seq[i] == rule.getNodeB()) {
+                            return 1.0;
+                        }
+                    }
+                    return 0.0;
+                default:
+                    return 0.0;
+            }
+        }
+
+        double getRHS() {
+            switch (type) {
+                case VEHICLE_COUNT:
+                    return rule.getVehicleThreshold();
+                case ARC_FORBID:
+                    return 0.0;
+                case ARC_FORCE:
+                    return 1.0;
+                default:
+                    return 1.0;
+            }
+        }
+    }
+}
