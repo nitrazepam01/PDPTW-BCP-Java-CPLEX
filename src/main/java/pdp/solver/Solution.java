@@ -57,9 +57,12 @@ public class Solution {
      * pickup and delivery appear exactly once in the whole solution).
      */
     public boolean isFeasible() {
+        if (tours.size() > instance.getNumVehicles()) return false;
+
         Set<Integer> pickups = new HashSet<>();
         Set<Integer> deliveries = new HashSet<>();
         for (PdpTour tour : tours) {
+            if (!RouteChecker.isRouteFeasible(instance, tour.getNodeSequence())) return false;
             for (int node : tour.getNodeSequence()) {
                 if (node <= 0 || node >= instance.getNumNodes() - 1) continue;
                 if (!instance.isPickup(node) && !instance.isDelivery(node)) continue;

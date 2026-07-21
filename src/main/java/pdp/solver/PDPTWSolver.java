@@ -178,6 +178,7 @@ public class PDPTWSolver {
         List<Column> cols = cgResult.getColumns();
 
         if (sol != null) {
+            int maxVehicles = instance.getNumVehicles();
             // Step 1: round columns with solution value > 0.5 (disjoint guard for safety)
             Set<Integer> covered = new HashSet<>();
             for (int k = 0; k < sol.length && k < cols.size(); k++) {
@@ -186,6 +187,7 @@ public class PDPTWSolver {
                     if (col.isArtificial()) continue;
                     if (col.getNodeSequence().length <= 2) continue;
                     if (!isDisjointFrom(col, covered)) continue;
+                    if (tours.size() >= maxVehicles) break;
                     List<Integer> path = new ArrayList<>();
                     for (int n : col.getNodeSequence()) path.add(n);
                     double load = computeRouteLoad(path);
@@ -201,12 +203,14 @@ public class PDPTWSolver {
                 List<Column> sortedCols = new ArrayList<>(cols);
                 sortedCols.sort(Comparator.comparingDouble(Column::getCost));
                 boolean changed = true;
-                while (changed && covered.size() < instance.getNumRequests()) {
+                while (changed && covered.size() < instance.getNumRequests()
+                        && tours.size() < maxVehicles) {
                     changed = false;
                     for (Column col : sortedCols) {
                         if (col.isArtificial()) continue;
                         if (col.getNodeSequence().length <= 2) continue;
                         if (col.getServedRequests().isEmpty()) continue;
+                        if (tours.size() >= maxVehicles) break;
                         if (isDisjointFrom(col, covered)) {
                             List<Integer> path = new ArrayList<>();
                             for (int n : col.getNodeSequence()) path.add(n);
@@ -225,6 +229,7 @@ public class PDPTWSolver {
             if (covered.size() < instance.getNumRequests()) {
                 for (int r = 0; r < instance.getNumRequests(); r++) {
                     if (!covered.contains(r)) {
+                        if (tours.size() >= maxVehicles) break;
                         Column sc = findSingleRequestColumn(cols, r);
                         if (sc != null) {
                             List<Integer> path = new ArrayList<>();

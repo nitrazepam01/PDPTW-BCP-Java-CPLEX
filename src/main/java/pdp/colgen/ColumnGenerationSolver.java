@@ -210,6 +210,8 @@ public class ColumnGenerationSolver {
 
         double[] sol = master.getSolution();
 
+        warnIfArtificialColumnsRemain(columns, sol);
+
         master.dispose();
 
         return new CGResult(
@@ -241,6 +243,17 @@ public class ColumnGenerationSolver {
     }
 
     // === Query ===
+
+    private static void warnIfArtificialColumnsRemain(List<Column> columns, double[] sol) {
+        if (sol == null || columns == null) return;
+        int count = 0;
+        for (int k = 0; k < sol.length && k < columns.size(); k++) {
+            if (columns.get(k).isArtificial() && sol[k] > 0.5) count++;
+        }
+        if (count > 0) {
+            System.out.printf("[WARN] CG incomplete: %d artificial columns remain; LP bound may be invalid%n", count);
+        }
+    }
 
     public List<Column> getColumns() { return columns; }
     public MasterProblem getMaster() { return master; }
