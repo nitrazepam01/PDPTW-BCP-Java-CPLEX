@@ -7,8 +7,9 @@ sources.txt
 .idea/workspace.xml
 *.iml
 
-# Generated solutions
+# Generated solutions and batch temp files
 PDPTW_instances/**/*.solution.txt
+verify_last.txt
 
 # OS
 Thumbs.db

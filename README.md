@@ -15,7 +15,10 @@ build.bat
 verify.bat PDPTW_instances\RC\AA30_12.ll
 run.bat PDPTW_instances\RC\AA30_12.ll
 run.bat PDPTW_instances\RC\AA30_12.ll --bp --time=120
+verify-all.bat
 ```
+
+When CPLEX is available, the solver prints `[RMP] using CPLEX` on the first RMP solve; otherwise it falls back to the built-in simplex solver.
 
 ## Options (Main)
 
@@ -34,8 +37,32 @@ run.bat PDPTW_instances\RC\AA30_12.ll --bp --time=120
 java -Dpdp.pricing.maxRoutesPerIter=500 -Dpdp.pricing.timeLimitMs=60000 ...
 ```
 
+Default caps (via `SolverConfig`): 500 routes per pricing iteration, 200k labels, 500 CG iterations.
+
 ## Verify results
 
-- **PASS**: LP bound valid, no artificial columns, audit clean
-- **LIMITED**: Algorithm correct but CG did not fully converge (performance budget)
-- **FAIL**: Correctness defect (audit mismatch or invalid bound)
+| Result | Meaning |
+|--------|---------|
+| **PASS** | LP bound valid, no artificial columns, audit clean |
+| **LIMITED** | Algorithm correct but CG did not fully converge within budget |
+| **FAIL** | Correctness defect (audit mismatch or invalid bound) |
+
+## Git workflow
+
+Each phase is committed separately on `master`:
+
+1. `chore: initial PDPTW solver baseline`
+2. `feat: integrate CPLEX for RMP with LPSolver fallback`
+3. `fix: enforce vehicle limit and full route feasibility checks`
+4. `perf: cap pricing routes and unify solver defaults`
+5. `feat: maxRouteDuration, SR cuts each iter, precedence branching, Diag args`
+6. `docs: add bat build scripts and verification guide`
+
+## Benchmark reference (Li & Lim)
+
+| Instance | Known best (approx.) |
+|----------|---------------------|
+| lc101 | ~828.94 |
+| lc102 | ~828.94 |
+
+Large LL instances may report **LIMITED** until pricing/CG budgets are increased.
