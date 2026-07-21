@@ -152,15 +152,12 @@ public class MasterProblem {
         solved = false;
         lastSolveFeasible = false;
 
-        // CPLEX is not bundled in this build (no native library / license), so the
-        // RMP is solved with the built-in two-phase simplex fallback (LPSolver),
-        // which returns correct primal/dual solutions for the pricing subproblem.
-        solveWithFallback();
+        solveLp();
 
         return solved ? objectiveValue : Double.NaN;
     }
 
-    private void solveWithFallback() {
+    private void solveLp() {
         int numCols = columns.size();
         int numCons = getNumConstraints();
 
@@ -180,15 +177,7 @@ public class MasterProblem {
             rhs[c] = constraintRHS[c];
         }
 
-        LPSolver solver = new LPSolver(numCols, numCons, obj, senses, rhs);
-        for (int c = 0; c < numCons; c++) {
-            for (int k = 0; k < numCols; k++) {
-                double coeff = coefficients.get(k)[c];
-                if (Math.abs(coeff) > 1e-10) solver.setConstraintCoeff(c, k, coeff);
-            }
-        }
-
-        LPSolver.Result result = solver.solve();
+        LPSolver.Result result = LpSolverBackend.solve(numCols, numCons, obj, senses, rhs, coefficients);
         if (result.feasible) {
             this.solution = result.primal;
             this.dualPrices = result.duals;
