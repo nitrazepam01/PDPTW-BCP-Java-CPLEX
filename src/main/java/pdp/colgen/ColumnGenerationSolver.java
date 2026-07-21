@@ -195,8 +195,8 @@ public class ColumnGenerationSolver {
             System.out.printf("  CG Iter %d: RMP=%.4f, pricing returned %d routes (%d columns)%n",
                     iterationCount, rmpValue, newRoutes.size(), columns.size());
 
-            // === Step 5: Cut separation (every few CG iterations) ===
-            if (enableCuts && cutManager != null && iterationCount % 5 == 0) {
+            // === Step 5: Cut separation (each iteration; also when artificial columns remain) ===
+            if (enableCuts && cutManager != null) {
                 separateAndAddCuts();
             }
         }

@@ -261,7 +261,50 @@ public class BranchAndPrice {
             return candidates;
         }
 
+        // === Strategy 3: Precedence branching (Ryan-Foster fallback) ===
+        int numReq = instance.getNumRequests();
+        int bestA = -1, bestB = -1;
+        double bestPrecDist = 0.5;
+        for (int rA = 0; rA < numReq; rA++) {
+            for (int rB = rA + 1; rB < numReq; rB++) {
+                double before = 0.0;
+                for (int k = 0; k < sol.length && k < cols.size(); k++) {
+                    if (sol[k] < 1e-6) continue;
+                    int[] seq = cols.get(k).getNodeSequence();
+                    if (requestPickupBefore(seq, rA, rB)) before += sol[k];
+                }
+                double dist = Math.abs(before - 0.5);
+                if (dist < bestPrecDist - 1e-6) {
+                    bestPrecDist = dist;
+                    bestA = rA;
+                    bestB = rB;
+                }
+            }
+        }
+        if (bestA >= 0 && bestPrecDist < 0.5 - 1e-6) {
+            BranchingRule parentRule3 = node.getBranchingRules().isEmpty() ? null :
+                    node.getBranchingRules().get(node.getBranchingRules().size() - 1);
+            candidates.add(BranchingRule.createPrecedence(
+                    nextNodeId++, bestA, bestB, true, node.getDepth() + 1, parentRule3));
+            candidates.add(BranchingRule.createPrecedence(
+                    nextNodeId++, bestA, bestB, false, node.getDepth() + 1, parentRule3));
+            return candidates;
+        }
+
         return candidates;
+    }
+
+    /** True if pickup of request a appears before pickup of request b in the sequence. */
+    private static boolean requestPickupBefore(int[] seq, int reqA, int reqB) {
+        int pickupA = 1 + 2 * reqA;
+        int pickupB = 1 + 2 * reqB;
+        int posA = -1, posB = -1;
+        for (int i = 0; i < seq.length; i++) {
+            if (seq[i] == pickupA) posA = i;
+            if (seq[i] == pickupB) posB = i;
+        }
+        if (posA < 0 || posB < 0) return false;
+        return posA < posB;
     }
 
     /**

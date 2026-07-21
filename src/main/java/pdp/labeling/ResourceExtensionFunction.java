@@ -107,6 +107,12 @@ public class ResourceExtensionFunction {
         double time = Math.max(arrival, next.getReadyTime());
         if (time > next.getDueTime() + EPS) return null;
 
+        double maxDuration = instance.getMaxRouteDuration();
+        if (maxDuration > EPS) {
+            double elapsed = time - instance.getStartDepot().getReadyTime();
+            if (elapsed > maxDuration + EPS) return null;
+        }
+
         double load = label.getLoad() + next.getLoad();
         if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return null;
 
@@ -160,6 +166,12 @@ public class ResourceExtensionFunction {
         double latest = Math.min(prev.getDueTime(),
                 label.getTime() - prev.getServiceTime() - instance.getTravelTime(previousVertexId, first));
         if (latest < prev.getReadyTime() - EPS) return null;
+
+        double maxDuration = instance.getMaxRouteDuration();
+        if (maxDuration > EPS && previousVertexId == instance.getStartDepotIndex()) {
+            double elapsed = instance.getNode(instance.getEndDepotIndex()).getDueTime() - latest;
+            if (elapsed > maxDuration + EPS) return null;
+        }
 
         double load = label.getLoad() - instance.getNode(label.getCurrentNode()).getLoad();
         if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return null;

@@ -8,14 +8,24 @@ import pdp.cuts.*;
 import java.io.*;
 import java.util.*;
 
+/**
+ * Diagnostic harness for RMP + pricing on a single instance.
+ *
+ * Usage: java pdp.Diag [instance_file] [log_file]
+ *        Defaults: PDPTW_instances/RC/AA30_12.ll  diag_log.txt
+ */
 public class Diag {
     static PrintWriter log;
     static void log(String s) {
         log.println(s);
         log.flush();
     }
+
     public static void main(String[] args) throws Exception {
-        log = new PrintWriter(new FileWriter("c:\\Users\\Administrator\\Desktop\\PDPTWPO\\PDPTW20260528\\diag_log.txt"), true);
+        String file = args.length > 0 ? args[0] : "PDPTW_instances/RC/AA30_12.ll";
+        String logPath = args.length > 1 ? args[1] : "diag_log.txt";
+
+        log = new PrintWriter(new FileWriter(logPath), true);
         log("DIAG START");
         // Watchdog: force halt after 15s.
         new Thread(() -> {
@@ -24,7 +34,6 @@ public class Diag {
             Runtime.getRuntime().halt(2);
         }).start();
 
-        String file = "c:\\Users\\Administrator\\Desktop\\PDPTWPO\\PDPTW20260528\\small.txt";
         log("Loading " + file);
         PDPTWInstance instance = PDPTWInstance.loadFromFile(file);
         log("Loaded: " + instance);

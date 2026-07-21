@@ -231,6 +231,10 @@ public class MasterProblem {
                     constraintTypes[idx] = ConType.GE;
                     constraintRHS[idx] = 1.0;
                     break;
+                case PRECEDENCE:
+                    constraintTypes[idx] = ConType.GE;
+                    constraintRHS[idx] = 1.0;
+                    break;
                 default:
                     constraintTypes[idx] = ConType.EQ;
                     constraintRHS[idx] = 1.0;
@@ -347,6 +351,8 @@ public class MasterProblem {
                         }
                     }
                     return 0.0;
+                case PRECEDENCE:
+                    return rule.isSatisfiedBy(column.getNodeSequence()) ? 1.0 : 0.0;
                 default:
                     return 0.0;
             }
