@@ -236,17 +236,12 @@ public class BidirectionalLabelingSolver {
             System.err.printf("  [merge] aborted early: pairs=%d elapsed=%dms%n",
                     mergePairs, System.currentTimeMillis() - mergeStart);
         }
-        // Partial pricing: to keep the restricted master tractable on larger
-        // instances, optionally return only the most-negative-reduced-cost
-        // routes.  Adding any subset of negative-reduced-cost columns is a valid
-        // column-generation step (convergence is preserved because the single
-        // most-negative column is always retained), and it bounds RMP growth so
-        // the LP re-solves do not blow up across iterations.  Unlimited by
-        // default (0 or negative => no cap).
-        final int MAX_ROUTES = Integer.getInteger("pdp.pricing.maxRoutesPerIter", 0);
+        // default cap 500 keeps RMP tractable on large instances; set to 0 for unlimited
+        final int MAX_ROUTES = Integer.getInteger("pdp.pricing.maxRoutesPerIter", 500);
         if (MAX_ROUTES > 0 && routes.size() > MAX_ROUTES) {
             routes.sort(Comparator.comparingDouble(pr -> pr.reducedCost));
             routes = new ArrayList<>(routes.subList(0, MAX_ROUTES));
+            System.err.printf("  [pricing] capped routes at %d%n", MAX_ROUTES);
         }
         return routes;
     }

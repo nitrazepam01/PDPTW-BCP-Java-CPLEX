@@ -29,6 +29,7 @@ import java.util.*;
 public class Main {
 
     public static void main(String[] args) {
+        SolverConfig.applyDefaults();
         // Parse options
         String instanceFile = null;
         boolean branchAndPrice = false;
@@ -92,8 +93,12 @@ public class Main {
                 collectInstanceFiles(f, out);
             } else if (f.isFile()) {
                 String name = f.getName().toLowerCase();
-                // Accept typical benchmark names like lc101.txt, lr102.txt, lrc103.txt
+                // Li & Lim: lc101.txt, lr102.txt, lrc103.txt
                 if (name.matches("^[a-z]{1,3}\\d{3}\\.txt$") && !name.endsWith("_reverse.txt")) {
+                    out.add(f);
+                }
+                // RC converted instances: AA30_12.ll, probe18.ll, t_AA30_12.ll, etc.
+                else if (name.endsWith(".ll")) {
                     out.add(f);
                 }
             }

@@ -73,18 +73,7 @@ public class Verify {
         boolean allOk = true;
         boolean perfLimited = false;
 
-        // Tune the pricing safeguard (overridable via -D for deeper runs).
-        // Defaults are conservative so the unoptimised labelling + fallback LP
-        // solver still finish within a reasonable wall-clock budget on large
-        // instances (e.g. lc101, 53 requests).  They are enough to confirm the
-        // column-generation pipeline makes progress, drives out the artificial
-        // columns and keeps the reduced-cost audit clean.
-        if (System.getProperty("pdp.pricing.timeLimitMs") == null)
-            System.setProperty("pdp.pricing.timeLimitMs", "5000");
-        if (System.getProperty("pdp.pricing.maxLabels") == null)
-            System.setProperty("pdp.pricing.maxLabels", "6000");
-        if (System.getProperty("pdp.cg.maxIterations") == null)
-            System.setProperty("pdp.cg.maxIterations", "12");
+        SolverConfig.applyVerifyDefaults();
 
         BidirectionalLabelingSolver.auditMismatchCount = 0;
 
