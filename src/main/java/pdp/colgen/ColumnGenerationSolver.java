@@ -24,8 +24,8 @@ import java.util.*;
 public class ColumnGenerationSolver {
 
     private static final double ARTIFICIAL_TOL = 1e-7;
-    // Certified by Verify --tiny-oracle for full and static elementary pricing
-    // without cuts, NG relaxation or branching rows.
+    // Certified by Verify --tiny-oracle for forward-only, backward-only, full
+    // and static elementary pricing without cuts, NG or branching rows.
     private static final boolean PRICING_CORRECTNESS_CERTIFIED = true;
 
     private final PDPTWInstance instance;

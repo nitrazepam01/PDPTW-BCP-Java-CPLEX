@@ -29,9 +29,12 @@ public class Verify {
 
     private static final double TINY_TOL = 1e-7;
     private static final int TINY_DUAL_CASES_PER_INSTANCE = 12;
+    private static final int TINY_ORACLE_INSTANCE_COUNT = 4;
     private static final BidirectionalLabelingSolver.PricingStrategy[] TINY_PRICING_STRATEGIES = {
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL,
-            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC
+            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC,
+            BidirectionalLabelingSolver.PricingStrategy.FORWARD_ONLY,
+            BidirectionalLabelingSolver.PricingStrategy.BACKWARD_ONLY
     };
 
     public static void main(String[] args) throws Exception {
@@ -91,6 +94,7 @@ public class Verify {
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
+            failures += checkTinyInstance(buildBackwardDurationSlackInstance(), 1);
             failures += checkReducedCostToleranceCase(buildWideThreeRequestInstance());
             failures += checkTinyColumnGenerationCertification(buildWideThreeRequestInstance());
         } finally {
@@ -98,7 +102,7 @@ public class Verify {
         }
 
         System.out.println("==================================================");
-        int dualCases = 3 * TINY_DUAL_CASES_PER_INSTANCE;
+        int dualCases = TINY_ORACLE_INSTANCE_COUNT * TINY_DUAL_CASES_PER_INSTANCE;
         System.out.printf("TINY ORACLE SUMMARY: %d dual cases x %d strategies "
                         + "(%d pricing runs), %d failure(s)%n",
                 dualCases, TINY_PRICING_STRATEGIES.length,
@@ -353,7 +357,36 @@ public class Verify {
                 } else if (Double.isFinite(stats.getHalfwayTime())
                         || stats.getForwardBoundaryLabelsAccepted() != 0
                         || stats.getBackwardBoundaryLabelsAccepted() != 0) {
-                    System.out.printf("[FAIL] %s full mode exposed halfway truncation%n", context);
+                    System.out.printf("[FAIL] %s non-static mode exposed halfway truncation%n",
+                            context);
+                    caseFailures++;
+                }
+                if (strategy == BidirectionalLabelingSolver.PricingStrategy.FORWARD_ONLY
+                        && (stats.getForwardLabelsProcessed() == 0
+                            || stats.getBackwardLabelsCreated() != 1
+                            || stats.getBackwardLabelsAccepted() != 1
+                            || stats.getBackwardLabelsProcessed() != 0
+                            || !Double.isInfinite(stats.getMinBackwardExpandedLatestTime())
+                            || stats.getMinBackwardExpandedLatestTime() < 0.0
+                            || stats.getForwardMergeCandidates() == 0
+                            || stats.getMergePairsChecked() == 0)) {
+                    System.out.printf("[FAIL] %s direction stats forward/backward=%d/%d%n",
+                            context, stats.getForwardLabelsProcessed(),
+                            stats.getBackwardLabelsProcessed());
+                    caseFailures++;
+                }
+                if (strategy == BidirectionalLabelingSolver.PricingStrategy.BACKWARD_ONLY
+                        && (stats.getForwardLabelsCreated() != 1
+                            || stats.getForwardLabelsAccepted() != 1
+                            || stats.getForwardLabelsProcessed() != 0
+                            || stats.getBackwardLabelsProcessed() == 0
+                            || !Double.isInfinite(stats.getMaxForwardExpandedTime())
+                            || stats.getMaxForwardExpandedTime() > 0.0
+                            || stats.getForwardMergeCandidates() == 0
+                            || stats.getMergePairsChecked() == 0)) {
+                    System.out.printf("[FAIL] %s direction stats forward/backward=%d/%d%n",
+                            context, stats.getForwardLabelsProcessed(),
+                            stats.getBackwardLabelsProcessed());
                     caseFailures++;
                 }
 
@@ -630,6 +663,18 @@ public class Verify {
                         0, 20, 0, 20, 1));
         return new PDPTWInstance("tiny-halfway-early-closure", start, end,
                 requests, 1.0, 20.0, 1);
+    }
+
+    private static PDPTWInstance buildBackwardDurationSlackInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        Node end = new Node(3, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        List<Request> requests = Collections.singletonList(
+                tinyRequest(0, 1, 2, 1, 0, 2, 0,
+                        0, 5, 0, 10, 1));
+        return new PDPTWInstance("tiny-backward-duration-slack", start, end,
+                requests, 1.0, 10.0, 1);
     }
 
     private static Request tinyRequest(int requestId, int pickupId, int deliveryId,

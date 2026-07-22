@@ -167,11 +167,8 @@ public class ResourceExtensionFunction {
                 label.getTime() - prev.getServiceTime() - instance.getTravelTime(previousVertexId, first));
         if (latest < prev.getReadyTime() - EPS) return null;
 
-        double maxDuration = instance.getMaxRouteDuration();
-        if (maxDuration > EPS && previousVertexId == instance.getStartDepotIndex()) {
-            double elapsed = instance.getNode(instance.getEndDepotIndex()).getDueTime() - latest;
-            if (elapsed > maxDuration + EPS) return null;
-        }
+        // endDepot.due - latest includes scheduling slack, not route duration.
+        // Duration is checked by replaying each complete merged route.
 
         double load = label.getLoad() - instance.getNode(label.getCurrentNode()).getLoad();
         if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return null;
