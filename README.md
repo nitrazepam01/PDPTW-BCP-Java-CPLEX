@@ -1,68 +1,1933 @@
-# PDPTW Column Generation Solver
+# PDPTW 论文复现交接与继续实现指南
 
-Java implementation of bidirectional labeling column generation for the Pickup and Delivery Problem with Time Windows (Gschwind et al. 2018).
+> 对应论文：Timo Gschwind, Stefan Irnich, Ann-Kathrin Rothenbaecher,
+> Christian Tilk, "Bidirectional labeling in column-generation algorithms for
+> pickup-and-delivery problems", EJOR 266 (2018), 521-530。
 
-## Requirements
+> 本文档是当前项目的继续复现主文档。后续 Agent 应先完整阅读本文档，再修改代码。
+> 本文档只以当前项目源码、项目内独立 MILP 校验器和上述论文为依据；不使用
+> `reference/` 或项目外的 `Pattern` 内容。
 
-- Java 21+
-- IBM CPLEX (optional but recommended): default path `D:\Application_install\Cplex`
-  - Override with environment variable `CPLEX_STUDIO_DIR`
+## 0. 文档结论和使用规则
 
-## Build and Run
+当前程序已经形成一条可以运行的 PDPTW 列生成链路：
 
-```bat
-build.bat
-verify.bat PDPTW_instances\RC\AA30_12.ll
-run.bat PDPTW_instances\RC\AA30_12.ll
-run.bat PDPTW_instances\RC\AA30_12.ll --bp --time=120
-verify-all.bat
+```text
+集合覆盖 RMP
++ CPLEX / 自研两阶段单纯形
++ 前后向标签生成
++ 标签合并和约化成本审计
++ Subset-Row cuts
++ 默认贪心整数化
++ 实验性 Branch-and-Price
++ 独立弧流 MILP 校验器
 ```
 
-When CPLEX is available, the solver prints `[RMP] using CPLEX` on the first RMP solve; otherwise it falls back to the built-in simplex solver.
+但是，当前程序还不能被描述为论文算法的完整、精确复现。最关键的原因是：
 
-## Options (Main)
+1. 强支配中的集合包含方向与论文 Rule 2、Rule 4 相反。
+2. 没有论文的静态或动态 half-way point，实际执行的是双向完整扩展。
+3. pricing 已有显式终止状态，但默认预算会触发标签/返回路线限制，尚无精确定价证书。
+4. Phase 1 已消除已知 stale RMP 返回；LP backend 仍缺少完整的 infeasible/unbounded/numerical 状态区分。
+5. 只实现了非鲁棒 SR cuts，没有论文使用的 rounded-capacity 和 2-path robust cuts。
+6. 分支约束没有形成“主问题行、对偶、定价弧成本、DTI/PTI 修复”的闭环。
+7. `Verify` 已把 incomplete 运行标为 `LIMITED` 并退出 2，但 tiny exact oracle 尚未实现。
+8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
 
-| Flag | Description |
-|------|-------------|
-| `--bp` | Enable Branch-and-Price |
-| `--nocuts` | Disable Subset-Row cuts |
-| `--nong` | Disable NG-route relaxation |
-| `--ngk=N` | NG-set size (default 6) |
-| `--nodes=N` | Max B&B nodes (default 100) |
-| `--time=N` | Time limit in seconds (default 300) |
+后续工作必须遵守以下规则：
 
-## JVM tuning (large instances)
+- 沿用当前目录和类的职责，不建立平行的第二套 solver 框架。
+- 优先在现有类中增加嵌套结果类型、小型私有帮助类和方法。
+- 不为了“代码看起来整洁”随意拆出新文件。
+- 确实需要新文件时，先说明现有文件为什么无法承载，再取得老师或用户同意。
+- correctness 先于性能；任何截断都必须显式传播状态，不能伪装成 optimal。
+- 任何“下界”“精确”“最优”声明都必须有对应证书和独立测试。
+- 不以 `Verify PASS`、目标值偶然相等或某个算例成功替代完整正确性证明。
 
-```bat
-java -Dpdp.pricing.maxRoutesPerIter=500 -Dpdp.pricing.timeLimitMs=60000 ...
+## 1. 环境、构建和当前基线
+
+### 1.1 环境
+
+- Java 21 或更高版本。
+- IBM ILOG CPLEX。默认安装根目录为 `D:\Application_install\Cplex`。
+- 可用环境变量 `CPLEX_STUDIO_DIR` 覆盖默认 CPLEX 根目录。
+- 所有命令均可从 PowerShell 执行。
+
+### 1.2 构建与运行
+
+```powershell
+Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
+& .\build.bat
+& .\run.bat PDPTW_instances\RC\AA30_12.ll
+& .\verify.bat PDPTW_instances\RC\AA30_12.ll
+& .\run.bat PDPTW_instances\RC\AA30_12.ll --bp --nodes=100 --time=120
 ```
 
-Default caps (via `SolverConfig`): 500 routes per pricing iteration, 200k labels, 500 CG iterations.
+独立弧流 MILP：
 
-## Verify results
+```powershell
+& .\milp\run.ps1 `
+  -Instance '..\PDPTW_instances\RC\AA30_12.ll' `
+  -TimeLimit 60 `
+  -Threads 1
+```
 
-| Result | Meaning |
-|--------|---------|
-| **PASS** | LP bound valid, no artificial columns, audit clean |
-| **LIMITED** | Algorithm correct but CG did not fully converge within budget |
-| **FAIL** | Correctness defect (audit mismatch or invalid bound) |
+### 1.3 `AA30_12.ll` 当前实时基线
 
-## Git workflow
+2026-07-22 在同一工作区实测：
 
-Each phase is committed separately on `master`:
+| 路径 | 目标值 | 状态 | 车辆 | 时间 |
+|---|---:|---|---:|---:|
+| 默认列生成 / `Verify` | 421.69942981 | `PRICING_LIMITED`，版本 `672/672`，退出 2 | 2 | 约 1.2 s |
+| 弧流 MILP | 421.69942981 | `Optimal`，gap 0 | 2 | 7.122 s |
 
-1. `chore: initial PDPTW solver baseline`
-2. `feat: integrate CPLEX for RMP with LPSolver fallback`
-3. `fix: enforce vehicle limit and full route feasibility checks`
-4. `perf: cap pricing routes and unify solver defaults`
-5. `feat: maxRouteDuration, SR cuts each iter, precedence branching, Diag args`
-6. `docs: add bat build scripts and verification guide`
+MILP 提供了这个算例的独立最优性证明。列生成取得同一可行解并不自动证明其
+pricing 或 LP relaxation 已被精确求解。
 
-## Benchmark reference (Li & Lim)
+### 1.4 已修复并保留的 `Verify` 误判回归
 
-| Instance | Known best (approx.) |
-|----------|---------------------|
-| lc101 | ~828.94 |
-| lc102 | ~828.94 |
+强制只执行一次 CG，并把 pricing 输出限制为 100 条路线：
 
-Large LL instances may report **LIMITED** until pricing/CG budgets are increased.
+```powershell
+$cplexHome = if ($env:CPLEX_STUDIO_DIR) {
+  $env:CPLEX_STUDIO_DIR
+} else {
+  'D:\Application_install\Cplex'
+}
+$env:PATH = "$cplexHome\cplex\bin\x64_win64;$env:PATH"
+$cp = "target\classes;$cplexHome\cplex\lib\cplex.jar"
+& java '-Dpdp.cg.maxIterations=1' `
+  '-Dpdp.pricing.maxRoutesPerIter=100' `
+  -cp $cp pdp.Verify PDPTW_instances\RC\AA30_12.ll
+```
+
+修复前，pricing 明确返回并截取 100 条负约化成本路线，新增列尚未触发 RMP
+重求解，但 `Verify` 仍输出 `RESULT: PASS`。
+
+Phase 1 后，同一命令返回：
+
+```text
+CG Status: ITERATION_LIMIT
+final RMP synchronised
+modelVersion == solvedVersion
+Proven LP Lower Bound: unavailable
+RESULT: LIMITED (inconclusive; no optimality/lower-bound proof)
+process exit code: 2
+```
+
+`Verify` 退出码合同为：全 PASS 时 `0`，任一 FAIL 时 `1`，只有 LIMITED 时 `2`；若
+所有输入都不存在、实际执行算例数为 0，也返回 `1`。
+
+## 2. 当前目录和所有权边界
+
+后续实现按下表归属到现有目录，不另建平行模块。
+
+| 目录或文件 | 当前职责 | 后续允许承载的内容 |
+|---|---|---|
+| `src/main/java/pdp/Main.java` | CLI、实例遍历、结果落盘 | 新 CLI 参数、状态输出，不放算法主体 |
+| `src/main/java/pdp/SolverConfig.java` | JVM 默认参数 | pricing 模式、half-way、cut/branch 限额的集中默认值 |
+| `src/main/java/pdp/data/` | 节点、请求、实例解析 | 输入验证、编号映射、预处理后的安全弧集合 |
+| `src/main/java/pdp/colgen/` | 列、RMP、CG、LP 后端 | CG 状态机、精确收敛证书、RMP 行和对偶 |
+| `src/main/java/pdp/labeling/` | 标签、REF、双向 pricing | 正确支配、half-way、定价状态、统计和安全预处理 |
+| `src/main/java/pdp/cuts/` | SR cut 与分离 | SR 精确实现、robust cut 行及其 pricing 贡献 |
+| `src/main/java/pdp/branching/` | 实验性 B&P | 论文车辆数/集合出流分支、节点状态和最优性闭环 |
+| `src/main/java/pdp/solver/` | 总控、路线和解 | 最终结果状态、可行性和证书汇总 |
+| `src/main/java/pdp/Verify.java` | 回归验证 | tiny oracle、pricing/RMP/CG/branch 一体化测试入口 |
+| `src/main/java/pdp/Diag.java` | 单实例诊断 | 标签计数、终止原因、对偶与约化成本跟踪 |
+| `src/main/java/pdp/colgen/LPSolverTest.java` | 自研 LP 测试 | CPLEX/自研 LP 对照和对偶符号测试 |
+| `milp/src/ArcMilpSolver.java` | 独立弧流 MILP | 小实例最优值 oracle，不接入列生成运行时 |
+| `milp/model.md` | MILP 数学说明 | 只维护 MILP，不重复本文档 |
+| `PDPTW_instances/` | 算例 | 原始算例和必要的转换算例，不放程序源码 |
+
+禁止的结构变化：
+
+- 不新增第二个 `engine/`、`core/` 或 `algorithm/` 来复制现有逻辑。
+- 不把当前 27 个核心 Java 文件整体迁移或改包名。
+- 不新建一个与 `ColumnGenerationSolver` 并行的“新版 CG”。
+- 不新建一个与 `BidirectionalLabelingSolver` 并行的“论文版 pricing”。
+- 不让 MILP 成为列生成内部组件；它必须保持独立 oracle 身份。
+
+## 3. 数学口径
+
+### 3.1 图和请求
+
+论文内部编号为：
+
+```text
+V = {0, 1, ..., n, n+1, ..., 2n, 2n+1}
+P = {1, ..., n}
+D = {n+1, ..., 2n}
+R = {(i, i+n) | i in P}
+```
+
+- `0` 是起点仓库。
+- `2n+1` 是终点仓库。
+- pickup `i` 与 delivery `i+n` 构成一个请求。
+- pickup 需求为正，delivery 需求为其相反数。
+- 每辆车容量为 `Q`，最多使用 `K` 辆车。
+
+当前 `PDPTWInstance` 对输入重新排列为：
+
+```text
+index 0: start depot
+index 1: request 0 pickup
+index 2: request 0 delivery
+index 3: request 1 pickup
+index 4: request 1 delivery
+...
+last index: end depot
+```
+
+因此当前主程序输出的是内部 index，不一定是输入文件的原始节点 ID。MILP 报告同时
+输出内部编号和原始 ID。后续若改善输出，应在 `PDPTWInstance` 内维护映射，不要改变
+算法内部 index 约定。
+
+### 3.2 路线集合模型
+
+对每条可行 elementary PDPTW 路线 `r` 使用变量 `lambda_r`：
+
+```text
+min  sum_r c_r lambda_r
+
+s.t. sum_r a_ir lambda_r >= 1    for each request i
+     sum_r lambda_r <= K
+     lambda_r >= 0                LP relaxation
+```
+
+论文原式为 set partitioning 等式。由于成本和时间满足三角性质，论文使用等价的
+set covering 形式。当前 `MasterProblem` 使用 `>= 1`，这一点与论文说明一致。
+
+### 3.3 人工列
+
+人工列只用于保证初始 RMP 可行：
+
+- 每个人工列覆盖一个请求。
+- 目标系数为大惩罚 `1e7`。
+- 不消耗车辆。
+- 精确完成时所有人工列必须为零。
+
+### 3.4 对偶及约化成本
+
+记请求覆盖行对偶为 `pi_i >= 0`，车辆上限行对偶为 `mu <= 0`。路线约化成本：
+
+```text
+rc(r) = c_r - mu - sum_i a_ir pi_i
+```
+
+当前代码采用论文的 alpha 分摊：
+
+```text
+split(pickup_i, alpha)   = alpha * pi_i
+split(delivery_i, alpha) = (1-alpha) * pi_i
+split(depot, alpha)      = mu
+
+arcRC(i,j,alpha)
+  = c_ij - 0.5 * split(i,alpha) - 0.5 * split(j,alpha)
+```
+
+- 前向使用 `alpha = 1`，请求对偶放在 pickup。
+- 后向使用 `alpha = 0`，请求对偶放在 delivery。
+- 一条完整路线经过起终点后，车辆对偶恰好被扣除一次。
+
+### 3.5 DTI 和 PTI
+
+论文的关键理论点不是“用了两个方向”本身，而是两个方向使用不同的约化成本矩阵：
+
+- 前向矩阵必须满足 delivery triangle inequality，简称 DTI。
+- 后向矩阵必须满足 pickup triangle inequality，简称 PTI。
+- `alpha=1` 配合原始三角成本产生前向 DTI。
+- `alpha=0` 配合原始三角成本产生后向 PTI。
+
+只有在对应三角不等式成立时，论文的强支配 Rule 2、Rule 4 才能使用。
+后续加入 robust cut 或 branch row 的弧对偶后，矩阵可能破坏 DTI/PTI，必须执行论文
+描述的成本矩阵修复，不能继续假定欧氏距离自动保证它们成立。
+
+## 4. 当前端到端执行链
+
+```mermaid
+flowchart TD
+  Main["Main / Verify"] --> Load["PDPTWInstance.loadFromFile"]
+  Load --> Solver["PDPTWSolver.solve"]
+  Solver -->|"default"| CG["ColumnGenerationSolver.solve"]
+  Solver -->|"--bp"| BP["BranchAndPrice.solve"]
+  BP --> CG
+  CG --> RMP["MasterProblem.solve"]
+  RMP --> LP["CPLEX or LPSolver"]
+  LP --> Duals["request / fleet / cut duals"]
+  Duals --> Pricing["BidirectionalLabelingSolver.solvePricing"]
+  Pricing --> REF["ResourceExtensionFunction"]
+  REF --> Merge["compatible + mergeCorrection"]
+  Merge --> NewCols["negative reduced-cost columns"]
+  NewCols --> RMP
+  RMP --> Separate["CutManager.separateCuts"]
+  Separate --> RMP
+  CG --> Heuristic["greedy integer extraction"]
+  BP --> BranchRows["vehicle / arc / precedence rows"]
+  BranchRows --> RMP
+  BranchRows --> Pricing
+  Heuristic --> Check["Solution + RouteChecker"]
+  Oracle["ArcMilpSolver"] -. "independent objective check" .-> Check
+```
+
+### 4.1 默认路径
+
+`Main` 解析参数并加载实例，`PDPTWSolver` 创建 `ColumnGenerationSolver`：
+
+1. 建立空路线、单请求路线和人工列。
+2. 求解当前 RMP。
+3. 提取请求、车辆和 SR cut 对偶。
+4. 执行 pricing。
+5. 将负约化成本路线加入 RMP。
+6. 从当前 LP 解分离 SR cuts。
+7. 没有新列或达到迭代限制时退出。
+8. 用 LP 列池进行贪心整数化。
+9. `Solution.isFeasible` 重新检查最终路线。
+
+第 7 步的当前实现不够严格：没有新列可能是精确定价完成，也可能是超时、标签上限、
+merge 上限或错误支配造成的遗漏。现有结果对象没有区分这些情况。
+
+### 4.2 `--bp` 路径
+
+`BranchAndPrice` 在每个节点重新创建 `ColumnGenerationSolver`，添加继承列和分支行，
+然后求解节点 LP。当前实现有以下结构性问题：
+
+- 新 CG 自己已创建一套人工列，随后又从父节点添加人工列，导致人工列重复。
+- 分支行对偶没有进入 pricing reduced cost。
+- `ARC_FORCE` 的主问题含义与 pricing 过滤含义不同。
+- precedence 行可以被不同时服务两个目标请求的路线平凡满足。
+- 找到 incumbent 后就可能把结果的 `optimal` 设为真。
+
+## 5. 当前模块的真实实现状态
+
+### 5.1 输入和数据层
+
+文件：
+
+- `data/Node.java`
+- `data/Request.java`
+- `data/PDPTWInstance.java`
+
+已实现：
+
+- Li & Lim 风格 9 列输入解析。
+- pickup 与 delivery 配对。
+- 欧氏距离矩阵。
+- 基于最早离开时间的基础弧可行性矩阵。
+- 容量、车辆数和最大路线时长存储。
+
+当前缺口：
+
+- `feasibleArc` 基本没有进入 pricing 扩展流程，预处理没有带来实际剪枝。
+- 输入字段数量、需求符号、配对唯一性、时间窗和容量缺少系统验证。
+- 原始节点 ID 与内部 index 没有正式映射 API，输出容易被误读。
+- `maxRouteDuration` 直接取仓库时间窗长度，缺少格式语义说明。
+- 解析器遇到错误 pickup 引用时有 fallback 推断，可能掩盖损坏输入。
+
+### 5.2 列对象
+
+文件：`colgen/Column.java`。
+
+一列保存：
+
+- 节点序列。
+- 原始路线成本。
+- 生成时的约化成本快照。
+- 服务请求集合。
+- 人工列标志。
+- 车辆行系数。
+- SR cut 系数缓存接口。
+
+注意：`reducedCost` 只是列生成时的快照。RMP 对偶更新后，该字段不再代表当前
+约化成本，不应拿它作为后续迭代的真值。
+
+### 5.3 Restricted Master Problem
+
+文件：`colgen/MasterProblem.java`。
+
+当前行顺序：
+
+```text
+[request covering rows]
+[fleet row]
+[active SR rows]
+[branch rows]
+```
+
+当前优点：
+
+- 行顺序明确，便于提取请求、车辆和 cut 对偶。
+- 人工列不消耗车辆。
+- 新增 cuts/branch rules 后会重建已有列的系数。
+- CPLEX 返回 primal 和 dual。
+
+当前缺口：
+
+- 每次 RMP 求解都重新创建 CPLEX 模型，没有持久模型、basis warm start 或增量加列。
+- branch dual 没有单独暴露给 pricing。
+- 行类型只通过内部位置隐式区分，缺少稳定 row descriptor。
+- 自研 LP 对 unbounded/singular 等状态的表达不完整。
+- `dispose` 当前无实际资源管理含义。
+
+### 5.4 LP 后端
+
+文件：
+
+- `colgen/LpSolverBackend.java`
+- `colgen/CplexLPSolver.java`
+- `colgen/LPSolver.java`
+
+优先尝试 CPLEX；类或 native library 不可用时退回自研两阶段 tableau simplex。
+自研 solver 使用 Bland 规则，并通过最优基矩阵求解 `B^T y = c_B` 恢复对偶。
+
+它适合做 fallback 和小规模对照，不应在完成论文性能复现前作为主要性能基准。
+
+### 5.5 标签状态
+
+文件：`labeling/Label.java`。
+
+当前标签状态：
+
+```text
+direction
+currentNode
+reducedCost
+time
+load
+completed requests
+open requests
+ng critical set
+SR relevant-visit counters
+full partial path
+```
+
+论文强支配要求：
+
+```text
+Forward L1 dominates L2 if:
+  same node
+  rc1 <= rc2
+  time1 <= time2
+  completed1 subset completed2
+  open1 subset open2
+
+Backward L1 dominates L2 if:
+  same node
+  rc1 <= rc2
+  time1 >= time2
+  completed1 subset completed2
+  open1 subset open2
+```
+
+当前代码却检查 `completed1`、`open1` 和 `ngCrit1` 是对方的超集。这与论文 Rule 2、
+Rule 4 相反，必须在任何性能优化之前修复并用反例测试锁定。
+
+### 5.6 Resource Extension Functions
+
+文件：`labeling/ResourceExtensionFunction.java`。
+
+前向扩展检查：
+
+- 不能回到起点仓库。
+- pickup 未 open、未 completed。
+- delivery 对应请求必须 open。
+- 到达时间与时间窗。
+- 当前载重在 `[0,Q]`。
+- 可选最大路线时长。
+- 请求对偶、车辆对偶和 SR dual contribution。
+
+后向扩展反向维护 open/completed、latest time 和 load。当前状态约定与论文公式的
+表示方式不完全相同，但 `AA30_12` 上的合并路线通过直接约化成本 audit。
+
+仍需用 tiny exhaustive oracle 验证所有多 open-request 情况，不能只依赖一个算例。
+
+### 5.7 双向 pricing
+
+文件：`labeling/BidirectionalLabelingSolver.java`。
+
+当前流程：
+
+1. 从起点生成前向标签，直到队列空或触发限制。
+2. 从终点生成后向标签，直到队列空或触发限制。
+3. 按 merge node 和 backward open set 建索引。
+4. 检查 completed、时间、载重和 open compatibility。
+5. 合并路径并修正请求与 SR cut 对偶。
+6. 直接复算路线约化成本进行 audit。
+7. 只返回负约化成本路线，并按上限截断。
+
+这不是论文所说的 bounded bidirectional labeling，因为两个方向都没有 half-way 截断。
+
+当前保护参数：
+
+| 属性 | 默认值 | 当前影响 |
+|---|---:|---|
+| `pdp.pricing.timeLimitMs` | 20000 | 每个方向的标签时间预算 |
+| `pdp.pricing.maxLabels` | 200000 | 每个方向的累计标签上限 |
+| `pdp.pricing.mergeTimeLimitMs` | 8000 | merge 时间预算 |
+| `pdp.pricing.maxMergePairs` | 30000000 | merge pair 上限 |
+| `pdp.pricing.maxRoutesPerIter` | 500 | 返回 RMP 的路线数上限 |
+
+触发前四种限制会破坏“没有负列”的证明，但当前方法仍只返回一个 `List`，调用者无法
+知道是否完整。
+
+### 5.8 NG 状态
+
+文件：`labeling/NGRouteManager.java`。
+
+当前实现把访问节点的邻域持续并入 critical set：
+
+```text
+critical' = critical union NG(node)
+```
+
+同时 pricing 的 pickup 枚举永久排除 `completed` 请求。因此它没有允许标准 ng-path
+relaxation 所需要的受控重访；critical set 还可能因为访问某个邻近请求而禁止一个尚未
+访问的请求。
+
+更重要的是，该 EJOR 论文在结论中把“将双向 labeling 扩展到 ng-path relaxation”列为
+未来研究，并明确指出这并不直接。当前注释把 NG 描述成论文 Section 4.1 的已实现部分，
+这个归属不正确。
+
+论文主线复现阶段应默认关闭 NG，并把它标记为独立实验功能。没有新的理论依据和
+正确性测试前，NG 结果不得用作论文精确下界。
+
+### 5.9 Subset-Row cuts
+
+文件：
+
+- `cuts/SubsetRowCut.java`
+- `cuts/CutManager.java`
+
+当前实现支持 `SR(U,l)` 系数：
+
+```text
+coefficient(route) = floor(|U intersect served(route)| / l)
+rhs = floor(|U| / l)
+```
+
+pricing 前向在 pickup 计数，后向在 delivery 计数，并在 merge 时修正 double count。
+这一基本方向与论文一致，约化成本 audit 在当前基线中为零。
+
+与论文配置的差异：
+
+- 论文实验只使用 `l=2, |U|=3` 的 SR cuts。
+- 当前 separator 还枚举两请求集合。
+- 论文使用针对 SR parity resource 的 tailored dominance。
+- 当前支配要求每个 cut 的 visit count 完全相等，正确时会更保守，但标签数更大。
+- 当前没有论文的全局 SR cut 数量限制 60。
+- 当前只实现 SR，缺少 robust cut families。
+
+### 5.10 Branch-and-Price
+
+文件：
+
+- `branching/BranchNode.java`
+- `branching/BranchingRule.java`
+- `branching/BranchAndPrice.java`
+
+当前支持车辆数、禁止弧、强制弧和请求 precedence。论文实际方案是：
+
+1. 优先对车辆数分支。
+2. 车辆数为整数后，对一个顶点集合的出流分支。
+3. 不直接对单条弧分支，因为它会干扰 DTI/PTI。
+
+所以当前 arc/precedence 分支不能视为论文 Section 2.4 的等价实现。
+
+### 5.11 解提取与路线验证
+
+文件：
+
+- `solver/PDPTWSolver.java`
+- `solver/RouteChecker.java`
+- `solver/Solution.java`
+
+默认非 B&P 路径不是整数主问题，而是：
+
+1. 选取 LP 值大于 0.5 的互不重叠列。
+2. 按成本扫描列池补齐未覆盖请求。
+3. 用单请求路线兜底。
+
+所以默认输出是 heuristic integer solution，不是由列生成自动证明的整数最优解。
+
+`RouteChecker` 检查起终点、时间窗、容量、pickup-before-delivery 和最大路线时长；
+`Solution.isFeasible` 进一步检查跨路线唯一覆盖和车辆数。
+
+### 5.12 独立 MILP oracle
+
+文件：`milp/src/ArcMilpSolver.java`。
+
+它使用车辆索引弧变量建立紧凑 MILP，并独立验证：
+
+- 每个请求唯一覆盖。
+- pickup/delivery 同车。
+- pickup-before-delivery。
+- 时间窗和时间传播。
+- 容量和载重传播。
+- 路线起终点和连续性。
+- 复算目标值。
+
+MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不能用于掩盖 pricing
+正确性缺陷，也不能替代论文列生成算法本身。
+
+## 6. 论文要求与当前代码差距矩阵
+
+| 论文要求 | 当前实现 | 判定 | 主要修改位置 | 必须提供的证据 |
+|---|---|---|---|---|
+| set covering RMP + fleet row | 已实现 | 基本一致 | `MasterProblem` | tiny RMP primal/dual 对照 |
+| pricing 找负列或证明不存在 | 只返回路线列表 | 缺少证书 | `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | exact oracle 与终止状态测试 |
+| 前向 `alpha=1` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
+| 后向 `alpha=0` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
+| 前向 DTI / 后向 PTI | 基础成本下隐含成立 | 部分实现 | pricing 成本构造 | 自动 DTI/PTI 全弧检查 |
+| strong dominance 使用集合子集 | 使用超集 | 错误 | `Label.dominates` | 构造反例和 exhaustive pricing |
+| bounded bidirectional labeling | 双向完整扩展 | 未实现 | `BidirectionalLabelingSolver` | 与完整单向 oracle 最小 RC 一致 |
+| static half-way | 未实现 | 未实现 | `BidirectionalLabelingSolver` | 边界和唯一合并测试 |
+| dynamic half-way | 未实现 | 未实现 | `BidirectionalLabelingSolver`, `SolverConfig` | 同一 pricing 最优 RC + 工作量统计 |
+| merge conditions (4) | 已实现主要条件 | 需系统验证 | `compatible`, `requiredBackwardOpen` | 多 open-request exhaustive test |
+| merge reduced cost (5) | 已实现请求对偶修正 | 基本一致 | `mergeCorrection` | 所有返回路线 direct audit |
+| SR `(l=2, |U|=3)` | 一般化实现且包含 pair | 部分一致 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
+| SR tailored dominance | visit count 必须相等 | 未实现优化 | `Label.dominates` | 与保守版本结果一致、标签减少 |
+| rounded-capacity robust cuts | 未实现 | 未实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
+| 2-path robust cuts | 未实现 | 未实现 | 同上 | separation 和 arc-dual test |
+| robust dual 后修复 DTI/PTI | 未实现 | 未实现 | pricing cost preparation | 修复前后不等式与路线 RC 不变性 |
+| 车辆数优先分支 | 有初步实现 | 不闭环 | `BranchAndPrice`, `MasterProblem` | branch dual 进入 pricing |
+| 顶点集合出流分支 | 未实现 | 未实现 | `BranchingRule`, `BranchAndPrice` | 两子节点覆盖父节点可行域 |
+| 不对单弧直接分支 | 当前恰好使用弧分支 | 与论文冲突 | `BranchAndPrice` | exact path 不再产生 arc branch |
+| 节点上精确 CG | pricing 可截断 | 未实现 | CG + pricing status | 每个节点有 exact/incomplete 状态 |
+| 完整 BCP 最优性判断 | 找到 incumbent 即可能 true | 错误 | `BranchAndPriceResult` | open tree 清空和全节点 exact |
+| robust cuts 后 SR cuts | 只有 SR | 未实现 | cut loop | 日志顺序和节点级测试 |
+| 全节点分离 cuts | 共享 manager，语义不清 | 部分实现 | B&P / CutManager | 节点继承与全局有效性测试 |
+| 6 种 labeling 策略 | 仅一种固定实现 | 未实现 | `SolverConfig`, pricing | 策略逐项运行和同 dual 对比 |
+| 论文实验统计 | 统计很少 | 未实现 | pricing/CG/B&P result | 标签、支配、pricing time、nodes、cuts |
+
+## 7. 必须优先修复的正确性问题
+
+### 7.1 支配集合方向
+
+当前 `Label.dominates` 的核心逻辑是：
+
+```text
+this.completed superset other.completed
+this.open      superset other.open
+this.ngCrit    superset other.ngCrit
+```
+
+论文 Rule 2、Rule 4 要求 `completed` 和 `open` 使用 subset。直观上，服务更少请求、
+打开更少请求的标签拥有更多后续扩展自由，不是相反。
+
+修复不能只把方法名从 `isSuperset` 改成 `isSubset` 后就结束，还必须验证：
+
+- forward time 比较仍为 `<=`。
+- backward latest-time 比较仍为 `>=`。
+- open subset 与 load 状态约定兼容。
+- SR resource 使用论文 tailored rule 或保守的逐项条件。
+- experimental NG 不得影响 elementary exact mode。
+- 被支配标签若仍留在队列，不得继续扩展造成统计和性能失真。
+
+### 7.2 pricing 完成性状态（Phase 1 已实现）
+
+当前 `solvePricing()` 可能因为以下原因提前结束：
+
+```text
+FORWARD_TIME_LIMIT
+FORWARD_LABEL_LIMIT
+BACKWARD_TIME_LIMIT
+BACKWARD_LABEL_LIMIT
+MERGE_TIME_LIMIT
+MERGE_PAIR_LIMIT
+ROUTE_RETURN_LIMIT
+```
+
+`solvePricing()` 已从裸 `List<PricingRoute>` 改为 `PricingResult`，以下类型位于
+`BidirectionalLabelingSolver` 内部，没有新增文件：
+
+```text
+enum PricingTermination {
+  COMPLETE,
+  FORWARD_TIME_LIMIT,
+  FORWARD_LABEL_LIMIT,
+  BACKWARD_TIME_LIMIT,
+  BACKWARD_LABEL_LIMIT,
+  MERGE_TIME_LIMIT,
+  MERGE_PAIR_LIMIT,
+  ROUTE_RETURN_LIMIT,
+  INTERRUPTED,
+  NUMERICAL_ERROR
+}
+
+class PricingResult {
+  List<PricingRoute> routes
+  PricingTermination termination
+  boolean exhaustive
+  boolean negativeColumnFound
+  double bestReducedCost
+  long forwardLabelsCreated
+  long backwardLabelsCreated
+  long forwardLabelsDominated
+  long backwardLabelsDominated
+  long mergePairsChecked
+  double forwardSeconds
+  double backwardSeconds
+  double mergeSeconds
+}
+```
+
+语义要求：
+
+- 只要找到并真实插入负列，本轮 CG 可以加入列后继续。
+- 只有 `routes` 中没有负列、`termination == COMPLETE` 且 Phase 2 exact oracle 已认证，才能用于无负列证明。
+- `maxRoutesPerIter` 截断公开返回集合时触发 `ROUTE_RETURN_LIMIT`，`exhaustive=false`。
+- `PricingResult` 保存所有触发限制；`termination` 是其中的主终止原因。
+- 任何时间/标签/merge 限制导致的零列都必须使 CG 进入 `LIMITED`，不能进入 optimal。
+
+### 7.3 CG 状态机和重求解
+
+Phase 1 前存在三个 stale-state 场景：
+
+1. 新 cuts 被加入，但没有新列，`improved=false` 导致退出，新增 cuts 从未被求解。
+2. 最后一轮达到 `maxIterations` 时加入了列，但没有下一轮 RMP solve。
+3. `addExistingColumn` 遇到重复路线直接返回，调用者仍把 `improved=true`。
+
+Phase 1 已改成显式状态机：
+
+```text
+repeat:
+  solve current RMP
+  if infeasible: return RMP_INFEASIBLE
+
+  separate currently enabled valid cuts
+  if cuts added:
+    continue  // 必须重新求解
+
+  run pricing
+  if negative columns actually inserted:
+    continue
+
+  if pricing completed with no negative column:
+    return PRICING_COMPLETE
+
+  return PRICING_LIMITED
+```
+
+`addExistingColumn` 必须返回 `boolean inserted`。只有真实插入至少一列时，CG 才认为
+master 已改变。达到迭代上限后若 model version 已变化，CG 会补求一次最终 RMP，确保
+`modelVersion == solvedVersion`。Phase 2 认证前，`PRICING_COMPLETE` 不能升级为
+`LP_OPTIMAL`。
+
+### 7.4 RMP 值的数学含义
+
+对最小化问题，未完成列生成的 RMP optimum 是在受限列集上的 LP 值。它通常高于完整
+LP optimum，不能仅因为它小于某个 heuristic integer solution 就称为整数问题下界。
+
+后续输出必须区分：
+
+| 状态 | 可以声称什么 |
+|---|---|
+| `RMP_FEASIBLE` | 当前列池存在一个 LP 可行解 |
+| `PRICING_LIMITED` | 当前 RMP 值，不是已证明的全局 LP bound |
+| `PRICING_COMPLETE` | 当前实现搜索完成，但 exact correctness 尚未认证，不是 lower bound |
+| `LP_OPTIMAL` | exact elementary pricing 已认证、无正人工变量、无未闭环 branch row 时的 LP lower bound |
+| `INTEGER_INCUMBENT` | 一个经验证的整数可行上界 |
+| `OPTIMAL` | 全树关闭且所有用于剪枝的节点 bound 均由精确 CG 得到 |
+
+### 7.5 分支闭环
+
+每个 branch row 必须同时具备：
+
+1. 对已有列计算 master coefficient。
+2. 在 RMP 中建立正确方向和 RHS 的行。
+3. 提取该行 dual。
+4. 把 dual 转换为 pricing 的弧约化成本贡献或网络限制。
+5. 若弧成本变化破坏 DTI/PTI，则修复前后向成本矩阵。
+6. 对新生成路线重新计算相同行系数。
+
+当前 vehicle-count branch 只有步骤 1、2；ARC 和 precedence 是部分 filter，不是完整 dual
+闭环。没有完成上述六步前，节点 RMP 不能作为精确 lower bound。
+
+### 7.6 `Verify` 的证据级别
+
+Phase 1 后 `Verify` 检查：
+
+- 已返回负路线的 merge reduced-cost audit。
+- 以 `1e-7` 容差统计正人工变量数量和质量。
+- pricing/CG termination reason 和全部触发限制。
+- `modelVersion == solvedVersion`，并区分 current RMP objective 与 proven lower bound。
+- 只有 proven lower bound 才与 trivial/heuristic UB 比较。
+- heuristic 路线是否可行。
+- PASS/LIMITED/FAIL 与进程退出码 `0/2/1`。
+
+它仍没有检查：
+
+- tiny 实例上 pricing 是否与 exhaustive enumeration 一致。
+- 当前 dominance 是否会错误删除最优标签。
+- branch row dual 是否进入 pricing。
+- B&B 是否真正关闭。
+
+所以当前 `LIMITED` 表示“没有获得证明”，不是 correctness PASS。只有 Phase 2 tiny oracle
+通过且 exact 模式满足全部门控后，`PASS` 才能包含定价正确性证据。
+
+## 8. 目标状态和正确性合同
+
+### 8.1 结果状态必须分层
+
+为避免随意新增文件，结果枚举和结果类放在其所属现有类中：
+
+| 所属类 | 建议嵌套类型 |
+|---|---|
+| `BidirectionalLabelingSolver` | `PricingTermination`, `PricingResult`, `PricingStats` |
+| `ColumnGenerationSolver` | `CGStatus`, 扩展 `CGResult` |
+| `MasterProblem` | `MasterStatus`, `RowDuals`, `ModelVersion` |
+| `BranchAndPrice` | `TreeStatus`, 扩展 `BranchAndPriceResult` |
+| `PDPTWSolver` / `Solution` | 对外 `SolveStatus` 和 bound/incumbent 字段 |
+
+建议状态层次：
+
+```text
+Pricing:
+  NEGATIVE_FOUND
+  COMPLETE_NO_NEGATIVE
+  INCOMPLETE_LIMIT
+  ERROR
+
+CG:
+  PRICING_COMPLETE
+  LP_OPTIMAL
+  PRICING_LIMITED
+  ITERATION_LIMIT
+  RMP_INFEASIBLE
+  NUMERICAL_ERROR
+
+B&P:
+  OPTIMAL
+  FEASIBLE_TIME_LIMIT
+  FEASIBLE_NODE_LIMIT
+  NO_INCUMBENT_TIME_LIMIT
+  ROOT_INFEASIBLE
+  INCOMPLETE_NODE_RELAXATION
+  NUMERICAL_ERROR
+```
+
+### 8.2 model version 合同
+
+`MasterProblem` 每次加入列、cut 或 branch row 时递增 `modelVersion`。每次成功 solve 后记录
+`solvedVersion`。
+
+必须始终满足：
+
+```text
+solution is current  <=>  solvedVersion == modelVersion
+```
+
+`getSolution`、`getObjectiveValue` 和 dual getters 在版本不一致时应拒绝返回，或返回明确
+的 stale 状态。这样可从结构上消除“加列/加 cut 后返回旧解”。
+
+### 8.3 定价合同
+
+对于给定实例、RMP dual、active cuts 和 branch rows：
+
+- 每条返回路线必须完整可行。
+- 返回的 `cost` 必须等于逐弧原始成本和。
+- 返回的 `reducedCost` 必须等于所有 master rows 直接计算的 reduced cost。
+- 若结果声称 `COMPLETE_NO_NEGATIVE`，tiny exhaustive oracle 不得找到更小于零的路线。
+- 若任一保护上限触发，结果必须是 incomplete。
+- exact mode 不得启用未经证明的 NG relaxation。
+
+### 8.4 CG 合同
+
+- `LP_OPTIMAL` 必须建立在最后一次 RMP 已求解且 exact pricing complete/no-negative 上。
+- 新列或新 cut 加入后必须再次求解。
+- 返回 solution 长度必须等于 solved model 的列数。
+- 所有正人工列阈值使用数值容差，例如 `> 1e-7`，不能用 `> 0.5`。
+- `objectiveValue` 只有在 `LP_OPTIMAL` 时才标为 node lower bound。
+
+### 8.5 B&P 合同
+
+- 只用 exact node lower bound 进行 bound pruning。
+- incomplete 节点不能被当作已完成或用于证明 optimal。
+- `OPTIMAL` 要求 open queue 为空、每个被处理节点都精确或被合法剪枝、incumbent 可行。
+- 达到 time/node limit 时，即使有 incumbent，也只能返回对应 `FEASIBLE_*_LIMIT`。
+- 每个 child 的可行域并集必须覆盖 parent 的整数可行域，且交集符合分支定义。
+
+## 9. 分阶段继续复现路线
+
+后续 Agent 必须按顺序实施。前一阶段验收未通过，不进入后一阶段。
+
+### Phase 0：冻结基线和证据口径
+
+状态：`DONE`（2026-07-22）。历史 PASS 误判命令和独立 MILP 基线已记录。
+
+目标：在修改核心算法前，保证已有成功与失败行为都可重复。
+
+修改文件：
+
+- `README.md`：本文档即基线说明。
+- `Verify.java`：增加明确模式和摘要，不修核心算法。
+- `Diag.java`：输出 termination reason 和关键计数占位。
+- `SolverConfig.java`：集中记录所有保护上限。
+
+实施要求：
+
+1. 保留 `AA30_12.ll` 默认列生成和 MILP 命令。
+2. 保留“max CG iterations = 1 仍 PASS”的负面回归，修复验证器后应转为 LIMITED/FAIL。
+3. 将测试环境、CPLEX 版本、线程数和 JVM 参数输出到日志。
+4. 对 solution 输出增加 `SolveStatus`，暂时可以标记为 `UNVERIFIED_CG`。
+5. 不修改目标函数或实例数据。
+
+验收：
+
+- `build.bat` 成功。
+- 默认 `AA30_12.ll` 路线仍可行且目标为 `421.69942981` 附近。
+- MILP 仍返回 gap 0。
+- 负面回归可以稳定重现。
+
+### Phase 1：完成状态传播和 CG 状态机
+
+状态：`DONE`（2026-07-22）。当前只证明状态传播和 RMP 同步正确，不证明 pricing exact。
+
+目标：先消除“截断被当成 optimal”和 stale RMP，再动标签逻辑。
+
+修改地图：
+
+| 文件 | 方法/区域 | 修改 |
+|---|---|---|
+| `BidirectionalLabelingSolver.java` | `solvePricing` | 返回 `PricingResult`，记录所有限制 |
+| `ColumnGenerationSolver.java` | `solve` | 改为显式状态机 |
+| `ColumnGenerationSolver.java` | `addExistingColumn` | 返回 `boolean` |
+| `MasterProblem.java` | add/solve/getters | 增加 model/solved version |
+| `PDPTWSolver.java` | 输出 | 区分 current RMP、LP bound、incumbent |
+| `Solution.java` | 字段和 `toString` | 增加状态、lower bound、gap 是否已证明 |
+| `Verify.java` | 判定 | incomplete pricing 不得 PASS 为精确 |
+
+CG 伪代码：
+
+```text
+while iteration < limit:
+  solve RMP
+  assert solvedVersion == modelVersion
+
+  cuts = separate
+  if insert(cuts) > 0:
+    continue
+
+  heuristic = optional heuristic pricing
+  if insert(heuristic.negativeRoutes) > 0:
+    continue
+
+  exact = exact pricing
+  if insert(exact.negativeRoutes) > 0:
+    continue
+
+  if pricing.exhaustive:
+    return PRICING_COMPLETE
+  return PRICING_LIMITED
+
+return ITERATION_LIMIT
+```
+
+注意：Phase 1 可以暂时只有一个 pricing backend，但必须正确报告 incomplete。
+
+测试：
+
+- `maxIterations=1` 且找到负列时返回 `ITERATION_LIMIT`，不能 `LP_OPTIMAL`。
+- merge timeout 设为 1 ms 时返回 `PRICING_LIMITED`。
+- 新 cut 且无新列时必须再次调用 RMP。
+- 重复列不得让循环假进展。
+- `solution.length` 与 solved column count 一致。
+
+验收：
+
+- 不再存在已知 `Verify` 假 PASS。
+- 所有退出路径都有明确状态。
+- 日志能回答“为何停止”和“最后 RMP 是否对应当前模型”。
+
+已执行回归：
+
+```powershell
+& .\verify.bat PDPTW_instances\RC\AA30_12.ll
+
+& java '-Dpdp.cg.maxIterations=1' `
+  '-Dpdp.pricing.maxRoutesPerIter=100' `
+  -cp $cp pdp.Verify PDPTW_instances\RC\AA30_12.ll
+
+& java '-Dpdp.pricing.maxLabels=200000' `
+  '-Dpdp.pricing.timeLimitMs=20000' `
+  '-Dpdp.pricing.maxMergePairs=1' `
+  -cp $cp pdp.Verify PDPTW_instances\RC\AA30_12.ll
+```
+
+三组均返回 `LIMITED`/退出 2，且最终 `modelVersion == solvedVersion`；迭代上限和
+merge 截断不再伪装成 PASS。由于 dominance 尚未修复，`lowerBoundProven` 当前被保守
+门控为 `false`。
+
+### Phase 2：恢复精确 elementary pricing 基础
+
+目标：在不使用 NG、不使用 cuts、不使用 branch rows 的情况下，让 pricing 对 tiny 实例
+与 exhaustive enumeration 完全一致。
+
+修改地图：
+
+| 文件 | 修改 |
+|---|---|
+| `Label.java` | strong dominance 改为正确 subset 关系 |
+| `ResourceExtensionFunction.java` | 明确 forward/backward 资源语义和 direct checks |
+| `BidirectionalLabelingSolver.java` | 清理被支配队列标签、增加完整统计 |
+| `PDPTWInstance.java` | 输入验证和安全弧 API |
+| `Verify.java` | 内嵌 tiny route enumerator 和 pricing oracle |
+| `Diag.java` | 打印 best direct RC 与 best labeling RC |
+
+exact mode 规则：
+
+- `ngManager == null`。
+- 无任意时间/标签/merge 上限，或上限足够大且未触发。
+- 使用所有安全可行弧。
+- 每个请求最多服务一次。
+- 返回最小约化成本路线，或证明不存在负路线。
+
+tiny oracle 建议放在 `Verify.java` 的私有静态帮助类中，不新增文件。它对 `n <= 6`
+枚举所有满足 pairing、precedence、time window、capacity 的 elementary 路线，并计算：
+
+```text
+original cost
+served request mask
+direct reduced cost
+```
+
+必须测试的支配反例：
+
+- 同节点、同 open，`S1 subset S2` 且资源不差，L1 应支配 L2。
+- 反向集合关系不能支配。
+- forward time 更晚不能支配。
+- backward latest time 更早不能支配。
+- rc 更大不能支配。
+- open subset 改变 load 时，状态语义仍一致。
+
+验收：
+
+- 至少 20 组固定 dual 的 tiny pricing 与 exhaustive oracle 最小 RC 一致。
+- 所有返回路线 direct reduced-cost audit 为零误差。
+- 完整 forward、完整 backward、当前 bidirectional 三者最小 RC 一致。
+- `AA30_12` 允许受限运行，但不能因性能限制声称 exact。
+
+### Phase 3：实现论文 bounded bidirectional half-way
+
+目标：实现 static half-way，再实现 dynamic half-way；保持最小约化成本不变。
+
+修改文件：
+
+- `SolverConfig.java`
+- `Main.java`
+- `BidirectionalLabelingSolver.java`
+- `Verify.java`
+- `Diag.java`
+
+建议在 `BidirectionalLabelingSolver` 内增加嵌套枚举：
+
+```text
+PricingDirectionMode:
+  FORWARD_ONLY
+  BACKWARD_ONLY
+  BIDIRECTIONAL_STATIC
+  BIDIRECTIONAL_DYNAMIC
+
+DominanceMode:
+  WEAK
+  STRONG
+```
+
+静态 half-way：
+
+```text
+h = (startDepot.ready + endDepot.due) / 2
+```
+
+实现细节：
+
+- 前向标签从 `time <= h` 的状态继续扩展。
+- 跨过 `h` 的新标签保留为 merge candidate，但不再继续扩展。
+- 后向标签从 `latest > h` 的状态继续反向扩展。
+- 跨过边界的标签保留用于 merge。
+- 直接到达终点的前向完整路线不能丢失。
+- merge 使用论文 (4a)-(4c) 和 half-way candidate test，避免重复生成同一路线。
+
+动态 half-way：
+
+- 论文当前 PDF 只说明用前后向未处理标签数估计剩余工作量。
+- 精确动态更新规则来自 Tilk et al. (2017)，不是本 PDF 的完整算法描述。
+- 在没有该文献完整规则前，可以实现明确标为 `DYNAMIC_BALANCE_HEURISTIC` 的版本，
+  但不能声称与论文实验策略完全相同。
+- 获得 Tilk et al. 原文后，再按其规则替换并更新本文档。
+
+动态模式至少记录：
+
+```text
+halfway initial value
+halfway final value
+halfway adjustment count
+forward queue size over time
+backward queue size over time
+forward/backward processed labels
+```
+
+验收：
+
+- static/dynamic 与 Phase 2 exhaustive oracle 的最小 RC 一致。
+- 每条路线最多输出一次，或明确通过 column dedup 去重。
+- `n <= 6` 上 forward-only、backward-only、static、dynamic 完全一致。
+- `AA30_12` 上统计能证明标签确实在 half-way 停止，而不是完整扩展后再过滤。
+
+### Phase 4：完成 cuts 闭环
+
+目标：先完成论文 SR 配置，再实现 robust cuts 和 DTI/PTI 修复。
+
+#### Phase 4A：SR cuts
+
+修改文件：
+
+- `SubsetRowCut.java`
+- `CutManager.java`
+- `Label.java`
+- `ResourceExtensionFunction.java`
+- `BidirectionalLabelingSolver.java`
+- `MasterProblem.java`
+- `Verify.java`
+
+要求：
+
+1. 论文模式只枚举 `l=2, |U|=3`。
+2. 最多保留论文实验使用的 60 个 SR cuts，选择规则必须稳定可重复。
+3. forward 在相关 pickup 上更新 parity resource。
+4. backward 在相关 delivery 上更新 parity resource。
+5. merge 按 open requests 修正 double count。
+6. direct route coefficient 与标签累计 coefficient 完全一致。
+7. 实现 Jepsen tailored dominance，不能简单要求全部 cut 状态相等作为最终性能版本。
+
+SR 测试：
+
+- 对每个三请求集合枚举所有 served mask，校验 master coefficient。
+- 构造前后向部分路径，校验 transition adjustment。
+- 枚举所有 merge open mask，校验 merge correction。
+- 比较有/无 SR 时同一路线原始 cost 不变、reduced cost 按 dual 正确变化。
+- cut 加入后 CG 必须重求 RMP。
+
+#### Phase 4B：robust cuts
+
+论文使用：
+
+- rounded-capacity cuts。
+- 2-path cuts。
+
+这些行的 route coefficient 是路线穿越某个 cut-set 的弧流。为了不随意新增文件，可以：
+
+- 在 `CutManager.java` 内增加嵌套的 robust row 类型。
+- 在 `MasterProblem.java` 内增加统一的内部 row descriptor。
+- `Column` 继续通过节点序列动态计算系数，不复制路线对象。
+
+robust row dual 形成弧成本贡献。加入贡献后必须：
+
+1. 构造原始 forward/backward reduced-cost matrix。
+2. 检查 DTI/PTI 违反量。
+3. 按论文方式在 pickup/delivery 入出弧间转移成本，分别修复 DTI 和 PTI。
+4. 证明任意完整可行路线的总 reduced cost 在修复前后不变。
+5. merge correction 同时纳入修复量。
+
+验收：
+
+- 自动遍历所有相关 `i,j,k`，forward DTI 和 backward PTI 违反数为 0。
+- tiny 所有完整路线修复前后 reduced cost 相等。
+- strong dominance 与 exhaustive oracle 结果一致。
+- robust cuts 先于 SR cuts 分离。
+
+### Phase 5：按论文重做 branching 闭环
+
+目标：exact path 不再使用当前 arc/precedence 分支，改为论文的层级分支。
+
+修改文件：
+
+- `BranchingRule.java`
+- `BranchNode.java`
+- `BranchAndPrice.java`
+- `MasterProblem.java`
+- `BidirectionalLabelingSolver.java`
+- `CutManager.java`
+- `Verify.java`
+
+分支 1：车辆数。
+
+```text
+z = sum_r lambda_r
+left:  z <= floor(z*)
+right: z >= ceil(z*)
+```
+
+其 row dual 对每条真实路线产生相同 coefficient 1，必须进入 pricing route reduced cost。
+
+分支 2：顶点集合出流。
+
+```text
+x(delta+(S)) = sum_r b_Sr lambda_r
+left:  x(delta+(S)) <= floor(value)
+right: x(delta+(S)) >= ceil(value)
+```
+
+其中 `b_Sr` 是路线从 `S` 到 `V\S` 的出弧次数。该 row dual 是弧成本贡献，应复用
+Phase 4B 的 robust-row 和 DTI/PTI 修复机制。
+
+当前 `ARC_FORBID`、`ARC_FORCE`、`PRECEDENCE`：
+
+- 可以暂时保留枚举值以便旧日志读取。
+- 不得在论文 exact mode 中选择。
+- 在测试完成后再决定是否作为明确标记的 experimental mode 保留。
+
+branch partition 测试：
+
+- 枚举 tiny 所有整数可行路线集合。
+- 每个 parent integer solution 必须恰好进入一个 child，或按分支边界允许的定义验证。
+- 两 child 不得共同排除 parent 的合法整数解。
+- child RMP 中已有列和新列使用同一 coefficient 函数。
+- branch dual direct reduced-cost audit 必须为零。
+
+验收：
+
+- exact mode 日志只产生 vehicle-count 或 set-outflow branch。
+- 每个节点 CG 状态为 `LP_OPTIMAL` 才允许 bound prune。
+- tiny B&P 与 MILP objective 和 infeasibility 状态一致。
+
+### Phase 6：完成 Branch-Cut-and-Price 生命周期
+
+目标：把已有“实验性树搜索”提升为可以严格报告状态的 BCP。
+
+主要修改：
+
+1. 根节点和每个 child 使用同一个明确的全局 column identity。
+2. 人工列按请求 ID 去重，子节点不重复添加。
+3. 父节点列池作为 seed，但 child RMP 重新计算所有 cut/branch coefficient。
+4. 全局有效 cuts 可继承；节点局部 row 必须明确 owner。
+5. cuts 在所有 B&B 节点按论文顺序分离。
+6. 节点 incomplete 时停止最优性证明或改用安全策略，不能剪枝。
+7. incumbent 必须通过 `Solution.isFeasible` 和直接目标复算。
+8. best-bound queue 中的 bound 必须来自已求解 child，不得只复制 parent bound 后误用。
+9. root 也计入 processed node 统计，统一节点计数口径。
+10. tree 结束原因单独记录。
+
+`BranchAndPriceResult.optimal` 应替换为 `TreeStatus`，并同时输出：
+
+```text
+incumbent objective
+global proven lower bound
+relative gap, only when both bounds valid
+open node count
+processed node count
+exact node count
+incomplete node count
+termination reason
+```
+
+验收：
+
+- `n <= 8` 的多个实例与 MILP gap 0 objective 一致。
+- 故意设置 node/time limit 时返回 `FEASIBLE_*_LIMIT`，不返回 optimal。
+- 故意设置 pricing limit 时返回 `INCOMPLETE_NODE_RELAXATION`。
+- open queue 清空且所有节点合法处理后才返回 `OPTIMAL`。
+
+### Phase 7：性能优化和论文 labeling 策略
+
+只有 Phase 0-6 全部通过后才能进行本阶段。性能优化不得改变 exact 结果。
+
+需要支持论文六种策略：
+
+| 策略 | 方向 | half-way | forward dominance | backward dominance |
+|---|---|---|---|---|
+| `Fw-S` | forward | 无 | strong | 无 |
+| `Bw-S` | backward | 无 | 无 | strong |
+| `Bi-St-SW` | 双向 | static | strong | weak |
+| `Bi-St-SS` | 双向 | static | strong | strong |
+| `Bi-Dy-SW` | 双向 | dynamic | strong | weak |
+| `Bi-Dy-SS` | 双向 | dynamic | strong | strong |
+
+性能优化顺序：
+
+1. 只扩展 `instance.isFeasibleArc(i,j)` 为真的弧。
+2. 被新标签支配的旧标签同时从 active queue 标记失效。
+3. 按 `(node, open mask, SR state)` 建更细 dominance bucket。
+4. 缓存 `BitSet` hash/key，减少 getter clone。
+5. 路径使用 predecessor 链，完成路线时再展开，避免每次复制 `List<Integer>`。
+6. merge 按 node、open mask、time/load 范围建立索引。
+7. heuristic pricing 先找少量负列，失败后必须调用 exact pricing。
+8. RMP 使用持久 CPLEX 模型、增量加列/加行和 basis warm start。
+9. 列系数改为稀疏表示，避免每次构造完整 dense matrix。
+10. 在不破坏定价证明的前提下实施安全 arc elimination。
+
+每项优化必须使用同一组 fixed-dual pricing cases 做前后对照：
+
+```text
+best reduced cost identical
+negative/no-negative decision identical
+returned route feasible
+direct reduced-cost audit clean
+label counts recorded
+runtime recorded
+```
+
+### Phase 8：论文实验复现
+
+目标不是只给一个最优值，而是复现论文对 labeling 策略的比较口径。
+
+实验层次：
+
+1. 同一 dual 的 pricing-only 对照：六种策略解同一个 ESPPRC。
+2. root LP 对照：不同策略各自完成完整 root CG。
+3. full BCP 对照：记录整个树。
+4. 原始实例和 reversed 实例。
+5. RC、RC+、LL 及对应 reversed groups。
+
+每次 pricing 至少记录：
+
+```text
+instance
+group
+CG iteration
+B&B node
+strategy
+RMP objective before pricing
+best reduced cost
+pricing termination
+forward labels created/processed/dominated
+backward labels created/processed/dominated
+merge pairs checked
+forward/backward/merge time
+columns returned/inserted
+active robust cuts
+active SR cuts
+half-way initial/final/adjustments
+```
+
+每个实例至少记录：
+
+```text
+root LP bound and status
+incumbent
+proven lower bound
+gap
+processed nodes
+pricing calls
+total columns
+robust cuts
+SR cuts
+total time
+termination reason
+```
+
+不能混用的口径：
+
+- 历史结果与本次实时结果。
+- heuristic incumbent 与 proven optimum。
+- incomplete RMP value 与 exact LP bound。
+- 不同线程数、CPLEX 版本或不同保护上限下的时间。
+- 原始节点 ID 与内部 index。
+
+## 10. 测试和验收矩阵
+
+测试优先复用现有入口，不随意增加测试文件：
+
+- `Verify.java`：算法级 correctness、自测和 tiny oracle。
+- `Diag.java`：单实例诊断与统计。
+- `LPSolverTest.java`：LP primal/dual。
+- `RouteChecker.java` 和 `Solution.isFeasible`：最终路线检查。
+- `ArcMilpSolver.java`：独立最优值 oracle。
+
+后续可给 `Verify` 增加参数模式，例如：
+
+```text
+--self-test
+--parser-test
+--route-test
+--rmp-test
+--pricing-test
+--cut-test
+--branch-test
+--cg-test
+--bcp-test
+--instance=<path>
+--exact
+```
+
+这些模式放在现有 `Verify.java`，不要为每个测试创建新的 Java 文件。
+
+### 10.1 输入解析测试
+
+必须覆盖：
+
+- 合法 Li & Lim 9 列格式。
+- 项目内 RC 转换格式。
+- pickup 在 delivery 前后不同文件顺序。
+- 原始 ID 不连续。
+- 缺失 delivery。
+- 一个 delivery 指向不存在 pickup。
+- pickup/delivery 需求不互为相反数。
+- 请求需求超过容量。
+- `ready > due`。
+- 车辆数、容量或 header 字段非法。
+
+验收：
+
+- 合法输入形成稳定内部编号。
+- 非法输入抛出带文件和节点信息的明确异常。
+- 不再静默使用 `pickupOf - 1` 掩盖错误配对。
+
+### 10.2 路线可行性测试
+
+构造并检查：
+
+- 单请求合法路线。
+- delivery-before-pickup。
+- pickup 或 delivery 重复。
+- delivery 缺少 pickup。
+- 容量上溢和负载小于零。
+- 时间窗迟到。
+- 路线不从 start 开始。
+- 路线不在 end 结束。
+- 最大路线时长违反。
+- 两条路线重复服务同一请求。
+- 请求 pickup 和 delivery 被拆到两辆车。
+
+### 10.3 LP solver 测试
+
+`LPSolverTest` 必须包含：
+
+- GE、LE、EQ 混合约束。
+- 正、负 RHS 规范化。
+- feasible optimum。
+- infeasible。
+- bounded/unbounded 状态。
+- 退化基。
+- CPLEX 与 fallback primal、objective、dual 对照。
+- 请求行 dual 非负、fleet/cut LE row dual 非正的符号检查。
+
+fallback 不得在 unbounded 时返回 `optimal=true`。
+
+### 10.4 RMP 测试
+
+使用 2-4 请求 tiny 实例和手工列池：
+
+- 覆盖行系数。
+- fleet coefficient。
+- artificial coefficient 和 penalty。
+- SR row coefficient。
+- robust row coefficient。
+- branch row coefficient。
+- 加列前后 model version。
+- 加 cut 前后 model version。
+- stale solution getter 防护。
+- direct reduced cost 与 `c - A^T dual` 一致。
+
+### 10.5 pricing exhaustive oracle
+
+对 `n <= 6`：
+
+1. exhaustive enumerator 生成全部 elementary feasible routes。
+2. 随机但固定 seed 生成多组请求 dual 和 fleet dual。
+3. 对每组 dual 计算 oracle 最小 reduced cost。
+4. 分别运行 forward-only、backward-only、Bi-St、Bi-Dy。
+5. 比较最小 reduced cost 和 negative/no-negative 判断。
+
+建议容差：
+
+```text
+route feasibility: exact logical checks + 1e-7 numeric tolerance
+cost equality: 1e-8 for direct sums
+reduced cost audit: 1e-7 on tiny tests
+RMP objective: 1e-7 or solver-aware tolerance
+```
+
+不能只检查“返回过某条负路线”。必须检查 oracle 的最小值没有被错误支配或 merge 遗漏。
+
+### 10.6 dominance 测试
+
+除固定反例外，对 tiny labeling 生成的同节点标签做自动测试：
+
+- 若 `L1.dominates(L2)`，枚举 L2 的所有可行 completion。
+- 对每个 completion，验证 L1 存在不差的可行 completion。
+- 对 weak 和 strong dominance 分别测试。
+- cuts 激活后测试 tailored dominance。
+
+这是发现错误集合方向和 resource omission 的最直接办法。
+
+### 10.7 half-way 测试
+
+- `h` 恰好等于某标签时间。
+- 标签一步扩展跨过 `h`。
+- 最优路线在 pickup 处 merge。
+- 最优路线在 delivery 处 merge。
+- 最优路线可由 forward 直接闭合。
+- 多个 compatible label pairs 生成同一路线。
+- 极端不对称时间窗下 dynamic half-way 调整。
+
+验收不仅比较目标，还要验证 forward/backward 的实际扩展范围遵守边界。
+
+### 10.8 SR cut 测试
+
+对 `U={a,b,c}, l=2`，全部 8 个 served masks 的 coefficient 应为：
+
+| 服务数量 | coefficient |
+|---:|---:|
+| 0 | 0 |
+| 1 | 0 |
+| 2 | 1 |
+| 3 | 1 |
+
+还要测试：
+
+- forward pickup visit parity。
+- backward delivery visit parity。
+- forward/backward 都计数时的 merge correction。
+- dual `sigma <= 0` 时 reduced-cost contribution 符号。
+- violated cut separation。
+- 非 violated cut 不添加。
+- duplicate cut 不重复添加。
+- 60-cut 上限和稳定选择顺序。
+
+### 10.9 robust cut 与 DTI/PTI 测试
+
+每加入一组 robust arc dual：
+
+1. 生成未修复 forward/backward matrix。
+2. 统计 DTI/PTI 违反数量和最大违反量。
+3. 应用修复。
+4. 再次统计，违反数量必须为零。
+5. 枚举所有 tiny 完整路线，修复前后总 reduced cost 必须相同。
+6. strong dominance pricing 与 exhaustive oracle 一致。
+
+### 10.10 branch 测试
+
+车辆数分支：
+
+- parent fractional vehicle count 为 `2.4` 时 child 为 `<=2` 与 `>=3`。
+- 已有列和新列 coefficient 均为真实路线 1、人工列 0。
+- dual 进入每条真实 pricing route。
+
+集合出流分支：
+
+- 手工路线逐弧计算离开 `S` 的次数。
+- child row coefficient 与 pricing arc contribution 一致。
+- 两个 child 对 tiny integer solutions 构成正确 partition。
+- branch arc dual 经 DTI/PTI 修复后路线 reduced cost 不变。
+
+### 10.11 CG 测试
+
+必须覆盖所有退出状态：
+
+- `LP_OPTIMAL`。
+- `PRICING_LIMITED`。
+- `ITERATION_LIMIT`。
+- `RMP_INFEASIBLE`。
+- `NUMERICAL_ERROR`。
+
+特殊回归：
+
+- pricing 返回负列且达到迭代上限，不得返回旧 objective 为 final bound。
+- pricing 返回的全部路线都重复时，不得无限循环。
+- 加 cut 后必须多一次 RMP solve。
+- exact pricing complete/no-negative 才结束。
+- 人工列只要大于容差就不能声称 real RMP feasible。
+
+### 10.12 BCP 测试
+
+- 根 LP 整数且 exact：可直接 optimal。
+- 根 LP 整数但 pricing incomplete：不能 optimal。
+- 有 incumbent 但 time limit：`FEASIBLE_TIME_LIMIT`。
+- 无 incumbent 且 time limit：`NO_INCUMBENT_TIME_LIMIT`。
+- node limit。
+- child infeasible。
+- bound prune。
+- open tree 清空。
+- 节点继承列无重复人工列。
+- 每个 incumbent 独立复核。
+
+### 10.13 端到端 oracle 层次
+
+| 规模 | Oracle | 用途 |
+|---|---|---|
+| `n <= 6` | exhaustive route enumeration | pricing、RMP、cuts、branch 精确单测 |
+| `n <= 12` | `ArcMilpSolver` gap 0 | 最终整数 objective 和路线验证 |
+| 中大实例 | exact CG/BCP 自身证书 | 性能和论文实验，不以 MILP 超时否定算法 |
+
+## 11. 不变量、失败状态和日志要求
+
+### 11.1 数据不变量
+
+- 每个 request 恰有一个 pickup 和一个 delivery。
+- pickup demand 大于零，delivery demand 为其相反数。
+- 所有算法内部节点均使用 index，不混入 original ID。
+- 每条真实列必须通过 `RouteChecker`。
+- `servedRequests` 必须等于路线中同时出现 pickup 和 delivery 的请求集合。
+
+### 11.2 RMP 不变量
+
+- `columns.size == objectiveCoeffs.size == coefficients.size`。
+- 每个 coefficient vector 长度等于当前 row 数。
+- `solvedVersion <= modelVersion`。
+- 只有相等时 primal/dual/objective 才 current。
+- artificial columns 不消耗 fleet。
+- 每类 row 有稳定 owner、sense、RHS 和 dual。
+
+### 11.3 pricing 不变量
+
+- forward label path 起于 start。
+- backward label path 终于 end。
+- open 和 completed 不相交。
+- elementary exact mode 中请求不会重复。
+- 标签 `currentNode` 与 path 端点一致。
+- merge 后 start/end 各出现一次。
+- merge 后所有请求 pickup-before-delivery。
+- label RC、merge RC、direct route RC 在容差内一致。
+
+### 11.4 cut 不变量
+
+- cut coefficient 的 master 计算和 pricing 累积语义一致。
+- cut dual 的符号与 row sense 一致。
+- valid cut 不删除任何整数可行解。
+- robust cost repair 不改变完整路线 reduced cost。
+
+### 11.5 branch 不变量
+
+- child row coefficient 对已有列和未来列一致。
+- branch dual 进入 pricing。
+- child 可行域符合分支定义。
+- incomplete node 不用于 optimality proof。
+
+### 11.6 日志最小要求
+
+每次 CG iteration 输出：
+
+```text
+iteration
+modelVersion / solvedVersion
+RMP objective and status
+positive artificial mass
+active cuts by family
+pricing mode
+pricing termination
+best reduced cost
+routes found / inserted / duplicate
+forward/backward labels and dominance counts
+merge pairs
+elapsed time
+```
+
+每个 B&B node 输出：
+
+```text
+node id / parent / depth
+branch rows
+LP status
+valid lower bound or N/A
+incumbent
+prune reason
+children
+```
+
+## 12. 明确禁止的错误实现
+
+以下做法即使能让某些测试更快或目标值更好，也不能接受：
+
+1. pricing 超时后返回空列表并当作“无负列”。
+2. 用 `RMP objective <= heuristic UB` 证明其是 lower bound。
+3. 只在返回路线时做 RC audit，却不验证最小负列是否遗漏。
+4. 加列或加 cut 后不重求 RMP。
+5. 为了通过测试把容差放大到足以吞掉真实负约化成本。
+6. 直接删除保护上限，却不提供可中断和状态传播。
+7. 在 exact mode 中启用未经证明的 NG 实现。
+8. 使用错误的 superset dominance 仅因为当前算例恰好成功。
+9. 新增一套独立“正确 solver”，留下旧入口继续输出错误状态。
+10. 通过 hard-code `AA30_12` 最优路线或目标值通过验证。
+11. 用 MILP 结果替换列生成结果后声称论文算法已复现。
+12. `ARC_FORCE` 在 master 表示“至少一条路线经过”，pricing 却过滤所有其他路线。
+13. 忽略 branch row dual，只靠过滤现有路线。
+14. 找到任何 incumbent 就设置 `optimal=true`。
+15. 把历史实验结果写成本次实时结果。
+16. 比较不同实例、不同请求截断或不同目标函数，却称为同算例对照。
+17. 为性能删除 `RouteChecker` 或 reduced-cost direct audit。
+18. 随意增加顶层目录、复制现有类或大规模改包名。
+
+## 13. 建议的实际修改顺序
+
+其他 Agent 接手时，按以下提交粒度推进，每次只解决一个可验收问题：
+
+1. `status: propagate pricing termination and CG status`
+2. `fix: invalidate stale master solutions after model changes`
+3. `fix: report actual column insertion and re-solve after cuts`
+4. `fix: implement paper subset dominance with tiny counterexamples`
+5. `test: add exhaustive tiny pricing oracle in Verify`
+6. `feat: add forward-only and backward-only exact pricing modes`
+7. `feat: add static half-way bounded bidirectional labeling`
+8. `feat: add dynamic half-way with explicit provenance`
+9. `fix: restrict paper SR mode to triples and validate merge parity`
+10. `feat: add robust row abstraction inside existing cut/master files`
+11. `feat: implement rounded-capacity and 2-path separation`
+12. `feat: repair DTI/PTI after robust arc duals`
+13. `feat: replace exact-path arc branching with set-outflow branching`
+14. `fix: include every branch dual in pricing`
+15. `fix: make BCP optimal status depend on complete tree proof`
+16. `perf: persistent CPLEX RMP and dominance/merge indexing`
+17. `exp: implement six paper pricing strategies and statistics`
+
+每次提交前至少执行：
+
+```powershell
+& .\build.bat
+& .\verify.bat PDPTW_instances\RC\AA30_12.ll
+```
+
+涉及 pricing correctness 时还必须执行 tiny oracle；涉及最终 objective 时运行 MILP 对照。
+
+## 14. Agent 交接检查表
+
+新 Agent 开始工作前：
+
+- [ ] 完整阅读本文档。
+- [ ] 阅读对应要修改的现有 Java 文件，不凭类名猜实现。
+- [ ] 运行 `git status --short`，保留用户已有未跟踪文件。
+- [ ] 确认不读取或依赖 `reference/`、`Pattern`。
+- [ ] 运行当前基线并记录环境。
+- [ ] 明确本轮只处理哪个 Phase 和哪个验收门槛。
+
+修改中：
+
+- [ ] 不建立平行框架。
+- [ ] 每个截断状态向上传播。
+- [ ] 新增 row 时同步 master coefficient、dual 和 pricing contribution。
+- [ ] 新增资源时同步 forward、backward、dominance、merge 和 direct audit。
+- [ ] 保持 MILP oracle 独立。
+- [ ] 不删除用户文件或清理工作区。
+
+提交结论前：
+
+- [ ] 说明执行了哪些命令。
+- [ ] 区分实时结果与历史结果。
+- [ ] 区分 feasible、limited、LP optimal 和 integer optimal。
+- [ ] 检查 model/solved version。
+- [ ] 检查人工列质量而非只数列数。
+- [ ] 检查 direct reduced-cost audit。
+- [ ] 检查路线独立可行性。
+- [ ] 更新本文档中已经变化的状态和命令。
+
+## 15. 结合 Codenote 可参考的优化空间
+
+在用户允许读取的当前项目范围内，没有发现名为 `Codenote`、`CodeNote` 或
+`code-note` 的独立文件。依照用户明确要求，本次没有读取 `Pattern` 或 `reference`，
+因此本节不能引用这些目录中的具体条目。这里把“Codenote”理解为当前项目已有代码注释、
+`README`、`milp/model.md` 及老师提出的“沿当前结构继续实现”这一开发约束所体现的
+工程方向。若老师另有独立 Codenote 原文，应在获得内容后逐条补充映射，不能猜测引用。
+
+### 15.1 正确性契约优先于算法堆叠
+
+当前项目已经同时出现 CG、cuts、NG、branching、heuristic 和 MILP，但状态合同没有同步
+成长。最优先的优化不是再增加算法名称，而是让每层回答：
+
+```text
+输入是什么？
+输出是什么？
+是否完整？
+为何停止？
+当前数值能否作为 bound？
+由什么独立证据验证？
+```
+
+这应通过现有 result 类的嵌套状态完成，不需要新建框架。
+
+### 15.2 收紧依赖方向
+
+目标依赖方向应保持：
+
+```text
+data
+  -> labeling / cuts / branching value rules
+  -> colgen
+  -> solver
+  -> Main / Verify
+
+milp remains independent
+```
+
+当前 `colgen`、`cuts`、`branching`、`labeling` 之间存在相互引用。优化时不必立即大拆包，
+但新增逻辑应避免继续加循环依赖：
+
+- cut/branch row coefficient 通过现有 value object 或嵌套接口传递。
+- pricing 不直接依赖 B&B 节点对象，只接收不可变 row/dual 视图。
+- `PDPTWSolver` 只编排，不实现 pricing 细节。
+
+### 15.3 用显式状态替代布尔值
+
+当前 `improved`、`optimal`、`feasible` 等布尔值承载过多含义。建议改为枚举状态，并
+保留原布尔 getter 仅作为兼容派生值。例如：
+
+```text
+isOptimal() = status == OPTIMAL
+hasIncumbent() = incumbent != null
+hasValidLowerBound() = nodeRelaxationStatus == LP_OPTIMAL
+```
+
+这样可减少“找到了可行解就 optimal”的错误。
+
+### 15.4 先建立 oracle，再优化热点
+
+可参考的优化闭环：
+
+```text
+tiny exhaustive oracle
+  -> correctness baseline
+  -> profiler identifies hotspot
+  -> one optimization
+  -> oracle equivalence check
+  -> benchmark
+```
+
+不应先根据直觉重写标签算法。当前最有价值的 oracle 已经存在一半：
+
+- `RouteChecker` 提供路线可行性。
+- direct reduced-cost audit 提供路线 RC。
+- `ArcMilpSolver` 提供 small-instance integer optimum。
+
+缺少的是 tiny 全路线枚举和 fixed-dual pricing oracle，应优先补在 `Verify.java`。
+
+### 15.5 标签对象的内存优化
+
+当前每次 getter 多次 clone `BitSet`，每次扩展复制完整 path list。完成正确性后，可在
+现有 `Label.java` 中优化：
+
+- 标签内部保持 immutable。
+- path 改为 `predecessor + currentNode`，只在形成路线时展开。
+- 为 `completed/open/SR state` 缓存 hash。
+- dominance bucket 使用稳定 key，避免反复 clone 后作为 map key。
+- 被支配标签设置 inactive 标志，queue poll 时跳过。
+
+这些改动能减少内存与 GC，但必须保持标签状态不可被外部修改。
+
+### 15.6 merge 索引优化
+
+当前按 node 和 backward open mask 建索引已经比全笛卡尔积更好。进一步可在现有
+`BidirectionalLabelingSolver` 中：
+
+- open mask 后再按 load 分桶。
+- 对 time 排序，用范围查询排除 `f.time > b.time`。
+- completed mask 使用快速 disjoint test。
+- 先计算便宜的 compatibility，再计算 cut merge correction。
+- 对已找到的路线使用节点序列 hash 去重。
+
+任何索引都必须证明不会遗漏 compatible pair，不能以 heuristic filter 代替 exact merge。
+
+### 15.7 RMP 增量化
+
+当前每轮将完整 dense matrix 交给新 CPLEX 模型。性能阶段可以在现有
+`CplexLPSolver.java` / `MasterProblem.java` 内改为持久会话：
+
+- 初次创建请求行和 fleet row。
+- 新列使用 CPLEX column API 增量加入。
+- 新 cut/branch row 增量加入。
+- 保存和复用 basis。
+- 只在结构变化时同步系数。
+- 明确关闭 native resources。
+
+fallback `LPSolver` 保持独立重建路径，用于测试和无 CPLEX 环境。
+
+### 15.8 两级 pricing
+
+论文实验使用 heuristic pricer 加速，但 exact 结论必须由 exact pricer收尾。可在同一个
+`BidirectionalLabelingSolver` 中提供模式参数：
+
+```text
+heuristic pricing:
+  tighter label/route budget
+  optional heuristic dominance
+  找到负列即可返回
+
+exact pricing:
+  proven dominance only
+  no hidden truncation
+  complete/no-negative certificate
+```
+
+CG 先调用 heuristic；若找不到负列，再调用 exact。不能因为 heuristic 返回空就停止。
+
+### 15.9 配置可重复性
+
+所有会改变算法行为的参数应集中到 `SolverConfig`，并在运行开始完整打印：
+
+- pricing strategy。
+- dominance mode。
+- half-way mode。
+- exact/heuristic mode。
+- cut families 和 limits。
+- branch scheme。
+- label/merge/route limits。
+- CPLEX threads 和 tolerances。
+- random seed。
+
+不要让相同命令因为未打印的 JVM property 而产生无法解释的不同结果。
+
+### 15.10 统计和性能分析
+
+当前只能看到 CG iterations、columns 和 cuts。论文复现需要更细统计。建议扩展现有
+result classes，不新建日志框架：
+
+```text
+labels created / processed / dominated by direction
+dominance comparisons
+queue peak
+merge candidates / compatible / accepted
+pricing calls by heuristic/exact
+RMP solve time
+cut separation time by family
+branch node time
+half-way movement
+duplicate columns
+```
+
+先输出结构化单行文本或 CSV 行到现有 stdout/solution report；若确需长期批量实验文件，
+先与老师确认位置，再新增单一、明确用途的结果文件，不创建随意的日志目录树。
+
+### 15.11 安全预处理
+
+`PDPTWInstance` 已计算基础 `feasibleArc`，但 pricing 未充分使用。可优先启用确定安全的：
+
+- time-window 不可行弧删除。
+- 进入 start、离开 end 的弧删除。
+- start 到 delivery、pickup 到 end 的不合法弧删除。
+- 同请求 delivery 到 pickup 删除。
+
+更激进的 arc elimination 必须证明在当前 elementary/relaxed pricing 语义下安全。论文结论
+特别提醒 non-elementary PDP pricing 中的预处理可能导致异常，因此 experimental NG 模式
+不能直接复用 elementary exact 的所有支配和删弧结论。
+
+### 15.12 文档作为实现门禁
+
+后续每完成一个 Phase，应更新：
+
+- 差距矩阵的状态。
+- 对应命令。
+- 新状态枚举的语义。
+- 新增不变量和测试。
+- 实测环境和结果。
+
+不要只改代码不改本文档。本文档应始终能让一个没有对话上下文的新 Agent 判断：
+
+1. 当前哪些结果已被证明。
+2. 哪些只是 heuristic 或 limited。
+3. 下一处应该改哪个现有文件。
+4. 修改后必须跑什么测试。
+5. 什么条件满足后才能进入下一阶段。
+
+## 16. 当前最优先的下一项工作
+
+Phase 0 和 Phase 1 已完成。下一位 Agent 不应直接实现 dynamic half-way、robust cuts
+或 branching。当前唯一优先任务是 Phase 2：
+
+```text
+修复 Label.dominates 的 completed/open subset 方向
+淘汰后失活仍留在队列中的标签
+在现有 Verify.java 内加入 tiny exhaustive pricing oracle
+用宽时间窗 3-request 和紧约束 4-request 内存算例验证
+oracle 通过后才允许 PRICING_COMPLETE 升级为 LP_OPTIMAL
+```
+
+Phase 2 必须关闭 NG、cuts 和 branch rows，至少覆盖 20 组固定 dual，并比较
+`min(0, minimum reduced cost)`。只有 Phase 2 通过，后续 half-way、cuts、branching
+和性能结果才建立在可信基础上。
