@@ -29,6 +29,10 @@ public class Verify {
 
     private static final double TINY_TOL = 1e-7;
     private static final int TINY_DUAL_CASES_PER_INSTANCE = 12;
+    private static final BidirectionalLabelingSolver.PricingStrategy[] TINY_PRICING_STRATEGIES = {
+            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL,
+            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC
+    };
 
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && "--tiny-oracle".equals(args[0])) {
@@ -83,6 +87,7 @@ public class Verify {
         int failures = 0;
         try {
             failures += checkDominanceCounterexamples();
+            failures += checkStaticHalfwayBoundaryCases();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
@@ -93,10 +98,80 @@ public class Verify {
         }
 
         System.out.println("==================================================");
-        System.out.printf("TINY ORACLE SUMMARY: %d dual cases, %d failure(s)%n",
-                3 * TINY_DUAL_CASES_PER_INSTANCE, failures);
+        int dualCases = 3 * TINY_DUAL_CASES_PER_INSTANCE;
+        System.out.printf("TINY ORACLE SUMMARY: %d dual cases x %d strategies "
+                        + "(%d pricing runs), %d failure(s)%n",
+                dualCases, TINY_PRICING_STRATEGIES.length,
+                dualCases * TINY_PRICING_STRATEGIES.length, failures);
         System.out.println("==================================================");
         return failures;
+    }
+
+    private static int checkStaticHalfwayBoundaryCases() {
+        int failures = 0;
+        failures += checkStaticHalfwayCase(
+                buildHalfwayDeliveryMergeInstance(), 5.0, 8.0, 1, 1);
+        failures += checkStaticHalfwayCase(
+                buildHalfwayPickupMergeInstance(), 0.0, 6.0, 1, 0);
+        failures += checkStaticHalfwayCase(
+                buildHalfwayEarlyClosureInstance(), 3.0, 15.0, 0, 0);
+        if (failures == 0) {
+            System.out.println("[OK] static half-way boundary contract: equality, crossing, "
+                    + "pickup/delivery merge and early end closure");
+        }
+        return failures;
+    }
+
+    private static int checkStaticHalfwayCase(PDPTWInstance instance,
+                                               double expectedMaxForwardExpanded,
+                                               double expectedMinBackwardExpanded,
+                                               long expectedForwardBoundary,
+                                               long expectedBackwardBoundary) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        if (allRoutes.size() != 1) {
+            System.out.printf("[FAIL] %s expected one feasible route, found %d%n",
+                    instance.getName(), allRoutes.size());
+            return 1;
+        }
+
+        double[] duals = new double[instance.getNumRequests()];
+        Arrays.fill(duals, 20.0);
+        BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+        pricing.setPricingStrategy(
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC);
+        pricing.setCuts(Collections.emptyList());
+        pricing.setBranchingRules(Collections.emptyList());
+        pricing.setDualPrices(duals, 0.0);
+        BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+        BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+
+        double expectedHalfway = (instance.getStartDepot().getReadyTime()
+                + instance.getEndDepot().getDueTime()) / 2.0;
+        TinyRoute direct = result.getRoutes().size() == 1
+                ? oracle.evaluateRoute(result.getRoutes().get(0).nodes) : null;
+        boolean ok = result.isExhaustive()
+                && result.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                && result.getRoutes().size() == 1
+                && direct != null
+                && Math.abs(stats.getHalfwayTime() - expectedHalfway) <= TINY_TOL
+                && Math.abs(stats.getMaxForwardExpandedTime()
+                    - expectedMaxForwardExpanded) <= TINY_TOL
+                && Math.abs(stats.getMinBackwardExpandedLatestTime()
+                    - expectedMinBackwardExpanded) <= TINY_TOL
+                && stats.getForwardBoundaryLabelsAccepted() == expectedForwardBoundary
+                && stats.getBackwardBoundaryLabelsAccepted() == expectedBackwardBoundary;
+        if (ok) return 0;
+
+        System.out.printf("[FAIL] %s static boundary: routes=%d termination=%s h=%.6f "
+                        + "maxF=%.6f minB=%.6f boundary=%d/%d%n",
+                instance.getName(), result.getRoutes().size(), result.getTermination(),
+                stats.getHalfwayTime(), stats.getMaxForwardExpandedTime(),
+                stats.getMinBackwardExpandedLatestTime(),
+                stats.getForwardBoundaryLabelsAccepted(),
+                stats.getBackwardBoundaryLabelsAccepted());
+        return 1;
     }
 
     private static int checkDominanceCounterexamples() {
@@ -210,7 +285,10 @@ public class Verify {
         int failedCases = 0;
         int negativeCases = 0;
         int noNegativeCases = 0;
-        int auditedRoutes = 0;
+        EnumMap<BidirectionalLabelingSolver.PricingStrategy, Integer> auditedRoutes =
+                new EnumMap<>(BidirectionalLabelingSolver.PricingStrategy.class);
+        long staticForwardBoundaryLabels = 0;
+        long staticBackwardBoundaryLabels = 0;
         if (allRoutes.size() != expectedRouteCount) {
             System.out.printf("[FAIL] %s route count expected=%d actual=%d%n",
                     instance.getName(), expectedRouteCount, allRoutes.size());
@@ -227,71 +305,116 @@ public class Verify {
             if (expectedMin < -TINY_TOL) negativeCases++;
             else noNegativeCases++;
 
-            int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
-            pricing.setDualPrices(requestDuals, fleetDual);
-            BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
             int caseFailures = 0;
-            if (!result.isExhaustive()
-                    || result.getTermination()
-                    != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
-                System.out.printf("[FAIL] %s dual=%d incomplete pricing: %s limits=%s%n",
-                        instance.getName(), caseId, result.getTermination(),
-                        result.getTriggeredLimits());
-                caseFailures++;
-            }
-            if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
-                System.out.printf("[FAIL] %s dual=%d internal RC audit mismatch%n",
-                        instance.getName(), caseId);
-                caseFailures++;
-            }
+            double fullMin = Double.NaN;
+            for (BidirectionalLabelingSolver.PricingStrategy strategy
+                    : TINY_PRICING_STRATEGIES) {
+                int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+                pricing.setPricingStrategy(strategy);
+                pricing.setDualPrices(requestDuals, fleetDual);
+                BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+                String context = instance.getName() + " " + strategy + " dual=" + caseId;
+                if (!result.isExhaustive()
+                        || result.getTermination()
+                        != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
+                    System.out.printf("[FAIL] %s incomplete pricing: %s limits=%s%n",
+                            context, result.getTermination(), result.getTriggeredLimits());
+                    caseFailures++;
+                }
+                if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+                    System.out.printf("[FAIL] %s internal RC audit mismatch%n", context);
+                    caseFailures++;
+                }
 
-            double actualMin = 0.0;
-            Set<String> seen = new HashSet<>();
-            for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
-                auditedRoutes++;
-                actualMin = Math.min(actualMin, route.reducedCost);
-                TinyRoute direct = oracle.evaluateRoute(route.nodes);
-                if (direct == null) {
-                    System.out.printf("[FAIL] %s dual=%d infeasible returned route=%s%n",
-                            instance.getName(), caseId, Arrays.toString(route.nodes));
-                    caseFailures++;
-                    continue;
-                }
-                double directRc = direct.reducedCost(requestDuals, fleetDual);
-                if (Math.abs(route.cost - direct.cost) > TINY_TOL
-                        || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
-                    System.out.printf("[FAIL] %s dual=%d direct audit route=%s "
-                                    + "cost %.12f/%.12f rc %.12f/%.12f%n",
-                            instance.getName(), caseId, Arrays.toString(route.nodes),
-                            route.cost, direct.cost, route.reducedCost, directRc);
+                BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+                double expectedHalfway = (instance.getStartDepot().getReadyTime()
+                        + instance.getEndDepot().getDueTime()) / 2.0;
+                if (stats.getPricingStrategy() != strategy) {
+                    System.out.printf("[FAIL] %s stats reported strategy=%s%n",
+                            context, stats.getPricingStrategy());
                     caseFailures++;
                 }
-                String key = Arrays.toString(route.nodes);
-                if (!seen.add(key)) {
-                    System.out.printf("[FAIL] %s dual=%d duplicate returned route=%s%n",
-                            instance.getName(), caseId, key);
+                if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC) {
+                    staticForwardBoundaryLabels += stats.getForwardBoundaryLabelsAccepted();
+                    staticBackwardBoundaryLabels += stats.getBackwardBoundaryLabelsAccepted();
+                    if (Math.abs(stats.getHalfwayTime() - expectedHalfway) > TINY_TOL
+                            || (Double.isFinite(stats.getMaxForwardExpandedTime())
+                                && stats.getMaxForwardExpandedTime()
+                                    > expectedHalfway + TINY_TOL)
+                            || (Double.isFinite(stats.getMinBackwardExpandedLatestTime())
+                                && stats.getMinBackwardExpandedLatestTime()
+                                    <= expectedHalfway + 1e-9)) {
+                        System.out.printf("[FAIL] %s halfway stats h=%.12f maxF=%.12f minB=%.12f%n",
+                                context, stats.getHalfwayTime(),
+                                stats.getMaxForwardExpandedTime(),
+                                stats.getMinBackwardExpandedLatestTime());
+                        caseFailures++;
+                    }
+                } else if (Double.isFinite(stats.getHalfwayTime())
+                        || stats.getForwardBoundaryLabelsAccepted() != 0
+                        || stats.getBackwardBoundaryLabelsAccepted() != 0) {
+                    System.out.printf("[FAIL] %s full mode exposed halfway truncation%n", context);
                     caseFailures++;
                 }
-            }
 
-            if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
-                System.out.printf("[FAIL] %s dual=%d min RC expected=%.12f actual=%.12f%n",
-                        instance.getName(), caseId, expectedMin, actualMin);
-                caseFailures++;
+                double actualMin = 0.0;
+                Set<String> seen = new HashSet<>();
+                for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                    auditedRoutes.merge(strategy, 1, Integer::sum);
+                    actualMin = Math.min(actualMin, route.reducedCost);
+                    TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                    if (direct == null) {
+                        System.out.printf("[FAIL] %s infeasible returned route=%s%n",
+                                context, Arrays.toString(route.nodes));
+                        caseFailures++;
+                        continue;
+                    }
+                    double directRc = direct.reducedCost(requestDuals, fleetDual);
+                    if (Math.abs(route.cost - direct.cost) > TINY_TOL
+                            || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
+                        System.out.printf("[FAIL] %s direct audit route=%s "
+                                        + "cost %.12f/%.12f rc %.12f/%.12f%n",
+                                context, Arrays.toString(route.nodes),
+                                route.cost, direct.cost, route.reducedCost, directRc);
+                        caseFailures++;
+                    }
+                    String key = Arrays.toString(route.nodes);
+                    if (!seen.add(key)) {
+                        System.out.printf("[FAIL] %s duplicate returned route=%s%n",
+                                context, key);
+                        caseFailures++;
+                    }
+                }
+
+                if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
+                    System.out.printf("[FAIL] %s min RC expected=%.12f actual=%.12f%n",
+                            context, expectedMin, actualMin);
+                    caseFailures++;
+                }
+                if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL) {
+                    fullMin = actualMin;
+                } else if (Double.isFinite(fullMin)
+                        && Math.abs(fullMin - actualMin) > TINY_TOL) {
+                    System.out.printf("[FAIL] %s full/static min RC %.12f/%.12f%n",
+                            context, fullMin, actualMin);
+                    caseFailures++;
+                }
             }
             if (caseFailures > 0) failedCases++;
             failures += caseFailures;
         }
 
         if (failures == 0) {
-            System.out.printf("[OK] %s: %d routes, %d dual cases "
-                            + "(negative=%d, no-negative=%d), %d returned routes audited%n",
+            System.out.printf("[OK] %s: %d routes, %d dual cases x %d strategies "
+                            + "(negative=%d, no-negative=%d), audited=%s, "
+                            + "staticBoundaryAccepted=%d/%d%n",
                     instance.getName(), allRoutes.size(), TINY_DUAL_CASES_PER_INSTANCE,
-                    negativeCases, noNegativeCases, auditedRoutes);
+                    TINY_PRICING_STRATEGIES.length, negativeCases, noNegativeCases,
+                    auditedRoutes, staticForwardBoundaryLabels, staticBackwardBoundaryLabels);
         } else {
-            System.out.printf("[FAIL] %s: %d/%d dual cases failed (%d route candidates)%n",
+            System.out.printf("[FAIL] %s: %d/%d dual cases failed (%d route candidates, %d strategies)%n",
                     instance.getName(), failedCases, TINY_DUAL_CASES_PER_INSTANCE,
-                    allRoutes.size());
+                    allRoutes.size(), TINY_PRICING_STRATEGIES.length);
         }
         return failures;
     }
@@ -319,40 +442,48 @@ public class Verify {
         }
         double expectedObjective = completeMaster.solve();
 
-        pdp.colgen.ColumnGenerationSolver cg = new pdp.colgen.ColumnGenerationSolver(instance);
-        cg.setCutManager(null);
-        cg.setEnableCuts(false);
-        cg.setUseNGRoutes(false);
-        cg.setBranchingRules(Collections.emptyList());
-        pdp.colgen.ColumnGenerationSolver.CGResult result = cg.solve();
-        double expectedCertifiedBound = result.getObjectiveValue()
-                - instance.getNumVehicles()
-                * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
+        int failures = 0;
+        for (BidirectionalLabelingSolver.PricingStrategy strategy : TINY_PRICING_STRATEGIES) {
+            pdp.colgen.ColumnGenerationSolver cg = new pdp.colgen.ColumnGenerationSolver(instance);
+            cg.setCutManager(null);
+            cg.setEnableCuts(false);
+            cg.setUseNGRoutes(false);
+            cg.setBranchingRules(Collections.emptyList());
+            cg.setPricingStrategy(strategy);
+            pdp.colgen.ColumnGenerationSolver.CGResult result = cg.solve();
+            double expectedCertifiedBound = result.getObjectiveValue()
+                    - instance.getNumVehicles()
+                    * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
 
-        boolean ok = Double.isFinite(expectedObjective)
-                && result.getStatus() == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
-                && result.isLowerBoundProven()
-                && result.hasCurrentRmpSolution()
-                && result.getPositiveArtificialMass() <= TINY_TOL
-                && Math.abs(expectedObjective - result.getObjectiveValue()) <= TINY_TOL
-                && Math.abs(expectedCertifiedBound - result.getLowerBoundValue()) <= TINY_TOL
-                && result.getLowerBoundValue() <= expectedObjective + TINY_TOL;
-        completeMaster.dispose();
-
-        if (ok) {
-            System.out.printf("[OK] tiny CG certificate: full-master=%.9f cg=%.9f "
-                            + "certifiedLB=%.9f version=%d/%d%n",
-                    expectedObjective, result.getObjectiveValue(), result.getLowerBoundValue(),
-                    result.getModelVersion(), result.getSolvedVersion());
-            return 0;
+            boolean ok = Double.isFinite(expectedObjective)
+                    && result.getStatus() == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                    && result.isLowerBoundProven()
+                    && result.hasCurrentRmpSolution()
+                    && result.getPositiveArtificialMass() <= TINY_TOL
+                    && result.getLastPricingResult() != null
+                    && result.getLastPricingResult().getStats().getPricingStrategy() == strategy
+                    && Math.abs(expectedObjective - result.getObjectiveValue()) <= TINY_TOL
+                    && Math.abs(expectedCertifiedBound - result.getLowerBoundValue()) <= TINY_TOL
+                    && result.getLowerBoundValue() <= expectedObjective + TINY_TOL;
+            if (ok) {
+                System.out.printf("[OK] tiny CG certificate %s: full-master=%.9f cg=%.9f "
+                                + "certifiedLB=%.9f version=%d/%d%n",
+                        strategy, expectedObjective, result.getObjectiveValue(),
+                        result.getLowerBoundValue(), result.getModelVersion(),
+                        result.getSolvedVersion());
+            } else {
+                System.out.printf("[FAIL] tiny CG certificate %s: expected=%.12f actual=%.12f "
+                                + "lowerBound=%.12f status=%s proven=%b current=%b "
+                                + "artificialMass=%.9g%n",
+                        strategy, expectedObjective, result.getObjectiveValue(),
+                        result.getLowerBoundValue(), result.getStatus(),
+                        result.isLowerBoundProven(), result.hasCurrentRmpSolution(),
+                        result.getPositiveArtificialMass());
+                failures++;
+            }
         }
-        System.out.printf("[FAIL] tiny CG certificate: expected=%.12f actual=%.12f "
-                        + "lowerBound=%.12f status=%s proven=%b current=%b artificialMass=%.9g%n",
-                expectedObjective, result.getObjectiveValue(), result.getLowerBoundValue(),
-                result.getStatus(),
-                result.isLowerBoundProven(), result.hasCurrentRmpSolution(),
-                result.getPositiveArtificialMass());
-        return 1;
+        completeMaster.dispose();
+        return failures;
     }
 
     private static int checkReducedCostToleranceCase(PDPTWInstance instance) {
@@ -376,22 +507,31 @@ public class Verify {
         pricing.setCuts(Collections.emptyList());
         pricing.setBranchingRules(Collections.emptyList());
         pricing.setDualPrices(duals, 0.0);
-        BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
 
         double directReducedCost = cheapestSingle.reducedCost(duals, 0.0);
-        boolean ok = directReducedCost < 0.0
-                && directReducedCost
-                >= -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE
-                && result.isExhaustive()
-                && result.getRoutes().isEmpty();
-        if (ok) {
-            System.out.printf("[OK] pricing tolerance case: directRC=%.9g, route intentionally omitted%n",
-                    directReducedCost);
-            return 0;
+        int failures = 0;
+        for (BidirectionalLabelingSolver.PricingStrategy strategy : TINY_PRICING_STRATEGIES) {
+            pricing.setPricingStrategy(strategy);
+            BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+            boolean ok = directReducedCost < 0.0
+                    && directReducedCost
+                    >= -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE
+                    && result.isExhaustive()
+                    && result.getRoutes().isEmpty();
+            if (!ok) {
+                System.out.printf("[FAIL] pricing tolerance case %s: directRC=%.12g "
+                                + "termination=%s routes=%d%n",
+                        strategy, directReducedCost, result.getTermination(),
+                        result.getRoutes().size());
+                failures++;
+            }
         }
-        System.out.printf("[FAIL] pricing tolerance case: directRC=%.12g termination=%s routes=%d%n",
-                directReducedCost, result.getTermination(), result.getRoutes().size());
-        return 1;
+        if (failures == 0) {
+            System.out.printf("[OK] pricing tolerance case: directRC=%.9g, "
+                            + "route intentionally omitted by %d strategies%n",
+                    directReducedCost, TINY_PRICING_STRATEGIES.length);
+        }
+        return failures;
     }
 
     private static Map<String, String> setUnlimitedTinyPricingProperties() {
@@ -454,6 +594,42 @@ public class Verify {
                 tinyRequest(1, 3, 4, 6, 0, 12, 0, 0, 100, 0, 100, 1));
         return new PDPTWInstance("tiny-duration-2", start, end, requests,
                 2.0, 10.0, 2);
+    }
+
+    private static PDPTWInstance buildHalfwayDeliveryMergeInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 10, 0, 0);
+        Node end = new Node(3, -1, Node.NodeType.DEPOT,
+                8, 0, 0, 10, 0, 0);
+        List<Request> requests = Collections.singletonList(
+                tinyRequest(0, 1, 2, 5, 0, 7, 0,
+                        0, 10, 0, 10, 1));
+        return new PDPTWInstance("tiny-halfway-delivery-merge", start, end,
+                requests, 1.0, 10.0, 1);
+    }
+
+    private static PDPTWInstance buildHalfwayPickupMergeInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 10, 0, 0);
+        Node end = new Node(3, -1, Node.NodeType.DEPOT,
+                8, 0, 0, 10, 0, 0);
+        List<Request> requests = Collections.singletonList(
+                tinyRequest(0, 1, 2, 6, 0, 7, 0,
+                        0, 10, 0, 10, 1));
+        return new PDPTWInstance("tiny-halfway-pickup-merge", start, end,
+                requests, 1.0, 10.0, 1);
+    }
+
+    private static PDPTWInstance buildHalfwayEarlyClosureInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 20, 0, 0);
+        Node end = new Node(3, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 20, 0, 0);
+        List<Request> requests = Collections.singletonList(
+                tinyRequest(0, 1, 2, 1, 0, 2, 0,
+                        0, 20, 0, 20, 1));
+        return new PDPTWInstance("tiny-halfway-early-closure", start, end,
+                requests, 1.0, 20.0, 1);
     }
 
     private static Request tinyRequest(int requestId, int pickupId, int deliveryId,
@@ -701,6 +877,15 @@ public class Verify {
                     pricing.getStats().getBackwardLabelsProcessed(),
                     pricing.getStats().getBackwardLabelsCreated(),
                     pricing.getStats().getMergePairsChecked());
+            System.out.printf("  Pricing strategy: %s, halfway=%s, boundaryAccepted=%d/%d, "
+                            + "forwardMergeCandidates=%d%n",
+                    pricing.getStats().getPricingStrategy(),
+                    Double.isFinite(pricing.getStats().getHalfwayTime())
+                            ? String.format("%.3f", pricing.getStats().getHalfwayTime())
+                            : "n/a",
+                    pricing.getStats().getForwardBoundaryLabelsAccepted(),
+                    pricing.getStats().getBackwardBoundaryLabelsAccepted(),
+                    pricing.getStats().getForwardMergeCandidates());
         }
         System.out.printf("  CG iterations: %d, pricing calls: %d, real columns: %d (of %d total)%n",
                 iterations, pricingCalls, realColumns, allCols.size());

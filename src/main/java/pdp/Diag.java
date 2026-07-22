@@ -73,6 +73,13 @@ public class Diag {
         log("Pricing limits=" + pricingResult.getTriggeredLimits()
                 + " bestRC=" + pricingResult.getBestReducedCost()
                 + " mergePairs=" + pricingResult.getStats().getMergePairsChecked());
+        log("Pricing strategy=" + pricingResult.getStats().getPricingStrategy()
+                + " halfway=" + pricingResult.getStats().getHalfwayTime()
+                + " boundaryAccepted="
+                + pricingResult.getStats().getForwardBoundaryLabelsAccepted()
+                + "/" + pricingResult.getStats().getBackwardBoundaryLabelsAccepted()
+                + " forwardMergeCandidates="
+                + pricingResult.getStats().getForwardMergeCandidates());
         for (BidirectionalLabelingSolver.PricingRoute pr : routes) {
             log("  rc=" + String.format("%.3f", pr.reducedCost) + " nodes=" + Arrays.toString(pr.nodes));
         }

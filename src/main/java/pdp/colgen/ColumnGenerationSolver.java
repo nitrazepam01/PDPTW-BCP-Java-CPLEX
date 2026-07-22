@@ -24,8 +24,8 @@ import java.util.*;
 public class ColumnGenerationSolver {
 
     private static final double ARTIFICIAL_TOL = 1e-7;
-    // Certified by Verify --tiny-oracle for elementary pricing without cuts,
-    // NG relaxation or branching rows.
+    // Certified by Verify --tiny-oracle for full and static elementary pricing
+    // without cuts, NG relaxation or branching rows.
     private static final boolean PRICING_CORRECTNESS_CERTIFIED = true;
 
     private final PDPTWInstance instance;
@@ -107,6 +107,10 @@ public class ColumnGenerationSolver {
         this.enableBranching = !this.branchingRules.isEmpty();
         master.setBranchingRules(this.branchingRules);
         pricingSolver.setBranchingRules(this.branchingRules);
+    }
+
+    public void setPricingStrategy(BidirectionalLabelingSolver.PricingStrategy strategy) {
+        pricingSolver.setPricingStrategy(strategy);
     }
 
     public boolean addExistingColumn(Column col) {
@@ -252,9 +256,11 @@ public class ColumnGenerationSolver {
                 }
             }
 
-            System.out.printf("  CG Iter %d: RMP=%.4f, pricing=%s exhaustive=%b "
+            System.out.printf("  CG Iter %d: RMP=%.4f, strategy=%s pricing=%s exhaustive=%b "
                             + "routes=%d inserted=%d duplicates=%d (columns=%d, model=%d/%d)%n",
-                    iterationCount, rmpValue, lastPricingResult.getTermination(),
+                    iterationCount, rmpValue,
+                    lastPricingResult.getStats().getPricingStrategy(),
+                    lastPricingResult.getTermination(),
                     lastPricingResult.isExhaustive(), lastPricingResult.getRoutes().size(),
                     insertedColumns, duplicateColumns, columns.size(),
                     master.getModelVersion(), master.getSolvedVersion());
@@ -279,8 +285,7 @@ public class ColumnGenerationSolver {
 
             if (lastPricingResult.isExhaustive()) {
                 status = CGStatus.PRICING_COMPLETE;
-                terminationDetail = "Current pricing implementation completed with no negative column; "
-                        + "exact pricing remains uncertified until Phase 2 dominance/oracle work";
+                terminationDetail = "Elementary pricing completed with no reduced cost below tolerance";
             } else {
                 status = CGStatus.PRICING_LIMITED;
                 terminationDetail = "Pricing stopped before an exhaustive no-negative-column proof";

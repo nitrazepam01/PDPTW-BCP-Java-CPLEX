@@ -23,6 +23,7 @@ import java.util.*;
  *     --nocuts       Disable Subset-Row cuts
  *     --nong         Disable NG-route relaxation
  *     --ngk=<int>    NG-set size (default: 6)
+ *     --pricing=<full|static>  Bidirectional strategy (default: static)
  *     --nodes=<int>  Max B&B nodes (default: 100)
  *     --time=<sec>   Time limit in seconds (default: 300)
  */
@@ -39,22 +40,35 @@ public class Main {
         int maxBranchNodes = 100;
         double timeLimit = 300.0;
 
+        int optionStart = 0;
         if (args.length > 0 && !args[0].startsWith("--")) {
             instanceFile = args[0];
-            for (int i = 1; i < args.length; i++) {
-                String arg = args[i];
-                switch (arg) {
-                    case "--bp" -> branchAndPrice = true;
-                    case "--nocuts" -> enableCuts = false;
-                    case "--nong" -> enableNGRoutes = false;
-                    default -> {
-                        if (arg.startsWith("--ngk=")) {
-                            ngKSize = Integer.parseInt(arg.substring(6));
-                        } else if (arg.startsWith("--nodes=")) {
-                            maxBranchNodes = Integer.parseInt(arg.substring(8));
-                        } else if (arg.startsWith("--time=")) {
-                            timeLimit = Double.parseDouble(arg.substring(7));
+            optionStart = 1;
+        }
+        for (int i = optionStart; i < args.length; i++) {
+            String arg = args[i];
+            switch (arg) {
+                case "--bp" -> branchAndPrice = true;
+                case "--nocuts" -> enableCuts = false;
+                case "--nong" -> enableNGRoutes = false;
+                default -> {
+                    if (arg.startsWith("--ngk=")) {
+                        ngKSize = Integer.parseInt(arg.substring(6));
+                    } else if (arg.startsWith("--pricing=")) {
+                        String mode = arg.substring(10).trim().toLowerCase(Locale.ROOT);
+                        switch (mode) {
+                            case "full" -> System.setProperty(
+                                    "pdp.pricing.strategy", "BIDIRECTIONAL_FULL");
+                            case "static" -> System.setProperty(
+                                    "pdp.pricing.strategy", "BIDIRECTIONAL_STATIC");
+                            default -> throw new IllegalArgumentException(
+                                    "Unsupported pricing strategy: " + mode
+                                            + " (expected full or static)");
                         }
+                    } else if (arg.startsWith("--nodes=")) {
+                        maxBranchNodes = Integer.parseInt(arg.substring(8));
+                    } else if (arg.startsWith("--time=")) {
+                        timeLimit = Double.parseDouble(arg.substring(7));
                     }
                 }
             }

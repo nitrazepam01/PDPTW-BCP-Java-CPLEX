@@ -11,13 +11,20 @@ import java.util.*;
  * (Sections 3.1-3.4 of Gschwind et al. 2018).
  *
  * Forward and backward labeling are run independently (request-based
- * extension), each with strong dominance.  Compatible forward/backward labels
- * meeting at the same vertex are merged; the merged reduced cost is exact
- * thanks to the &alpha;-split and the merge correction.  Subset-Row cut duals
- * are handled through per-cut relevant-visit counts, and the NG-route
- * relaxation (Section 4.1) is supported through the critical set.
+ * extension), each with strong dominance.  The full baseline and the paper's
+ * static time half-way strategy are available.  Compatible labels meeting at
+ * the same vertex are merged; the merged reduced cost is exact thanks to the
+ * &alpha;-split and the merge correction.  Subset-Row cut duals are handled
+ * through per-cut relevant-visit counts.  The experimental NG state is kept
+ * separate from the elementary exact certificate.
  */
 public class BidirectionalLabelingSolver {
+
+    /** Bidirectional variants currently implemented and oracle-tested. */
+    public enum PricingStrategy {
+        BIDIRECTIONAL_FULL,
+        BIDIRECTIONAL_STATIC
+    }
 
     private final PDPTWInstance instance;
     private NGRouteManager ngManager;
@@ -27,9 +34,11 @@ public class BidirectionalLabelingSolver {
     private double fleetDual;
     private List<SubsetRowCut> cuts = new ArrayList<>();
     private List<BranchingRule> branchingRules = new ArrayList<>();
+    private PricingStrategy pricingStrategy;
 
     public static final double REDUCED_COST_TOLERANCE = 1e-6;
     private static final double AUDIT_TOL = 1e-4;
+    private static final double HALFWAY_EPS = 1e-9;
 
     /** Count of reduced-cost audit mismatches observed (for verification). */
     public static int auditMismatchCount = 0;
@@ -44,6 +53,27 @@ public class BidirectionalLabelingSolver {
         this.ref = new ResourceExtensionFunction(instance, ngManager);
         this.requestDuals = new double[instance.getNumRequests()];
         this.fleetDual = 0.0;
+        this.pricingStrategy = configuredPricingStrategy();
+    }
+
+    private static PricingStrategy configuredPricingStrategy() {
+        String value = System.getProperty("pdp.pricing.strategy", "BIDIRECTIONAL_FULL");
+        try {
+            return PricingStrategy.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(
+                    "Unsupported pdp.pricing.strategy: " + value
+                            + " (expected BIDIRECTIONAL_FULL or BIDIRECTIONAL_STATIC)", ex);
+        }
+    }
+
+    public void setPricingStrategy(PricingStrategy strategy) {
+        this.pricingStrategy = strategy == null
+                ? PricingStrategy.BIDIRECTIONAL_FULL : strategy;
+    }
+
+    public PricingStrategy getPricingStrategy() {
+        return pricingStrategy;
     }
 
     public void setNgManager(NGRouteManager ngManager) {
@@ -122,6 +152,13 @@ public class BidirectionalLabelingSolver {
         private final int routesFound;
         private final int routesReturned;
         private final boolean routeReturnLimitApplied;
+        private final PricingStrategy pricingStrategy;
+        private final double halfwayTime;
+        private final long forwardBoundaryLabelsAccepted;
+        private final long backwardBoundaryLabelsAccepted;
+        private final long forwardMergeCandidates;
+        private final double maxForwardExpandedTime;
+        private final double minBackwardExpandedLatestTime;
 
         private PricingStats(MutablePricingStats stats) {
             this.forwardLabelsCreated = stats.forwardLabelsCreated;
@@ -145,6 +182,13 @@ public class BidirectionalLabelingSolver {
             this.routesFound = stats.routesFound;
             this.routesReturned = stats.routesReturned;
             this.routeReturnLimitApplied = stats.routeReturnLimitApplied;
+            this.pricingStrategy = stats.pricingStrategy;
+            this.halfwayTime = stats.halfwayTime;
+            this.forwardBoundaryLabelsAccepted = stats.forwardBoundaryLabelsAccepted;
+            this.backwardBoundaryLabelsAccepted = stats.backwardBoundaryLabelsAccepted;
+            this.forwardMergeCandidates = stats.forwardMergeCandidates;
+            this.maxForwardExpandedTime = stats.maxForwardExpandedTime;
+            this.minBackwardExpandedLatestTime = stats.minBackwardExpandedLatestTime;
         }
 
         public long getForwardLabelsCreated() { return forwardLabelsCreated; }
@@ -168,6 +212,13 @@ public class BidirectionalLabelingSolver {
         public int getRoutesFound() { return routesFound; }
         public int getRoutesReturned() { return routesReturned; }
         public boolean isRouteReturnLimitApplied() { return routeReturnLimitApplied; }
+        public PricingStrategy getPricingStrategy() { return pricingStrategy; }
+        public double getHalfwayTime() { return halfwayTime; }
+        public long getForwardBoundaryLabelsAccepted() { return forwardBoundaryLabelsAccepted; }
+        public long getBackwardBoundaryLabelsAccepted() { return backwardBoundaryLabelsAccepted; }
+        public long getForwardMergeCandidates() { return forwardMergeCandidates; }
+        public double getMaxForwardExpandedTime() { return maxForwardExpandedTime; }
+        public double getMinBackwardExpandedLatestTime() { return minBackwardExpandedLatestTime; }
     }
 
     /** Pricing routes plus an explicit completeness certificate. */
@@ -229,6 +280,13 @@ public class BidirectionalLabelingSolver {
         int routesFound;
         int routesReturned;
         boolean routeReturnLimitApplied;
+        PricingStrategy pricingStrategy;
+        double halfwayTime = Double.NaN;
+        long forwardBoundaryLabelsAccepted;
+        long backwardBoundaryLabelsAccepted;
+        long forwardMergeCandidates;
+        double maxForwardExpandedTime = Double.NEGATIVE_INFINITY;
+        double minBackwardExpandedLatestTime = Double.POSITIVE_INFINITY;
     }
 
     public PricingResult solvePricing() {
@@ -236,8 +294,14 @@ public class BidirectionalLabelingSolver {
         int startDepot = instance.getStartDepotIndex();
         int endDepot = instance.getEndDepotIndex();
         MutablePricingStats stats = new MutablePricingStats();
+        stats.pricingStrategy = pricingStrategy;
         EnumSet<PricingTermination> triggeredLimits =
                 EnumSet.noneOf(PricingTermination.class);
+
+        final boolean staticHalfway = pricingStrategy == PricingStrategy.BIDIRECTIONAL_STATIC;
+        final double halfway = (instance.getNode(startDepot).getReadyTime()
+                + instance.getNode(endDepot).getDueTime()) / 2.0;
+        if (staticHalfway) stats.halfwayTime = halfway;
 
         // Safeguards so pricing always terminates even on very large instances
         // (the unoptimised labelling can otherwise explode combinatorially).
@@ -256,7 +320,11 @@ public class BidirectionalLabelingSolver {
                 new int[cuts.size()], Collections.singletonList(startDepot));
         addForward(forwardLabels, fwdByNode, fStart, stats);
         ArrayDeque<Label> fQueue = new ArrayDeque<>();
-        fQueue.add(fStart);
+        if (shouldPropagateForward(fStart, halfway)) {
+            fQueue.add(fStart);
+        } else {
+            stats.forwardBoundaryLabelsAccepted++;
+        }
         while (!fQueue.isEmpty()) {
             if (Thread.currentThread().isInterrupted()) {
                 triggeredLimits.add(PricingTermination.INTERRUPTED);
@@ -276,6 +344,7 @@ public class BidirectionalLabelingSolver {
                 continue;
             }
             stats.forwardLabelsProcessed++;
+            stats.maxForwardExpandedTime = Math.max(stats.maxForwardExpandedTime, lab.getTime());
             // If complete (open empty, completed non-empty), also try to close at end depot
             if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()) {
                 Label closed = r.extendForward(lab, endDepot);
@@ -285,12 +354,18 @@ public class BidirectionalLabelingSolver {
                 if (!lab.getOpen().get(rId) && !lab.getCompleted().get(rId)) {
                     if (isArcForbidden(lab.getCurrentNode(), instance.getPickupIndex(rId))) continue;
                     Label nl = r.extendForward(lab, instance.getPickupIndex(rId));
-                    if (nl != null && addForward(forwardLabels, fwdByNode, nl, stats)) fQueue.add(nl);
+                    if (nl != null && addForward(forwardLabels, fwdByNode, nl, stats)) {
+                        if (shouldPropagateForward(nl, halfway)) fQueue.add(nl);
+                        else stats.forwardBoundaryLabelsAccepted++;
+                    }
                 }
                 if (lab.getOpen().get(rId)) {
                     if (isArcForbidden(lab.getCurrentNode(), instance.getDeliveryIndex(rId))) continue;
                     Label nl = r.extendForward(lab, instance.getDeliveryIndex(rId));
-                    if (nl != null && addForward(forwardLabels, fwdByNode, nl, stats)) fQueue.add(nl);
+                    if (nl != null && addForward(forwardLabels, fwdByNode, nl, stats)) {
+                        if (shouldPropagateForward(nl, halfway)) fQueue.add(nl);
+                        else stats.forwardBoundaryLabelsAccepted++;
+                    }
                 }
             }
         }
@@ -306,7 +381,11 @@ public class BidirectionalLabelingSolver {
                 new int[cuts.size()], Collections.singletonList(endDepot));
         addBackward(backwardLabels, bwdByNode, bStart, stats);
         ArrayDeque<Label> bQueue = new ArrayDeque<>();
-        bQueue.add(bStart);
+        if (shouldPropagateBackward(bStart, halfway)) {
+            bQueue.add(bStart);
+        } else {
+            stats.backwardBoundaryLabelsAccepted++;
+        }
         // Backward labeling gets its OWN time/label budget, independent of forward,
         // so that a slow forward phase cannot starve the backward phase (which
         // would otherwise collapse the bidirectional scheme into unidirectional
@@ -327,6 +406,8 @@ public class BidirectionalLabelingSolver {
                 continue;
             }
             stats.backwardLabelsProcessed++;
+            stats.minBackwardExpandedLatestTime = Math.min(
+                    stats.minBackwardExpandedLatestTime, lab.getTime());
             if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()) {
                 Label closed = r.extendBackward(lab, startDepot);
                 if (closed != null) addBackward(backwardLabels, bwdByNode, closed, stats);
@@ -335,12 +416,18 @@ public class BidirectionalLabelingSolver {
                 if (!lab.getOpen().get(rId) && !lab.getCompleted().get(rId)) {
                     if (isArcForbidden(instance.getDeliveryIndex(rId), lab.getCurrentNode())) continue;
                     Label nl = r.extendBackward(lab, instance.getDeliveryIndex(rId));
-                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl, stats)) bQueue.add(nl);
+                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl, stats)) {
+                        if (shouldPropagateBackward(nl, halfway)) bQueue.add(nl);
+                        else stats.backwardBoundaryLabelsAccepted++;
+                    }
                 }
                 if (lab.getOpen().get(rId)) {
                     if (isArcForbidden(instance.getPickupIndex(rId), lab.getCurrentNode())) continue;
                     Label nl = r.extendBackward(lab, instance.getPickupIndex(rId));
-                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl, stats)) bQueue.add(nl);
+                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl, stats)) {
+                        if (shouldPropagateBackward(nl, halfway)) bQueue.add(nl);
+                        else stats.backwardBoundaryLabelsAccepted++;
+                    }
                 }
             }
         }
@@ -387,6 +474,8 @@ public class BidirectionalLabelingSolver {
             }
 
             for (Label f : fl) {
+                if (!isForwardMergeCandidate(f, endDepot, halfway)) continue;
+                stats.forwardMergeCandidates++;
                 BitSet reqOpen = requiredBackwardOpen(u, f.getOpen());
                 List<Label> candidates = bwdByOpen.get(reqOpen);
                 if (candidates == null) continue;
@@ -445,6 +534,22 @@ public class BidirectionalLabelingSolver {
         }
         stats.routesReturned = routes.size();
         return new PricingResult(routes, triggeredLimits, bestReducedCost, stats);
+    }
+
+    private boolean shouldPropagateForward(Label label, double halfway) {
+        return pricingStrategy != PricingStrategy.BIDIRECTIONAL_STATIC
+                || label.getTime() <= halfway + HALFWAY_EPS;
+    }
+
+    private boolean shouldPropagateBackward(Label label, double halfway) {
+        return pricingStrategy != PricingStrategy.BIDIRECTIONAL_STATIC
+                || label.getTime() > halfway + HALFWAY_EPS;
+    }
+
+    private boolean isForwardMergeCandidate(Label label, int endDepot, double halfway) {
+        return pricingStrategy != PricingStrategy.BIDIRECTIONAL_STATIC
+                || label.getCurrentNode() == endDepot
+                || label.getTime() > halfway + HALFWAY_EPS;
     }
 
     /**
