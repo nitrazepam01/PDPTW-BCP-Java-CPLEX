@@ -2,13 +2,14 @@ package pdp;
 
 import pdp.data.PDPTWInstance;
 import pdp.data.Node;
+import pdp.data.Request;
 import pdp.labeling.BidirectionalLabelingSolver;
+import pdp.labeling.Label;
 import pdp.solver.PDPTWSolver;
 import pdp.solver.Solution;
 
 import java.io.File;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
 /**
  * Verification harness for the PDPTW column-generation implementation.
@@ -21,11 +22,19 @@ import java.util.List;
  *   4. reports the heuristic integer solution feasibility.
  *
  * Usage: java pdp.Verify [inst1.txt inst2.txt ...]
+ *        java pdp.Verify --tiny-oracle
  *        (defaults to small.txt and PDPTW_instances/LL/lc101.txt)
  */
 public class Verify {
 
+    private static final double TINY_TOL = 1e-7;
+    private static final int TINY_DUAL_CASES_PER_INSTANCE = 12;
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && "--tiny-oracle".equals(args[0])) {
+            System.exit(runTinyOracleSuite() == 0 ? 0 : 1);
+        }
+
         List<String> files = new ArrayList<>();
         if (args.length > 0) {
             for (String a : args) files.add(a);
@@ -63,6 +72,461 @@ public class Verify {
             System.out.println("[FAIL] no existing input instance was verified");
         }
         System.exit(failed > 0 || total == 0 ? 1 : (limited > 0 ? 2 : 0));
+    }
+
+    private static int runTinyOracleSuite() {
+        System.out.println("==================================================");
+        System.out.println("TINY EXACT PRICING ORACLE");
+        System.out.println("==================================================");
+
+        Map<String, String> oldProperties = setUnlimitedTinyPricingProperties();
+        int failures = 0;
+        try {
+            failures += checkDominanceCounterexamples();
+            failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
+            failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
+            failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
+        } finally {
+            restoreProperties(oldProperties);
+        }
+
+        System.out.println("==================================================");
+        System.out.printf("TINY ORACLE SUMMARY: %d dual cases, %d failure(s)%n",
+                3 * TINY_DUAL_CASES_PER_INSTANCE, failures);
+        System.out.println("==================================================");
+        return failures;
+    }
+
+    private static int checkDominanceCounterexamples() {
+        BitSet smallerCompleted = new BitSet();
+        smallerCompleted.set(0);
+        BitSet largerCompleted = (BitSet) smallerCompleted.clone();
+        largerCompleted.set(1);
+        BitSet empty = new BitSet();
+        BitSet smallerOpen = new BitSet();
+        smallerOpen.set(0);
+        BitSet largerOpen = (BitSet) smallerOpen.clone();
+        largerOpen.set(1);
+        BitSet differentNg = new BitSet();
+        differentNg.set(0);
+
+        Label forwardBase = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[0]);
+        Label forwardCompletedLarger = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                largerCompleted, empty, empty, new int[0]);
+        Label backwardBase = dominanceLabel(false, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[0]);
+        Label backwardCompletedLarger = dominanceLabel(false, 1, 0.0, 10.0, 0.0,
+                largerCompleted, empty, empty, new int[0]);
+        Label forwardOpenSmaller = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                empty, smallerOpen, empty, new int[0]);
+        Label forwardOpenLarger = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                empty, largerOpen, empty, new int[0]);
+        Label backwardOpenSmaller = dominanceLabel(false, 1, 0.0, 10.0, 0.0,
+                empty, smallerOpen, empty, new int[0]);
+        Label backwardOpenLarger = dominanceLabel(false, 1, 0.0, 10.0, 0.0,
+                empty, largerOpen, empty, new int[0]);
+
+        List<String> violations = new ArrayList<>();
+        dominanceCheck(violations, "forward completed subset",
+                forwardBase.dominates(forwardCompletedLarger)
+                        && !forwardCompletedLarger.dominates(forwardBase));
+        dominanceCheck(violations, "backward completed subset",
+                backwardBase.dominates(backwardCompletedLarger)
+                        && !backwardCompletedLarger.dominates(backwardBase));
+        dominanceCheck(violations, "open subset",
+                forwardOpenSmaller.dominates(forwardOpenLarger)
+                        && !forwardOpenLarger.dominates(forwardOpenSmaller));
+        dominanceCheck(violations, "backward open subset",
+                backwardOpenSmaller.dominates(backwardOpenLarger)
+                        && !backwardOpenLarger.dominates(backwardOpenSmaller));
+        Label forwardLater = dominanceLabel(true, 1, 0.0, 11.0, 0.0,
+                smallerCompleted, empty, empty, new int[0]);
+        dominanceCheck(violations, "forward later time",
+                !forwardLater.dominates(forwardBase) && forwardBase.dominates(forwardLater));
+        Label backwardEarlier = dominanceLabel(false, 1, 0.0, 9.0, 0.0,
+                smallerCompleted, empty, empty, new int[0]);
+        dominanceCheck(violations, "backward earlier latest time",
+                !backwardEarlier.dominates(backwardBase)
+                        && backwardBase.dominates(backwardEarlier));
+        Label worseReducedCost = dominanceLabel(true, 1, 1.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[0]);
+        dominanceCheck(violations, "worse reduced cost",
+                !worseReducedCost.dominates(forwardBase)
+                        && forwardBase.dominates(worseReducedCost));
+        Label worseLoad = dominanceLabel(true, 1, 0.0, 10.0, 1.0,
+                smallerCompleted, empty, empty, new int[0]);
+        dominanceCheck(violations, "worse load",
+                !worseLoad.dominates(forwardBase) && forwardBase.dominates(worseLoad));
+        Label srZero = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{0});
+        Label srOne = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{1});
+        dominanceCheck(violations, "different SR state",
+                !srZero.dominates(srOne) && !srOne.dominates(srZero));
+        Label ngDifferent = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, differentNg, new int[0]);
+        dominanceCheck(violations, "different NG state",
+                !forwardBase.dominates(ngDifferent) && !ngDifferent.dominates(forwardBase));
+        dominanceCheck(violations, "different direction",
+                !forwardBase.dominates(backwardBase) && !backwardBase.dominates(forwardBase));
+        Label otherNode = dominanceLabel(true, 2, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[0]);
+        dominanceCheck(violations, "different node",
+                !forwardBase.dominates(otherNode) && !otherNode.dominates(forwardBase));
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] dominance contract: subset states and all resource/state guards");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] dominance contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static Label dominanceLabel(boolean forward, int node,
+                                        double reducedCost, double time, double load,
+                                        BitSet completed, BitSet open, BitSet ng,
+                                        int[] srVisits) {
+        return new Label(forward, node, reducedCost, time, load,
+                completed, open, ng, srVisits, Collections.singletonList(node));
+    }
+
+    private static void dominanceCheck(List<String> violations, String name, boolean condition) {
+        if (!condition) violations.add(name);
+    }
+
+    private static int checkTinyInstance(PDPTWInstance instance, int expectedRouteCount) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+        pricing.setCuts(Collections.emptyList());
+        pricing.setBranchingRules(Collections.emptyList());
+
+        int failures = 0;
+        int failedCases = 0;
+        int negativeCases = 0;
+        int noNegativeCases = 0;
+        int auditedRoutes = 0;
+        if (allRoutes.size() != expectedRouteCount) {
+            System.out.printf("[FAIL] %s route count expected=%d actual=%d%n",
+                    instance.getName(), expectedRouteCount, allRoutes.size());
+            failures++;
+        }
+        for (int caseId = 0; caseId < TINY_DUAL_CASES_PER_INSTANCE; caseId++) {
+            double[] requestDuals = fixedRequestDuals(instance.getNumRequests(), caseId);
+            double fleetDual = -2.0 * (caseId % 4);
+            double expectedMin = 0.0;
+            for (TinyRoute route : allRoutes) {
+                expectedMin = Math.min(expectedMin,
+                        route.reducedCost(requestDuals, fleetDual));
+            }
+            if (expectedMin < -TINY_TOL) negativeCases++;
+            else noNegativeCases++;
+
+            int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+            pricing.setDualPrices(requestDuals, fleetDual);
+            BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+            int caseFailures = 0;
+            if (!result.isExhaustive()
+                    || result.getTermination()
+                    != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
+                System.out.printf("[FAIL] %s dual=%d incomplete pricing: %s limits=%s%n",
+                        instance.getName(), caseId, result.getTermination(),
+                        result.getTriggeredLimits());
+                caseFailures++;
+            }
+            if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+                System.out.printf("[FAIL] %s dual=%d internal RC audit mismatch%n",
+                        instance.getName(), caseId);
+                caseFailures++;
+            }
+
+            double actualMin = 0.0;
+            Set<String> seen = new HashSet<>();
+            for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                auditedRoutes++;
+                actualMin = Math.min(actualMin, route.reducedCost);
+                TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                if (direct == null) {
+                    System.out.printf("[FAIL] %s dual=%d infeasible returned route=%s%n",
+                            instance.getName(), caseId, Arrays.toString(route.nodes));
+                    caseFailures++;
+                    continue;
+                }
+                double directRc = direct.reducedCost(requestDuals, fleetDual);
+                if (Math.abs(route.cost - direct.cost) > TINY_TOL
+                        || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
+                    System.out.printf("[FAIL] %s dual=%d direct audit route=%s "
+                                    + "cost %.12f/%.12f rc %.12f/%.12f%n",
+                            instance.getName(), caseId, Arrays.toString(route.nodes),
+                            route.cost, direct.cost, route.reducedCost, directRc);
+                    caseFailures++;
+                }
+                String key = Arrays.toString(route.nodes);
+                if (!seen.add(key)) {
+                    System.out.printf("[FAIL] %s dual=%d duplicate returned route=%s%n",
+                            instance.getName(), caseId, key);
+                    caseFailures++;
+                }
+            }
+
+            if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
+                System.out.printf("[FAIL] %s dual=%d min RC expected=%.12f actual=%.12f%n",
+                        instance.getName(), caseId, expectedMin, actualMin);
+                caseFailures++;
+            }
+            if (caseFailures > 0) failedCases++;
+            failures += caseFailures;
+        }
+
+        if (failures == 0) {
+            System.out.printf("[OK] %s: %d routes, %d dual cases "
+                            + "(negative=%d, no-negative=%d), %d returned routes audited%n",
+                    instance.getName(), allRoutes.size(), TINY_DUAL_CASES_PER_INSTANCE,
+                    negativeCases, noNegativeCases, auditedRoutes);
+        } else {
+            System.out.printf("[FAIL] %s: %d/%d dual cases failed (%d route candidates)%n",
+                    instance.getName(), failedCases, TINY_DUAL_CASES_PER_INSTANCE,
+                    allRoutes.size());
+        }
+        return failures;
+    }
+
+    private static double[] fixedRequestDuals(int numRequests, int caseId) {
+        double[] duals = new double[numRequests];
+        if (caseId == 0) return duals;
+        for (int r = 0; r < numRequests; r++) {
+            int pattern = (caseId * 7 + r * 5) % 19;
+            duals[r] = 2.0 + pattern;
+            if ((caseId + r) % 5 == 0) duals[r] = 0.5;
+        }
+        return duals;
+    }
+
+    private static Map<String, String> setUnlimitedTinyPricingProperties() {
+        Map<String, String> old = new LinkedHashMap<>();
+        setProperty(old, "pdp.pricing.timeLimitMs", "-1");
+        setProperty(old, "pdp.pricing.maxLabels", "0");
+        setProperty(old, "pdp.pricing.mergeTimeLimitMs", "-1");
+        setProperty(old, "pdp.pricing.maxMergePairs", "0");
+        setProperty(old, "pdp.pricing.maxRoutesPerIter", "0");
+        return old;
+    }
+
+    private static void setProperty(Map<String, String> old, String key, String value) {
+        old.put(key, System.getProperty(key));
+        System.setProperty(key, value);
+    }
+
+    private static void restoreProperties(Map<String, String> old) {
+        for (Map.Entry<String, String> entry : old.entrySet()) {
+            if (entry.getValue() == null) System.clearProperty(entry.getKey());
+            else System.setProperty(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static PDPTWInstance buildWideThreeRequestInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 120, 0, 0);
+        Node end = new Node(7, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 120, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 1, 0, 4, 0, 0, 100, 0, 100, 2),
+                tinyRequest(1, 3, 4, 0, 1, 0, 4, 0, 100, 0, 100, 2),
+                tinyRequest(2, 5, 6, 1, 1, 4, 4, 0, 100, 0, 100, 2));
+        return new PDPTWInstance("tiny-wide-3", start, end, requests,
+                6.0, 120.0, 3);
+    }
+
+    private static PDPTWInstance buildTightFourRequestInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 40, 0, 0);
+        Node end = new Node(9, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 40, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 1, 0, 2, 0, 0, 8, 2, 15, 3),
+                tinyRequest(1, 3, 4, 0, 1, 0, 2, 0, 7, 3, 14, 2),
+                tinyRequest(2, 5, 6, 5, 0, 6, 0, 5, 14, 8, 20, 3),
+                tinyRequest(3, 7, 8, 0, 5, 0, 6, 6, 15, 9, 22, 2));
+        return new PDPTWInstance("tiny-tight-4", start, end, requests,
+                4.0, 40.0, 4);
+    }
+
+    private static PDPTWInstance buildDurationTwoRequestInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        Node end = new Node(5, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 1, 0, 2, 0, 0, 100, 0, 100, 1),
+                tinyRequest(1, 3, 4, 6, 0, 12, 0, 0, 100, 0, 100, 1));
+        return new PDPTWInstance("tiny-duration-2", start, end, requests,
+                2.0, 10.0, 2);
+    }
+
+    private static Request tinyRequest(int requestId, int pickupId, int deliveryId,
+                                       double pickupX, double pickupY,
+                                       double deliveryX, double deliveryY,
+                                       double pickupReady, double pickupDue,
+                                       double deliveryReady, double deliveryDue,
+                                       double load) {
+        Node pickup = new Node(pickupId, requestId, Node.NodeType.PICKUP,
+                pickupX, pickupY, pickupReady, pickupDue, 1.0, load);
+        Node delivery = new Node(deliveryId, requestId, Node.NodeType.DELIVERY,
+                deliveryX, deliveryY, deliveryReady, deliveryDue, 1.0, -load);
+        return new Request(requestId, pickup, delivery, load);
+    }
+
+    private static class TinyRoute {
+        final int[] nodes;
+        final double cost;
+        final int servedMask;
+
+        TinyRoute(int[] nodes, double cost, int servedMask) {
+            this.nodes = nodes;
+            this.cost = cost;
+            this.servedMask = servedMask;
+        }
+
+        double reducedCost(double[] requestDuals, double fleetDual) {
+            double rc = cost - fleetDual;
+            for (int r = 0; r < requestDuals.length; r++) {
+                if ((servedMask & (1 << r)) != 0) rc -= requestDuals[r];
+            }
+            return rc;
+        }
+    }
+
+    /** Exact elementary route enumerator independent of the production REF. */
+    private static class TinyRouteOracle {
+        private static final double EPS = 1e-9;
+        private final PDPTWInstance instance;
+        private final int numRequests;
+
+        TinyRouteOracle(PDPTWInstance instance) {
+            this.instance = instance;
+            this.numRequests = instance.getNumRequests();
+            if (numRequests > 6) {
+                throw new IllegalArgumentException("tiny oracle supports at most 6 requests");
+            }
+        }
+
+        List<TinyRoute> enumerateAllRoutes() {
+            List<TinyRoute> routes = new ArrayList<>();
+            int[] path = new int[2 * numRequests + 2];
+            path[0] = instance.getStartDepotIndex();
+            double startTime = Math.max(0.0, instance.getStartDepot().getReadyTime());
+            dfs(instance.getStartDepotIndex(), startTime, 0.0,
+                    0, 0, path, 1, 0.0, routes);
+            return routes;
+        }
+
+        private void dfs(int current, double time, double load,
+                         int pickedMask, int deliveredMask,
+                         int[] path, int depth, double cost,
+                         List<TinyRoute> routes) {
+            if (deliveredMask != 0 && pickedMask == deliveredMask) {
+                int end = instance.getEndDepotIndex();
+                double endTime = nextServiceStart(current, end, time);
+                if (resourceFeasible(end, endTime, load)) {
+                    int[] nodes = Arrays.copyOf(path, depth + 1);
+                    nodes[depth] = end;
+                    routes.add(new TinyRoute(nodes,
+                            cost + instance.getTravelTime(current, end), deliveredMask));
+                }
+            }
+
+            for (int r = 0; r < numRequests; r++) {
+                int bit = 1 << r;
+                if ((pickedMask & bit) == 0) {
+                    extend(current, instance.getPickupIndex(r), time, load,
+                            pickedMask | bit, deliveredMask,
+                            path, depth, cost, routes);
+                }
+                if ((pickedMask & bit) != 0 && (deliveredMask & bit) == 0) {
+                    extend(current, instance.getDeliveryIndex(r), time, load,
+                            pickedMask, deliveredMask | bit,
+                            path, depth, cost, routes);
+                }
+            }
+        }
+
+        private void extend(int current, int next, double time, double load,
+                            int pickedMask, int deliveredMask,
+                            int[] path, int depth, double cost,
+                            List<TinyRoute> routes) {
+            double nextTime = nextServiceStart(current, next, time);
+            double nextLoad = load + instance.getNode(next).getLoad();
+            if (!resourceFeasible(next, nextTime, nextLoad)) return;
+            path[depth] = next;
+            dfs(next, nextTime, nextLoad, pickedMask, deliveredMask,
+                    path, depth + 1, cost + instance.getTravelTime(current, next), routes);
+        }
+
+        TinyRoute evaluateRoute(int[] nodes) {
+            if (nodes == null || nodes.length < 4
+                    || nodes[0] != instance.getStartDepotIndex()
+                    || nodes[nodes.length - 1] != instance.getEndDepotIndex()) {
+                return null;
+            }
+            int pickedMask = 0;
+            int deliveredMask = 0;
+            double time = Math.max(0.0, instance.getStartDepot().getReadyTime());
+            double load = 0.0;
+            double cost = 0.0;
+            int current = nodes[0];
+            for (int i = 1; i < nodes.length; i++) {
+                int next = nodes[i];
+                if (next < 0 || next >= instance.getNumNodes()) return null;
+                boolean isLast = i == nodes.length - 1;
+                if (isLast) {
+                    if (next != instance.getEndDepotIndex()
+                            || pickedMask == 0 || pickedMask != deliveredMask) return null;
+                } else {
+                    if (next == instance.getStartDepotIndex()
+                            || next == instance.getEndDepotIndex()) return null;
+                    Node node = instance.getNode(next);
+                    int r = node.getRequestId();
+                    if (r < 0 || r >= numRequests) return null;
+                    int bit = 1 << r;
+                    if (node.isPickup()) {
+                        if ((pickedMask & bit) != 0) return null;
+                        pickedMask |= bit;
+                    } else if (node.isDelivery()) {
+                        if ((pickedMask & bit) == 0 || (deliveredMask & bit) != 0) return null;
+                        deliveredMask |= bit;
+                    } else {
+                        return null;
+                    }
+                }
+
+                double nextTime = nextServiceStart(current, next, time);
+                double nextLoad = load + instance.getNode(next).getLoad();
+                if (!resourceFeasible(next, nextTime, nextLoad)) return null;
+                cost += instance.getTravelTime(current, next);
+                current = next;
+                time = nextTime;
+                load = nextLoad;
+            }
+            if (Math.abs(load) > EPS) return null;
+            return new TinyRoute(nodes.clone(), cost, deliveredMask);
+        }
+
+        private double nextServiceStart(int current, int next, double currentTime) {
+            double arrival = currentTime + instance.getNode(current).getServiceTime()
+                    + instance.getTravelTime(current, next);
+            return Math.max(arrival, instance.getNode(next).getReadyTime());
+        }
+
+        private boolean resourceFeasible(int node, double time, double load) {
+            if (time > instance.getNode(node).getDueTime() + EPS) return false;
+            if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return false;
+            double maxDuration = instance.getMaxRouteDuration();
+            return maxDuration <= EPS
+                    || time - instance.getStartDepot().getReadyTime() <= maxDuration + EPS;
+        }
     }
 
     /**
