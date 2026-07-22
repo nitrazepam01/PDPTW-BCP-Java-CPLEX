@@ -25,6 +25,11 @@ import java.util.*;
  */
 public class Label {
 
+    public enum DominanceMode {
+        WEAK,
+        STRONG
+    }
+
     private final boolean isForward;
     private final int currentNode;          // last vertex (forward) / first vertex (backward)
     private final double reducedCost;
@@ -72,15 +77,18 @@ public class Label {
     /** Full node sequence of the partial path (start depot .. current for forward). */
     public List<Integer> getVertexIds() { return new ArrayList<>(path); }
 
-    // === Dominance (Section 3.4, strong dominance) ===
+    // === Dominance (Section 3.4) ===
     //
-    // A label L1 dominates L2 when it reaches the same vertex with no worse
-    // resources and subset completed/open states, so L1 has at least as much
-    // extension freedom as L2
-    // with reduced cost no larger.  Safe because the &alpha;-split reduced-cost
-    // matrices satisfy the DTI/PTI triangle inequalities for Euclidean PDPTW.
+    // Both paper rules use a subset completed state. Strong dominance also
+    // permits a subset open state, while weak dominance requires equal open
+    // states. The remaining resource and auxiliary-state guards are shared.
 
     public boolean dominates(Label other) {
+        return dominates(other, DominanceMode.STRONG);
+    }
+
+    public boolean dominates(Label other, DominanceMode mode) {
+        Objects.requireNonNull(mode, "mode");
         if (this.isForward != other.isForward) return false;
         if (this.currentNode != other.currentNode) return false;
         if (this.srVisits.length != other.srVisits.length) return false;
@@ -95,7 +103,11 @@ public class Label {
         }
         if (this.load > other.load + 1e-9) return false;
         if (!isSubset(this.completed, other.completed)) return false;
-        if (!isSubset(this.open, other.open)) return false;
+        if (mode == DominanceMode.WEAK) {
+            if (!this.open.equals(other.open)) return false;
+        } else if (!isSubset(this.open, other.open)) {
+            return false;
+        }
         // NG dominance is not certified in the elementary Phase 2 proof.  Equal
         // critical sets are conservative; with NG disabled both sets are empty.
         if (!this.ngCrit.equals(other.ngCrit)) return false;

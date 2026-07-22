@@ -33,6 +33,7 @@ public class Verify {
     private static final BidirectionalLabelingSolver.PricingStrategy[] TINY_PRICING_STRATEGIES = {
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL,
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC,
+            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW,
             BidirectionalLabelingSolver.PricingStrategy.FORWARD_ONLY,
             BidirectionalLabelingSolver.PricingStrategy.BACKWARD_ONLY
     };
@@ -142,40 +143,47 @@ public class Verify {
         double[] duals = new double[instance.getNumRequests()];
         Arrays.fill(duals, 20.0);
         BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
-        pricing.setPricingStrategy(
-                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC);
         pricing.setCuts(Collections.emptyList());
         pricing.setBranchingRules(Collections.emptyList());
         pricing.setDualPrices(duals, 0.0);
-        BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
-        BidirectionalLabelingSolver.PricingStats stats = result.getStats();
-
         double expectedHalfway = (instance.getStartDepot().getReadyTime()
                 + instance.getEndDepot().getDueTime()) / 2.0;
-        TinyRoute direct = result.getRoutes().size() == 1
-                ? oracle.evaluateRoute(result.getRoutes().get(0).nodes) : null;
-        boolean ok = result.isExhaustive()
-                && result.getTermination()
-                    == BidirectionalLabelingSolver.PricingTermination.COMPLETE
-                && result.getRoutes().size() == 1
-                && direct != null
-                && Math.abs(stats.getHalfwayTime() - expectedHalfway) <= TINY_TOL
-                && Math.abs(stats.getMaxForwardExpandedTime()
-                    - expectedMaxForwardExpanded) <= TINY_TOL
-                && Math.abs(stats.getMinBackwardExpandedLatestTime()
-                    - expectedMinBackwardExpanded) <= TINY_TOL
-                && stats.getForwardBoundaryLabelsAccepted() == expectedForwardBoundary
-                && stats.getBackwardBoundaryLabelsAccepted() == expectedBackwardBoundary;
-        if (ok) return 0;
+        int failures = 0;
+        BidirectionalLabelingSolver.PricingStrategy[] staticStrategies = {
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC,
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW
+        };
+        for (BidirectionalLabelingSolver.PricingStrategy strategy : staticStrategies) {
+            pricing.setPricingStrategy(strategy);
+            BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+            BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+            TinyRoute direct = result.getRoutes().size() == 1
+                    ? oracle.evaluateRoute(result.getRoutes().get(0).nodes) : null;
+            boolean ok = result.isExhaustive()
+                    && result.getTermination()
+                        == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                    && result.getRoutes().size() == 1
+                    && direct != null
+                    && Math.abs(stats.getHalfwayTime() - expectedHalfway) <= TINY_TOL
+                    && Math.abs(stats.getMaxForwardExpandedTime()
+                        - expectedMaxForwardExpanded) <= TINY_TOL
+                    && Math.abs(stats.getMinBackwardExpandedLatestTime()
+                        - expectedMinBackwardExpanded) <= TINY_TOL
+                    && stats.getForwardBoundaryLabelsAccepted() == expectedForwardBoundary
+                    && stats.getBackwardBoundaryLabelsAccepted() == expectedBackwardBoundary;
+            if (ok) continue;
 
-        System.out.printf("[FAIL] %s static boundary: routes=%d termination=%s h=%.6f "
-                        + "maxF=%.6f minB=%.6f boundary=%d/%d%n",
-                instance.getName(), result.getRoutes().size(), result.getTermination(),
-                stats.getHalfwayTime(), stats.getMaxForwardExpandedTime(),
-                stats.getMinBackwardExpandedLatestTime(),
-                stats.getForwardBoundaryLabelsAccepted(),
-                stats.getBackwardBoundaryLabelsAccepted());
-        return 1;
+            System.out.printf("[FAIL] %s %s boundary: routes=%d termination=%s h=%.6f "
+                            + "maxF=%.6f minB=%.6f boundary=%d/%d%n",
+                    instance.getName(), strategy, result.getRoutes().size(),
+                    result.getTermination(), stats.getHalfwayTime(),
+                    stats.getMaxForwardExpandedTime(),
+                    stats.getMinBackwardExpandedLatestTime(),
+                    stats.getForwardBoundaryLabelsAccepted(),
+                    stats.getBackwardBoundaryLabelsAccepted());
+            failures++;
+        }
+        return failures;
     }
 
     private static int checkDominanceCounterexamples() {
@@ -211,15 +219,23 @@ public class Verify {
         List<String> violations = new ArrayList<>();
         dominanceCheck(violations, "forward completed subset",
                 forwardBase.dominates(forwardCompletedLarger)
+                        && forwardBase.dominates(forwardCompletedLarger,
+                            Label.DominanceMode.WEAK)
                         && !forwardCompletedLarger.dominates(forwardBase));
         dominanceCheck(violations, "backward completed subset",
                 backwardBase.dominates(backwardCompletedLarger)
+                        && backwardBase.dominates(backwardCompletedLarger,
+                            Label.DominanceMode.WEAK)
                         && !backwardCompletedLarger.dominates(backwardBase));
         dominanceCheck(violations, "open subset",
                 forwardOpenSmaller.dominates(forwardOpenLarger)
+                        && !forwardOpenSmaller.dominates(forwardOpenLarger,
+                            Label.DominanceMode.WEAK)
                         && !forwardOpenLarger.dominates(forwardOpenSmaller));
         dominanceCheck(violations, "backward open subset",
                 backwardOpenSmaller.dominates(backwardOpenLarger)
+                        && !backwardOpenSmaller.dominates(backwardOpenLarger,
+                            Label.DominanceMode.WEAK)
                         && !backwardOpenLarger.dominates(backwardOpenSmaller));
         Label forwardLater = dominanceLabel(true, 1, 0.0, 11.0, 0.0,
                 smallerCompleted, empty, empty, new int[0]);
@@ -257,7 +273,7 @@ public class Verify {
                 !forwardBase.dominates(otherNode) && !otherNode.dominates(forwardBase));
 
         if (violations.isEmpty()) {
-            System.out.println("[OK] dominance contract: subset states and all resource/state guards");
+            System.out.println("[OK] dominance contract: strong/weak paper rules and all resource/state guards");
             return 0;
         }
         for (String violation : violations) {
@@ -338,7 +354,11 @@ public class Verify {
                             context, stats.getPricingStrategy());
                     caseFailures++;
                 }
-                if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC) {
+                boolean staticHalfway = strategy
+                        == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC
+                        || strategy
+                        == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW;
+                if (staticHalfway) {
                     staticForwardBoundaryLabels += stats.getForwardBoundaryLabelsAccepted();
                     staticBackwardBoundaryLabels += stats.getBackwardBoundaryLabelsAccepted();
                     if (Math.abs(stats.getHalfwayTime() - expectedHalfway) > TINY_TOL
@@ -359,6 +379,16 @@ public class Verify {
                         || stats.getBackwardBoundaryLabelsAccepted() != 0) {
                     System.out.printf("[FAIL] %s non-static mode exposed halfway truncation%n",
                             context);
+                    caseFailures++;
+                }
+                Label.DominanceMode expectedBackwardDominance = strategy
+                        == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW
+                        ? Label.DominanceMode.WEAK : Label.DominanceMode.STRONG;
+                if (stats.getForwardDominanceMode() != Label.DominanceMode.STRONG
+                        || stats.getBackwardDominanceMode() != expectedBackwardDominance) {
+                    System.out.printf("[FAIL] %s dominance stats forward/backward=%s/%s%n",
+                            context, stats.getForwardDominanceMode(),
+                            stats.getBackwardDominanceMode());
                     caseFailures++;
                 }
                 if (strategy == BidirectionalLabelingSolver.PricingStrategy.FORWARD_ONLY
@@ -922,9 +952,12 @@ public class Verify {
                     pricing.getStats().getBackwardLabelsProcessed(),
                     pricing.getStats().getBackwardLabelsCreated(),
                     pricing.getStats().getMergePairsChecked());
-            System.out.printf("  Pricing strategy: %s, halfway=%s, boundaryAccepted=%d/%d, "
+            System.out.printf("  Pricing strategy: %s, dominance=%s/%s, halfway=%s, "
+                            + "boundaryAccepted=%d/%d, "
                             + "forwardMergeCandidates=%d%n",
                     pricing.getStats().getPricingStrategy(),
+                    pricing.getStats().getForwardDominanceMode(),
+                    pricing.getStats().getBackwardDominanceMode(),
                     Double.isFinite(pricing.getStats().getHalfwayTime())
                             ? String.format("%.3f", pricing.getStats().getHalfwayTime())
                             : "n/a",

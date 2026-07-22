@@ -74,6 +74,8 @@ public class Diag {
                 + " bestRC=" + pricingResult.getBestReducedCost()
                 + " mergePairs=" + pricingResult.getStats().getMergePairsChecked());
         log("Pricing strategy=" + pricingResult.getStats().getPricingStrategy()
+                + " dominance=" + pricingResult.getStats().getForwardDominanceMode()
+                + "/" + pricingResult.getStats().getBackwardDominanceMode()
                 + " halfway=" + pricingResult.getStats().getHalfwayTime()
                 + " boundaryAccepted="
                 + pricingResult.getStats().getForwardBoundaryLabelsAccepted()
