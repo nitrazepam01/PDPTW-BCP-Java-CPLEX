@@ -86,6 +86,8 @@ public class Verify {
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
+            failures += checkReducedCostToleranceCase(buildWideThreeRequestInstance());
+            failures += checkTinyColumnGenerationCertification(buildWideThreeRequestInstance());
         } finally {
             restoreProperties(oldProperties);
         }
@@ -305,6 +307,93 @@ public class Verify {
         return duals;
     }
 
+    private static int checkTinyColumnGenerationCertification(PDPTWInstance instance) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> routes = oracle.enumerateAllRoutes();
+
+        pdp.colgen.MasterProblem completeMaster = new pdp.colgen.MasterProblem(instance);
+        int columnId = 0;
+        for (TinyRoute route : routes) {
+            completeMaster.addColumn(new pdp.colgen.Column(
+                    columnId++, route.nodes, route.cost, 0.0, instance));
+        }
+        double expectedObjective = completeMaster.solve();
+
+        pdp.colgen.ColumnGenerationSolver cg = new pdp.colgen.ColumnGenerationSolver(instance);
+        cg.setCutManager(null);
+        cg.setEnableCuts(false);
+        cg.setUseNGRoutes(false);
+        cg.setBranchingRules(Collections.emptyList());
+        pdp.colgen.ColumnGenerationSolver.CGResult result = cg.solve();
+        double expectedCertifiedBound = result.getObjectiveValue()
+                - instance.getNumVehicles()
+                * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
+
+        boolean ok = Double.isFinite(expectedObjective)
+                && result.getStatus() == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && result.isLowerBoundProven()
+                && result.hasCurrentRmpSolution()
+                && result.getPositiveArtificialMass() <= TINY_TOL
+                && Math.abs(expectedObjective - result.getObjectiveValue()) <= TINY_TOL
+                && Math.abs(expectedCertifiedBound - result.getLowerBoundValue()) <= TINY_TOL
+                && result.getLowerBoundValue() <= expectedObjective + TINY_TOL;
+        completeMaster.dispose();
+
+        if (ok) {
+            System.out.printf("[OK] tiny CG certificate: full-master=%.9f cg=%.9f "
+                            + "certifiedLB=%.9f version=%d/%d%n",
+                    expectedObjective, result.getObjectiveValue(), result.getLowerBoundValue(),
+                    result.getModelVersion(), result.getSolvedVersion());
+            return 0;
+        }
+        System.out.printf("[FAIL] tiny CG certificate: expected=%.12f actual=%.12f "
+                        + "lowerBound=%.12f status=%s proven=%b current=%b artificialMass=%.9g%n",
+                expectedObjective, result.getObjectiveValue(), result.getLowerBoundValue(),
+                result.getStatus(),
+                result.isLowerBoundProven(), result.hasCurrentRmpSolution(),
+                result.getPositiveArtificialMass());
+        return 1;
+    }
+
+    private static int checkReducedCostToleranceCase(PDPTWInstance instance) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        TinyRoute cheapestSingle = null;
+        for (TinyRoute route : oracle.enumerateAllRoutes()) {
+            if (route.servedMask == 1
+                    && (cheapestSingle == null || route.cost < cheapestSingle.cost)) {
+                cheapestSingle = route;
+            }
+        }
+        if (cheapestSingle == null) {
+            System.out.println("[FAIL] pricing tolerance case has no single-request route");
+            return 1;
+        }
+
+        double[] duals = new double[instance.getNumRequests()];
+        duals[0] = cheapestSingle.cost
+                + 0.5 * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
+        BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+        pricing.setCuts(Collections.emptyList());
+        pricing.setBranchingRules(Collections.emptyList());
+        pricing.setDualPrices(duals, 0.0);
+        BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+
+        double directReducedCost = cheapestSingle.reducedCost(duals, 0.0);
+        boolean ok = directReducedCost < 0.0
+                && directReducedCost
+                >= -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE
+                && result.isExhaustive()
+                && result.getRoutes().isEmpty();
+        if (ok) {
+            System.out.printf("[OK] pricing tolerance case: directRC=%.9g, route intentionally omitted%n",
+                    directReducedCost);
+            return 0;
+        }
+        System.out.printf("[FAIL] pricing tolerance case: directRC=%.12g termination=%s routes=%d%n",
+                directReducedCost, result.getTermination(), result.getRoutes().size());
+        return 1;
+    }
+
     private static Map<String, String> setUnlimitedTinyPricingProperties() {
         Map<String, String> old = new LinkedHashMap<>();
         setProperty(old, "pdp.pricing.timeLimitMs", "-1");
@@ -312,6 +401,7 @@ public class Verify {
         setProperty(old, "pdp.pricing.mergeTimeLimitMs", "-1");
         setProperty(old, "pdp.pricing.maxMergePairs", "0");
         setProperty(old, "pdp.pricing.maxRoutesPerIter", "0");
+        setProperty(old, "pdp.cg.maxIterations", "500");
         return old;
     }
 
@@ -559,7 +649,8 @@ public class Verify {
         Solution solution = solver.solve();
         pdp.colgen.ColumnGenerationSolver.CGResult cg = solver.getLastCGResult();
 
-        double lpBound = cg.getObjectiveValue();
+        double currentRmpObjective = cg.getObjectiveValue();
+        double provenLowerBound = cg.getLowerBoundValue();
         int iterations = cg.getIterations();
         List<pdp.colgen.Column> allCols = cg.getColumns();
         int realColumns = 0;
@@ -593,7 +684,7 @@ public class Verify {
 
         System.out.printf("  CG status: %s%n", cgStatus);
         System.out.printf("  CG termination: %s%n", cg.getTerminationDetail());
-        System.out.printf("  Current RMP objective: %.4f%n", lpBound);
+        System.out.printf("  Current RMP objective: %.4f%n", currentRmpObjective);
         System.out.printf("  RMP model version: %d / solved %d%n",
                 cg.getModelVersion(), cg.getSolvedVersion());
         if (cg.getLastPricingResult() != null) {
@@ -617,7 +708,7 @@ public class Verify {
         System.out.printf("  Positive artificial variables: %d (mass=%.9g)%n",
                 positiveArtificial, positiveArtificialMass);
         System.out.printf("  Proven LP lower bound: %s%n",
-                cg.isLowerBoundProven() ? String.format("%.4f", lpBound) : "unavailable");
+                cg.isLowerBoundProven() ? String.format("%.4f", provenLowerBound) : "unavailable");
         System.out.printf("  Trivial UB (all single-request): %.4f%n", trivialUB);
         System.out.printf("  Heuristic integer cost: %.4f (vehicles=%d)%n",
                 heurCost, solution.getNumVehicles());
@@ -676,14 +767,14 @@ public class Verify {
         if (!exactCg) {
             System.out.println("  [LIMITED] current RMP objective is not interpreted as a lower bound");
         } else {
-            if (lpBound > trivialUB + 1e-6) {
+            if (provenLowerBound > trivialUB + 1e-6) {
                 System.out.println("  [FAIL] proven LP bound exceeds trivial UB");
                 allOk = false;
             } else {
                 System.out.println("  [OK]   proven LP bound <= trivial UB");
             }
 
-            if (lpBound > heurCost + 1e-6) {
+            if (provenLowerBound > heurCost + 1e-6) {
                 System.out.println("  [FAIL] proven LP bound exceeds heuristic integer cost");
                 allOk = false;
             } else {

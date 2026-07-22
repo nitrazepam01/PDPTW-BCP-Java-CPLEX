@@ -97,10 +97,16 @@ public class BranchAndPrice {
 
         if (isIntegerFeasible(rootNode.getSolution())) {
             System.out.println("Root LP solution is integer feasible!");
-            bestIntegerObjective = rootNode.getLpObjective();
+            bestIntegerObjective = integerSolutionObjective(rootNode);
             bestIntegerColumns = extractIntegerColumns(rootNode);
+            boolean rootOptimal = bestIntegerObjective <= rootNode.getLpObjective() + 1e-9;
+            if (!rootOptimal) {
+                System.out.printf("Root incumbent %.9f exceeds the certified lower bound %.9f; "
+                                + "returning without an exact optimality claim.%n",
+                        bestIntegerObjective, rootNode.getLpObjective());
+            }
             return new BranchAndPriceResult(
-                    bestIntegerObjective, true, exploredNodes, bestIntegerColumns,
+                    bestIntegerObjective, rootOptimal, exploredNodes, bestIntegerColumns,
                     (System.currentTimeMillis() - startTime) / 1000.0);
         }
 
@@ -140,7 +146,7 @@ public class BranchAndPrice {
                 node.setPrunedByBound(true);
             } else if (isIntegerFeasible(node.getSolution())) {
                 node.setExplored(true);
-                double obj = node.getLpObjective();
+                double obj = integerSolutionObjective(node);
                 if (obj < bestIntegerObjective - 1e-6) {
                     bestIntegerObjective = obj;
                     bestIntegerColumns = extractIntegerColumns(node);
@@ -219,7 +225,7 @@ public class BranchAndPrice {
         }
 
         node.setSolution(result.getSolution());
-        node.setLpObjective(result.getObjectiveValue());
+        node.setLpObjective(result.getLowerBoundValue());
         return NodeProcessStatus.PROVEN;
     }
 
@@ -396,6 +402,17 @@ public class BranchAndPrice {
             }
         }
         return intCols;
+    }
+
+    private double integerSolutionObjective(BranchNode node) {
+        double[] sol = node.getSolution();
+        List<Column> cols = node.getColumns();
+        if (sol == null || cols == null) return Double.NaN;
+        double objective = 0.0;
+        for (int k = 0; k < sol.length && k < cols.size(); k++) {
+            if (sol[k] > 0.5) objective += cols.get(k).getCost();
+        }
+        return objective;
     }
 
     public int getExploredNodes() { return exploredNodes; }

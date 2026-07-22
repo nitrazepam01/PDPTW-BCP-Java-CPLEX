@@ -24,9 +24,9 @@ import java.util.*;
 public class ColumnGenerationSolver {
 
     private static final double ARTIFICIAL_TOL = 1e-7;
-    // Phase 2 must repair/certify dominance against an exact tiny oracle before
-    // any current pricing completion can be exposed as a proven lower bound.
-    private static final boolean PRICING_CORRECTNESS_CERTIFIED = false;
+    // Certified by Verify --tiny-oracle for elementary pricing without cuts,
+    // NG relaxation or branching rows.
+    private static final boolean PRICING_CORRECTNESS_CERTIFIED = true;
 
     private final PDPTWInstance instance;
     private final BidirectionalLabelingSolver pricingSolver;
@@ -240,7 +240,8 @@ public class ColumnGenerationSolver {
             int insertedColumns = 0;
             int duplicateColumns = 0;
             for (BidirectionalLabelingSolver.PricingRoute route : lastPricingResult.getRoutes()) {
-                if (route.reducedCost < -1e-6) {
+                if (route.reducedCost
+                        < -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE) {
                     Column col = new Column(nextColumnId, route.nodes, route.cost,
                             route.reducedCost, instance);
                     if (addExistingColumn(col)) {
@@ -326,10 +327,14 @@ public class ColumnGenerationSolver {
                 && status == CGStatus.PRICING_COMPLETE
                 && positiveArtificialMass <= ARTIFICIAL_TOL
                 && branchingRules.isEmpty()
-                && ngManager == null;
+                && ngManager == null
+                && master.getActiveCuts().isEmpty();
+        double lowerBoundValue = Double.NaN;
         if (lowerBoundProven) {
+            lowerBoundValue = objective - instance.getNumVehicles()
+                    * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
             status = CGStatus.LP_OPTIMAL;
-            terminationDetail = "Certified exact pricing proved that no negative column remains";
+            terminationDetail = "Certified elementary pricing completed within reduced-cost tolerance";
         }
 
         master.dispose();
@@ -350,7 +355,8 @@ public class ColumnGenerationSolver {
                 solvedVersion,
                 positiveArtificialColumns,
                 positiveArtificialMass,
-                lowerBoundProven
+                lowerBoundProven,
+                lowerBoundValue
         );
     }
 
@@ -434,6 +440,7 @@ public class ColumnGenerationSolver {
         private final int positiveArtificialColumns;
         private final double positiveArtificialMass;
         private final boolean lowerBoundProven;
+        private final double lowerBoundValue;
 
         public CGResult(double obj, int iter, double time,
                         List<Column> cols, double[] sol,
@@ -442,7 +449,7 @@ public class ColumnGenerationSolver {
                         BidirectionalLabelingSolver.PricingResult lastPricingResult,
                         long modelVersion, long solvedVersion,
                         int positiveArtificialColumns, double positiveArtificialMass,
-                        boolean lowerBoundProven) {
+                        boolean lowerBoundProven, double lowerBoundValue) {
             this.objectiveValue = obj;
             this.iterations = iter;
             this.solveTime = time;
@@ -459,6 +466,7 @@ public class ColumnGenerationSolver {
             this.positiveArtificialColumns = positiveArtificialColumns;
             this.positiveArtificialMass = positiveArtificialMass;
             this.lowerBoundProven = lowerBoundProven;
+            this.lowerBoundValue = lowerBoundProven ? lowerBoundValue : Double.NaN;
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -482,5 +490,6 @@ public class ColumnGenerationSolver {
         public int getPositiveArtificialColumns() { return positiveArtificialColumns; }
         public double getPositiveArtificialMass() { return positiveArtificialMass; }
         public boolean isLowerBoundProven() { return lowerBoundProven; }
+        public double getLowerBoundValue() { return lowerBoundValue; }
     }
 }

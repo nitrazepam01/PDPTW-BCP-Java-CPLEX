@@ -118,7 +118,7 @@ public class PDPTWSolver {
             System.out.printf("  Current RMP Objective: %.4f%n", cgResult.getObjectiveValue());
             System.out.printf("  Proven LP Lower Bound: %s%n",
                     cgResult.isLowerBoundProven()
-                            ? String.format("%.4f", cgResult.getObjectiveValue())
+                            ? String.format("%.4f", cgResult.getLowerBoundValue())
                             : "unavailable");
             System.out.printf("  RMP Model Version: %d / solved %d%n",
                     cgResult.getModelVersion(), cgResult.getSolvedVersion());
@@ -152,7 +152,7 @@ public class PDPTWSolver {
                             ? Solution.SolveStatus.LP_OPTIMAL_HEURISTIC
                             : Solution.SolveStatus.INCOMPLETE_CG_HEURISTIC,
                     cgResult.getObjectiveValue(),
-                    cgResult.isLowerBoundProven()
+                    cgResult.getLowerBoundValue()
             );
         }
 
@@ -187,7 +187,7 @@ public class PDPTWSolver {
                 optimal ? Solution.SolveStatus.BRANCH_AND_PRICE_OPTIMAL
                         : Solution.SolveStatus.INCOMPLETE_BRANCH_AND_PRICE,
                 Double.NaN,
-                false
+                Double.NaN
         );
     }
 

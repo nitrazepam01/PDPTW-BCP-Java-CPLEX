@@ -28,7 +28,7 @@ public class BidirectionalLabelingSolver {
     private List<SubsetRowCut> cuts = new ArrayList<>();
     private List<BranchingRule> branchingRules = new ArrayList<>();
 
-    private static final double TOL = 1e-6;
+    public static final double REDUCED_COST_TOLERANCE = 1e-6;
     private static final double AUDIT_TOL = 1e-4;
 
     /** Count of reduced-cost audit mismatches observed (for verification). */
@@ -407,7 +407,7 @@ public class BidirectionalLabelingSolver {
                     List<Integer> route = mergePaths(f, b);
                     if (!satisfiesMaxRouteDuration(route)) continue;
                     double rc = f.getReducedCost() + b.getReducedCost() + mergeCorrection(f, b);
-                    if (rc >= -TOL) continue;
+                    if (rc >= -REDUCED_COST_TOLERANCE) continue;
                     int[] arr = route.stream().mapToInt(Integer::intValue).toArray();
                     if (!satisfiesBranching(arr)) continue;
                     String key = Arrays.toString(arr);

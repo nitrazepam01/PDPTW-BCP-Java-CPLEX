@@ -37,7 +37,7 @@ public class Solution {
                     double solveTime) {
         this(instance, tours, totalCost, numVehicles,
                 columnGenIterations, totalColumns, solveTime, 0, 0,
-                SolveStatus.UNKNOWN, Double.NaN, false);
+                SolveStatus.UNKNOWN, Double.NaN, Double.NaN);
     }
 
     public Solution(PDPTWInstance instance, List<PdpTour> tours,
@@ -48,7 +48,7 @@ public class Solution {
         this(instance, tours, totalCost, numVehicles,
                 columnGenIterations, totalColumns, solveTime,
                 numCuts, branchNodesExplored,
-                SolveStatus.UNKNOWN, Double.NaN, false);
+                SolveStatus.UNKNOWN, Double.NaN, Double.NaN);
     }
 
     public Solution(PDPTWInstance instance, List<PdpTour> tours,
@@ -57,7 +57,7 @@ public class Solution {
                     double solveTime,
                     int numCuts, int branchNodesExplored,
                     SolveStatus solveStatus, double currentRmpObjective,
-                    boolean lowerBoundProven) {
+                    double lowerBound) {
         this.instance = instance;
         this.tours = new ArrayList<>(tours);
         this.totalCost = totalCost;
@@ -69,8 +69,8 @@ public class Solution {
         this.branchNodesExplored = branchNodesExplored;
         this.solveStatus = solveStatus != null ? solveStatus : SolveStatus.UNKNOWN;
         this.currentRmpObjective = currentRmpObjective;
-        this.lowerBoundProven = lowerBoundProven && Double.isFinite(currentRmpObjective);
-        this.lowerBound = this.lowerBoundProven ? currentRmpObjective : Double.NaN;
+        this.lowerBoundProven = Double.isFinite(lowerBound);
+        this.lowerBound = this.lowerBoundProven ? lowerBound : Double.NaN;
     }
 
     // === Getters ===
