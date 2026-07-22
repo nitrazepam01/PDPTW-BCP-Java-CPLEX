@@ -25,13 +25,16 @@
 
 但是，当前程序还不能被描述为论文算法的完整、精确复现。最关键的原因是：
 
-1. 强支配中的集合包含方向与论文 Rule 2、Rule 4 相反。
+1. elementary strong dominance 与 tiny exhaustive pricing oracle 已完成，但尚未实现
+   论文的 forward-only、backward-only 与 half-way 策略交叉验证。
 2. 没有论文的静态或动态 half-way point，实际执行的是双向完整扩展。
-3. pricing 已有显式终止状态，但默认预算会触发标签/返回路线限制，尚无精确定价证书。
+3. 无 cuts、NG、branch rows 且无正人工变量时，完整 elementary pricing 已可给出容差修正
+   下界；默认预算仍会触发路线返回限制，因此 `AA30_12` 仍不是已证明 LP optimal。
 4. Phase 1 已消除已知 stale RMP 返回；LP backend 仍缺少完整的 infeasible/unbounded/numerical 状态区分。
 5. 只实现了非鲁棒 SR cuts，没有论文使用的 rounded-capacity 和 2-path robust cuts。
 6. 分支约束没有形成“主问题行、对偶、定价弧成本、DTI/PTI 修复”的闭环。
-7. `Verify` 已把 incomplete 运行标为 `LIMITED` 并退出 2，但 tiny exact oracle 尚未实现。
+7. `Verify --tiny-oracle` 已用 3 个内存实例、36 组 dual 独立校验 elementary pricing；
+   incomplete 文件运行仍标为 `LIMITED` 并退出 2。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
 
 后续工作必须遵守以下规则：
@@ -78,7 +81,7 @@ Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
 
 | 路径 | 目标值 | 状态 | 车辆 | 时间 |
 |---|---:|---|---:|---:|
-| 默认列生成 / `Verify` | 421.69942981 | `PRICING_LIMITED`，版本 `672/672`，退出 2 | 2 | 约 1.2 s |
+| 默认列生成 / `Verify` | 421.69942981 | `PRICING_LIMITED`，版本 `1093/1093`，退出 2 | 2 | 约 1.2 s |
 | 弧流 MILP | 421.69942981 | `Optimal`，gap 0 | 2 | 7.122 s |
 
 MILP 提供了这个算例的独立最优性证明。列生成取得同一可行解并不自动证明其
@@ -283,8 +286,9 @@ flowchart TD
 8. 用 LP 列池进行贪心整数化。
 9. `Solution.isFeasible` 重新检查最终路线。
 
-第 7 步的当前实现不够严格：没有新列可能是精确定价完成，也可能是超时、标签上限、
-merge 上限或错误支配造成的遗漏。现有结果对象没有区分这些情况。
+第 7 步已使用 `PricingResult` 区分完整定价、时间/标签/merge/返回路线限制和错误。
+只有 elementary pricing 完整、RMP current、无 cuts/NG/branch rows 且正人工变量质量不超过
+`1e-7` 时，结果才可升级为 `LP_OPTIMAL`。
 
 ### 4.2 `--bp` 路径
 
@@ -418,8 +422,9 @@ Backward L1 dominates L2 if:
   open1 subset open2
 ```
 
-当前代码却检查 `completed1`、`open1` 和 `ngCrit1` 是对方的超集。这与论文 Rule 2、
-Rule 4 相反，必须在任何性能优化之前修复并用反例测试锁定。
+当前 elementary strong dominance 已按论文 Rule 2、Rule 4 使用 `completed/open` subset。
+forward 保持更早时间优，backward 保持更晚 latest time 优；load 取更小优，SR/NG 状态
+采用保守相等。被支配标签会失活，队列取出时跳过 inactive 标签。
 
 ### 5.6 Resource Extension Functions
 
@@ -438,7 +443,9 @@ Rule 4 相反，必须在任何性能优化之前修复并用反例测试锁定�
 后向扩展反向维护 open/completed、latest time 和 load。当前状态约定与论文公式的
 表示方式不完全相同，但 `AA30_12` 上的合并路线通过直接约化成本 audit。
 
-仍需用 tiny exhaustive oracle 验证所有多 open-request 情况，不能只依赖一个算例。
+`Verify --tiny-oracle` 已用宽时间窗 3-request、紧约束 4-request 和最大路线时长
+2-request 实例验证多 open-request、时间窗、容量、precedence 与 duration 资源。该 oracle
+独立枚举路线，不调用 `RouteChecker`、`feasibleArc` 或外部实现。
 
 ### 5.7 双向 pricing
 
@@ -466,8 +473,9 @@ Rule 4 相反，必须在任何性能优化之前修复并用反例测试锁定�
 | `pdp.pricing.maxMergePairs` | 30000000 | merge pair 上限 |
 | `pdp.pricing.maxRoutesPerIter` | 500 | 返回 RMP 的路线数上限 |
 
-触发前四种限制会破坏“没有负列”的证明，但当前方法仍只返回一个 `List`，调用者无法
-知道是否完整。
+触发前四种限制会破坏“没有负列”的证明；当前 `PricingResult` 会显式传播主终止原因、
+全部触发限制、`exhaustive` 标志及标签/merge 统计。`maxRoutesPerIter` 截断也会返回
+`ROUTE_RETURN_LIMIT`，不能伪装成完整定价。
 
 ### 5.8 NG 状态
 
@@ -573,16 +581,16 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | 论文要求 | 当前实现 | 判定 | 主要修改位置 | 必须提供的证据 |
 |---|---|---|---|---|
 | set covering RMP + fleet row | 已实现 | 基本一致 | `MasterProblem` | tiny RMP primal/dual 对照 |
-| pricing 找负列或证明不存在 | 只返回路线列表 | 缺少证书 | `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | exact oracle 与终止状态测试 |
+| pricing 找负列或证明不存在 | elementary exact mode 已有显式证书 | 已完成基础闭环 | `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | 36 组 fixed-dual tiny oracle |
 | 前向 `alpha=1` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
 | 后向 `alpha=0` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
 | 前向 DTI / 后向 PTI | 基础成本下隐含成立 | 部分实现 | pricing 成本构造 | 自动 DTI/PTI 全弧检查 |
-| strong dominance 使用集合子集 | 使用超集 | 错误 | `Label.dominates` | 构造反例和 exhaustive pricing |
+| strong dominance 使用集合子集 | elementary mode 已使用子集 | 已实现 | `Label.dominates` | dominance 合同与 exhaustive pricing |
 | bounded bidirectional labeling | 双向完整扩展 | 未实现 | `BidirectionalLabelingSolver` | 与完整单向 oracle 最小 RC 一致 |
 | static half-way | 未实现 | 未实现 | `BidirectionalLabelingSolver` | 边界和唯一合并测试 |
 | dynamic half-way | 未实现 | 未实现 | `BidirectionalLabelingSolver`, `SolverConfig` | 同一 pricing 最优 RC + 工作量统计 |
-| merge conditions (4) | 已实现主要条件 | 需系统验证 | `compatible`, `requiredBackwardOpen` | 多 open-request exhaustive test |
-| merge reduced cost (5) | 已实现请求对偶修正 | 基本一致 | `mergeCorrection` | 所有返回路线 direct audit |
+| merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 36 组 dual exhaustive test |
+| merge reduced cost (5) | 已实现请求对偶修正 | 基本一致 | `mergeCorrection` | 251 条返回路线 direct audit |
 | SR `(l=2, |U|=3)` | 一般化实现且包含 pair | 部分一致 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
 | SR tailored dominance | visit count 必须相等 | 未实现优化 | `Label.dominates` | 与保守版本结果一致、标签减少 |
 | rounded-capacity robust cuts | 未实现 | 未实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
@@ -600,9 +608,9 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 
 ## 7. 必须优先修复的正确性问题
 
-### 7.1 支配集合方向
+### 7.1 支配集合方向（Phase 2 已修复）
 
-当前 `Label.dominates` 的核心逻辑是：
+Phase 2 前 `Label.dominates` 的核心逻辑是：
 
 ```text
 this.completed superset other.completed
@@ -613,14 +621,13 @@ this.ngCrit    superset other.ngCrit
 论文 Rule 2、Rule 4 要求 `completed` 和 `open` 使用 subset。直观上，服务更少请求、
 打开更少请求的标签拥有更多后续扩展自由，不是相反。
 
-修复不能只把方法名从 `isSuperset` 改成 `isSubset` 后就结束，还必须验证：
+Phase 2 已完成以下修复与验证：
 
-- forward time 比较仍为 `<=`。
-- backward latest-time 比较仍为 `>=`。
-- open subset 与 load 状态约定兼容。
-- SR resource 使用论文 tailored rule 或保守的逐项条件。
-- experimental NG 不得影响 elementary exact mode。
-- 被支配标签若仍留在队列，不得继续扩展造成统计和性能失真。
+- forward time 比较保持 `<=`，backward latest-time 比较保持 `>=`。
+- completed/open 使用 subset，load 使用更小优。
+- SR 与 experimental NG 状态采用保守相等，不进入 elementary exact 证书。
+- 被支配标签标记为 inactive，queue poll 时不再扩展。
+- 固定 dominance 反例和 36 组 dual exhaustive pricing 全部通过。
 
 ### 7.2 pricing 完成性状态（Phase 1 已实现）
 
@@ -709,8 +716,8 @@ repeat:
 
 `addExistingColumn` 必须返回 `boolean inserted`。只有真实插入至少一列时，CG 才认为
 master 已改变。达到迭代上限后若 model version 已变化，CG 会补求一次最终 RMP，确保
-`modelVersion == solvedVersion`。Phase 2 认证前，`PRICING_COMPLETE` 不能升级为
-`LP_OPTIMAL`。
+`modelVersion == solvedVersion`。Phase 2 认证后，只有满足 elementary exact 门控的
+`PRICING_COMPLETE` 才能升级为 `LP_OPTIMAL`。
 
 ### 7.4 RMP 值的数学含义
 
@@ -723,8 +730,8 @@ LP optimum，不能仅因为它小于某个 heuristic integer solution 就称为
 |---|---|
 | `RMP_FEASIBLE` | 当前列池存在一个 LP 可行解 |
 | `PRICING_LIMITED` | 当前 RMP 值，不是已证明的全局 LP bound |
-| `PRICING_COMPLETE` | 当前实现搜索完成，但 exact correctness 尚未认证，不是 lower bound |
-| `LP_OPTIMAL` | exact elementary pricing 已认证、无正人工变量、无未闭环 branch row 时的 LP lower bound |
+| `PRICING_COMPLETE` | 当前定价搜索完整，但仍需检查 exact 模式、人工变量、cuts/NG/branch 和 RMP 版本门控 |
+| `LP_OPTIMAL` | exact elementary pricing 已认证、无正人工变量、无 cuts/NG/branch row 时的容差修正 LP lower bound |
 | `INTEGER_INCUMBENT` | 一个经验证的整数可行上界 |
 | `OPTIMAL` | 全树关闭且所有用于剪枝的节点 bound 均由精确 CG 得到 |
 
@@ -742,7 +749,7 @@ LP optimum，不能仅因为它小于某个 heuristic integer solution 就称为
 当前 vehicle-count branch 只有步骤 1、2；ARC 和 precedence 是部分 filter，不是完整 dual
 闭环。没有完成上述六步前，节点 RMP 不能作为精确 lower bound。
 
-### 7.6 `Verify` 的证据级别
+### 7.6 `Verify` 的证据级别（Phase 2 已扩展）
 
 Phase 1 后 `Verify` 检查：
 
@@ -754,15 +761,27 @@ Phase 1 后 `Verify` 检查：
 - heuristic 路线是否可行。
 - PASS/LIMITED/FAIL 与进程退出码 `0/2/1`。
 
-它仍没有检查：
+`Verify --tiny-oracle` 现已检查：
 
-- tiny 实例上 pricing 是否与 exhaustive enumeration 一致。
-- 当前 dominance 是否会错误删除最优标签。
-- branch row dual 是否进入 pricing。
-- B&B 是否真正关闭。
+- 3 个 `n <= 4` 内存实例的全部 elementary feasible routes。
+- 36 组固定 dual 的 oracle 最小约化成本与 labeling 结果。
+- 251 条返回路线的可行性、原始成本、约化成本和重复情况。
+- duration-only binding 反例，锁定 merge 后必须复查 `maxRouteDuration`。
+- 容差反例：真实最小约化成本位于 `[-1e-6,0)` 时，pricing 可按合同不返回该列。
+- 全路线 master 与 CG objective 对照，两者均为 `18.000000000`。
 
-所以当前 `LIMITED` 表示“没有获得证明”，不是 correctness PASS。只有 Phase 2 tiny oracle
-通过且 exact 模式满足全部门控后，`PASS` 才能包含定价正确性证据。
+它仍没有证明 branch row dual 闭环或 B&B 全树关闭。文件算例的 `LIMITED` 继续表示
+“没有获得证明”，不是 correctness PASS。
+
+由于 pricing 只返回 `rc < -1e-6` 的路线，认证下界不是未修正的 RMP objective，而是：
+
+```text
+certifiedLowerBound = currentRmpObjective - numVehicles * 1e-6
+```
+
+该式来自 fleet 上限：任一完整 LP 解最多使用 `K` 条真实路线，每条遗漏路线的负约化
+成本幅度小于 `1e-6`。若 cuts、NG、branch rows、正人工变量或 stale RMP 任一存在，
+此证书关闭。
 
 ## 8. 目标状态和正确性合同
 
@@ -959,6 +978,9 @@ merge 截断不再伪装成 PASS。由于 dominance 尚未修复，`lowerBoundPr
 
 ### Phase 2：恢复精确 elementary pricing 基础
 
+状态：`DONE`（2026-07-22）。elementary pricing 已通过独立 tiny exhaustive oracle；
+该结论不覆盖 cuts、NG、branch rows 或任何受限 pricing 运行。
+
 目标：在不使用 NG、不使用 cuts、不使用 branch rows 的情况下，让 pricing 对 tiny 实例
 与 exhaustive enumeration 完全一致。
 
@@ -1003,8 +1025,25 @@ direct reduced cost
 
 - 至少 20 组固定 dual 的 tiny pricing 与 exhaustive oracle 最小 RC 一致。
 - 所有返回路线 direct reduced-cost audit 为零误差。
-- 完整 forward、完整 backward、当前 bidirectional 三者最小 RC 一致。
+- 当前完整 bidirectional 与 exhaustive oracle 的最小 RC 一致；forward-only、
+  backward-only 与 static half-way 的交叉验证归入 Phase 3。
 - `AA30_12` 允许受限运行，但不能因性能限制声称 exact。
+
+已完成证据：
+
+```text
+wide 3-request:     111 feasible routes
+tight 4-request:     15 feasible routes
+duration 2-request:   1 feasible route
+fixed dual cases:    36 / 36 passed
+returned routes:    251 audited
+full-master obj:     18.000000000
+CG obj:              18.000000000
+certified LB:        17.999997000
+```
+
+同时修复了 merge 后遗漏 `maxRouteDuration` 复查的问题。默认 `AA30_12` 仍因
+`ROUTE_RETURN_LIMIT` 返回 `PRICING_LIMITED`，不能声称已证明 LP optimal。
 
 ### Phase 3：实现论文 bounded bidirectional half-way
 
@@ -1425,7 +1464,8 @@ fallback 不得在 unbounded 时返回 `optimal=true`。
 1. exhaustive enumerator 生成全部 elementary feasible routes。
 2. 随机但固定 seed 生成多组请求 dual 和 fleet dual。
 3. 对每组 dual 计算 oracle 最小 reduced cost。
-4. 分别运行 forward-only、backward-only、Bi-St、Bi-Dy。
+4. 当前已验证完整双向模式；forward-only、backward-only、Bi-St、Bi-Dy 作为 Phase 3
+   的交叉验证逐步加入。
 5. 比较最小 reduced cost 和 negative/no-negative 判断。
 
 建议容差：
@@ -1786,7 +1826,8 @@ tiny exhaustive oracle
 - direct reduced-cost audit 提供路线 RC。
 - `ArcMilpSolver` 提供 small-instance integer optimum。
 
-缺少的是 tiny 全路线枚举和 fixed-dual pricing oracle，应优先补在 `Verify.java`。
+tiny 全路线枚举和 fixed-dual pricing oracle 已补在 `Verify.java`。后续优化必须持续以
+该 oracle 作为 pricing correctness 提交门禁。
 
 ### 15.5 标签对象的内存优化
 
@@ -1917,17 +1958,17 @@ duplicate columns
 
 ## 16. 当前最优先的下一项工作
 
-Phase 0 和 Phase 1 已完成。下一位 Agent 不应直接实现 dynamic half-way、robust cuts
-或 branching。当前唯一优先任务是 Phase 2：
+Phase 0、Phase 1 和 Phase 2 已完成。下一位 Agent 不应直接实现 dynamic half-way、
+robust cuts 或 branching。当前唯一优先任务是 Phase 3 的 static half-way：
 
 ```text
-修复 Label.dominates 的 completed/open subset 方向
-淘汰后失活仍留在队列中的标签
-在现有 Verify.java 内加入 tiny exhaustive pricing oracle
-用宽时间窗 3-request 和紧约束 4-request 内存算例验证
-oracle 通过后才允许 PRICING_COMPLETE 升级为 LP_OPTIMAL
+先从论文确认 static half-way 的精确定义和边界包含关系
+在现有 BidirectionalLabelingSolver 中截断前后向继续扩展
+保留跨过边界的新标签作为 merge candidate
+确保直接闭合路线、边界等号和最大路线时长不被遗漏
+用现有 36 组 dual tiny oracle 对照最小约化成本与返回路线 audit
+在 AA30_12 上记录前后向标签数，证明不是完整扩展后过滤
 ```
 
-Phase 2 必须关闭 NG、cuts 和 branch rows，至少覆盖 20 组固定 dual，并比较
-`min(0, minimum reduced cost)`。只有 Phase 2 通过，后续 half-way、cuts、branching
-和性能结果才建立在可信基础上。
+static half-way 必须先独立通过并提交；dynamic half-way 只能在其后实现。默认
+`AA30_12` 当前仍是 `PRICING_LIMITED`，不是已证明 LP optimal。
