@@ -9,6 +9,14 @@ import java.util.*;
  * Extended to track Branch-and-Price and cut statistics.
  */
 public class Solution {
+    public enum SolveStatus {
+        LP_OPTIMAL_HEURISTIC,
+        INCOMPLETE_CG_HEURISTIC,
+        BRANCH_AND_PRICE_OPTIMAL,
+        INCOMPLETE_BRANCH_AND_PRICE,
+        UNKNOWN
+    }
+
     private final PDPTWInstance instance;
     private final List<PdpTour> tours;
     private final double totalCost;
@@ -18,13 +26,18 @@ public class Solution {
     private final int numCuts;
     private final int branchNodesExplored;
     private final double solveTime;
+    private final SolveStatus solveStatus;
+    private final double currentRmpObjective;
+    private final double lowerBound;
+    private final boolean lowerBoundProven;
 
     public Solution(PDPTWInstance instance, List<PdpTour> tours,
                     double totalCost, int numVehicles,
                     int columnGenIterations, int totalColumns,
                     double solveTime) {
         this(instance, tours, totalCost, numVehicles,
-                columnGenIterations, totalColumns, solveTime, 0, 0);
+                columnGenIterations, totalColumns, solveTime, 0, 0,
+                SolveStatus.UNKNOWN, Double.NaN, false);
     }
 
     public Solution(PDPTWInstance instance, List<PdpTour> tours,
@@ -32,6 +45,19 @@ public class Solution {
                     int columnGenIterations, int totalColumns,
                     double solveTime,
                     int numCuts, int branchNodesExplored) {
+        this(instance, tours, totalCost, numVehicles,
+                columnGenIterations, totalColumns, solveTime,
+                numCuts, branchNodesExplored,
+                SolveStatus.UNKNOWN, Double.NaN, false);
+    }
+
+    public Solution(PDPTWInstance instance, List<PdpTour> tours,
+                    double totalCost, int numVehicles,
+                    int columnGenIterations, int totalColumns,
+                    double solveTime,
+                    int numCuts, int branchNodesExplored,
+                    SolveStatus solveStatus, double currentRmpObjective,
+                    boolean lowerBoundProven) {
         this.instance = instance;
         this.tours = new ArrayList<>(tours);
         this.totalCost = totalCost;
@@ -41,6 +67,10 @@ public class Solution {
         this.solveTime = solveTime;
         this.numCuts = numCuts;
         this.branchNodesExplored = branchNodesExplored;
+        this.solveStatus = solveStatus != null ? solveStatus : SolveStatus.UNKNOWN;
+        this.currentRmpObjective = currentRmpObjective;
+        this.lowerBoundProven = lowerBoundProven && Double.isFinite(currentRmpObjective);
+        this.lowerBound = this.lowerBoundProven ? currentRmpObjective : Double.NaN;
     }
 
     // === Getters ===
@@ -51,6 +81,17 @@ public class Solution {
     public double getSolveTime() { return solveTime; }
     public int getNumCuts() { return numCuts; }
     public int getBranchNodesExplored() { return branchNodesExplored; }
+    public SolveStatus getSolveStatus() { return solveStatus; }
+    public double getCurrentRmpObjective() { return currentRmpObjective; }
+    public double getLowerBound() { return lowerBound; }
+    public boolean isLowerBoundProven() { return lowerBoundProven; }
+
+    public double getRelativeGap() {
+        if (!lowerBoundProven || !Double.isFinite(totalCost) || totalCost <= 0.0) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, (totalCost - lowerBound) / totalCost);
+    }
 
     /**
      * Check if the solution covers all requests exactly once (each request's
@@ -87,7 +128,19 @@ public class Solution {
         sb.append("============================================\n");
         sb.append(String.format("Instance: %s%n", instance.getName()));
         sb.append(String.format("Requests: %d%n", instance.getNumRequests()));
-        sb.append(String.format("Total Cost: %.4f%n", totalCost));
+        sb.append(String.format("Solve Status: %s%n", solveStatus));
+        sb.append(String.format("Heuristic/Incumbent Cost: %.4f%n", totalCost));
+        if (Double.isFinite(currentRmpObjective)) {
+            sb.append(String.format("Current RMP Objective: %.4f%n", currentRmpObjective));
+        } else {
+            sb.append("Current RMP Objective: unavailable\n");
+        }
+        if (lowerBoundProven) {
+            sb.append(String.format("Proven LP Lower Bound: %.4f%n", lowerBound));
+            sb.append(String.format("Incumbent Gap: %.4f%%%n", 100.0 * getRelativeGap()));
+        } else {
+            sb.append("Proven LP Lower Bound: unavailable\n");
+        }
         sb.append(String.format("Vehicles Used: %d / %d%n", numVehicles, instance.getNumVehicles()));
         sb.append(String.format("CG Iterations: %d%n", columnGenIterations));
         sb.append(String.format("Total Columns: %d%n", totalColumns));

@@ -94,7 +94,8 @@ public class PDPTWSolver {
             this.bestObjective = result.getObjectiveValue();
 
             // Build solution from result
-            solution = buildSolutionFromColumns(result.getColumns(), result.getObjectiveValue());
+            solution = buildSolutionFromColumns(result.getColumns(), result.getObjectiveValue(),
+                    result.isOptimal());
         } else {
             // === LP Relaxation only ===
             System.out.println("--- Phase 1: Column Generation (LP Relaxation) ---");
@@ -112,7 +113,18 @@ public class PDPTWSolver {
             this.lastCGResult = cgResult;
 
             System.out.printf("\nColumn Generation Results:%n");
-            System.out.printf("  LP Objective: %.4f%n", cgResult.getObjectiveValue());
+            System.out.printf("  CG Status: %s%n", cgResult.getStatus());
+            System.out.printf("  Termination: %s%n", cgResult.getTerminationDetail());
+            System.out.printf("  Current RMP Objective: %.4f%n", cgResult.getObjectiveValue());
+            System.out.printf("  Proven LP Lower Bound: %s%n",
+                    cgResult.isLowerBoundProven()
+                            ? String.format("%.4f", cgResult.getObjectiveValue())
+                            : "unavailable");
+            System.out.printf("  RMP Model Version: %d / solved %d%n",
+                    cgResult.getModelVersion(), cgResult.getSolvedVersion());
+            System.out.printf("  Positive Artificial Variables: %d (mass=%.9g)%n",
+                    cgResult.getPositiveArtificialColumns(),
+                    cgResult.getPositiveArtificialMass());
             System.out.printf("  Iterations: %d%n", cgResult.getIterations());
             System.out.printf("  Pricing Calls: %d%n", cgResult.getPricingCalls());
             System.out.printf("  Total Columns: %d%n", cgResult.getColumns().size());
@@ -135,7 +147,12 @@ public class PDPTWSolver {
                     cgResult.getIterations(), cgResult.getColumns().size(),
                     totalTime / 1000.0,
                     cutManager != null ? cutManager.getNumCuts() : 0,
-                    0 // no B&B nodes
+                    0, // no B&B nodes
+                    cgResult.isLowerBoundProven()
+                            ? Solution.SolveStatus.LP_OPTIMAL_HEURISTIC
+                            : Solution.SolveStatus.INCOMPLETE_CG_HEURISTIC,
+                    cgResult.getObjectiveValue(),
+                    cgResult.isLowerBoundProven()
             );
         }
 
@@ -148,7 +165,8 @@ public class PDPTWSolver {
     /**
      * Build a Solution from Branch-and-Price result columns.
      */
-    private Solution buildSolutionFromColumns(List<Column> columns, double objective) {
+    private Solution buildSolutionFromColumns(List<Column> columns, double objective,
+                                              boolean optimal) {
         List<Solution.PdpTour> tours = new ArrayList<>();
         for (int i = 0; i < columns.size(); i++) {
             Column col = columns.get(i);
@@ -165,7 +183,11 @@ public class PDPTWSolver {
                 instance, tours, objective, tours.size(),
                 0, columns.size(), totalTime,
                 cutManager != null ? cutManager.getNumCuts() : 0,
-                exploredNodes
+                exploredNodes,
+                optimal ? Solution.SolveStatus.BRANCH_AND_PRICE_OPTIMAL
+                        : Solution.SolveStatus.INCOMPLETE_BRANCH_AND_PRICE,
+                Double.NaN,
+                false
         );
     }
 

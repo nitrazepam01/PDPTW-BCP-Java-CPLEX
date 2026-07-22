@@ -86,15 +86,131 @@ public class BidirectionalLabelingSolver {
         }
     }
 
-    public List<PricingRoute> solvePricing() {
+    public enum PricingTermination {
+        COMPLETE,
+        FORWARD_TIME_LIMIT,
+        FORWARD_LABEL_LIMIT,
+        BACKWARD_TIME_LIMIT,
+        BACKWARD_LABEL_LIMIT,
+        MERGE_TIME_LIMIT,
+        MERGE_PAIR_LIMIT,
+        ROUTE_RETURN_LIMIT,
+        INTERRUPTED,
+        NUMERICAL_ERROR
+    }
+
+    /** Immutable counters and timings for one pricing call. */
+    public static class PricingStats {
+        private final long forwardLabelsCreated;
+        private final long backwardLabelsCreated;
+        private final long forwardLabelsProcessed;
+        private final long backwardLabelsProcessed;
+        private final long forwardLabelsDominated;
+        private final long backwardLabelsDominated;
+        private final long mergePairsChecked;
+        private final long forwardTimeMs;
+        private final long backwardTimeMs;
+        private final long mergeTimeMs;
+        private final int routesFound;
+        private final int routesReturned;
+        private final boolean routeReturnLimitApplied;
+
+        private PricingStats(MutablePricingStats stats) {
+            this.forwardLabelsCreated = stats.forwardLabelsCreated;
+            this.backwardLabelsCreated = stats.backwardLabelsCreated;
+            this.forwardLabelsProcessed = stats.forwardLabelsProcessed;
+            this.backwardLabelsProcessed = stats.backwardLabelsProcessed;
+            this.forwardLabelsDominated = stats.forwardLabelsDominated;
+            this.backwardLabelsDominated = stats.backwardLabelsDominated;
+            this.mergePairsChecked = stats.mergePairsChecked;
+            this.forwardTimeMs = stats.forwardTimeMs;
+            this.backwardTimeMs = stats.backwardTimeMs;
+            this.mergeTimeMs = stats.mergeTimeMs;
+            this.routesFound = stats.routesFound;
+            this.routesReturned = stats.routesReturned;
+            this.routeReturnLimitApplied = stats.routeReturnLimitApplied;
+        }
+
+        public long getForwardLabelsCreated() { return forwardLabelsCreated; }
+        public long getBackwardLabelsCreated() { return backwardLabelsCreated; }
+        public long getForwardLabelsProcessed() { return forwardLabelsProcessed; }
+        public long getBackwardLabelsProcessed() { return backwardLabelsProcessed; }
+        public long getForwardLabelsDominated() { return forwardLabelsDominated; }
+        public long getBackwardLabelsDominated() { return backwardLabelsDominated; }
+        public long getMergePairsChecked() { return mergePairsChecked; }
+        public long getForwardTimeMs() { return forwardTimeMs; }
+        public long getBackwardTimeMs() { return backwardTimeMs; }
+        public long getMergeTimeMs() { return mergeTimeMs; }
+        public int getRoutesFound() { return routesFound; }
+        public int getRoutesReturned() { return routesReturned; }
+        public boolean isRouteReturnLimitApplied() { return routeReturnLimitApplied; }
+    }
+
+    /** Pricing routes plus an explicit completeness certificate. */
+    public static class PricingResult {
+        private final List<PricingRoute> routes;
+        private final PricingTermination termination;
+        private final Set<PricingTermination> triggeredLimits;
+        private final boolean exhaustive;
+        private final boolean negativeColumnFound;
+        private final double bestReducedCost;
+        private final PricingStats stats;
+
+        private PricingResult(List<PricingRoute> routes,
+                              EnumSet<PricingTermination> triggeredLimits,
+                              double bestReducedCost,
+                              MutablePricingStats stats) {
+            this.routes = Collections.unmodifiableList(new ArrayList<>(routes));
+            EnumSet<PricingTermination> limits = triggeredLimits.isEmpty()
+                    ? EnumSet.noneOf(PricingTermination.class)
+                    : EnumSet.copyOf(triggeredLimits);
+            this.triggeredLimits = Collections.unmodifiableSet(limits);
+            this.termination = limits.isEmpty()
+                    ? PricingTermination.COMPLETE
+                    : limits.iterator().next();
+            this.exhaustive = limits.isEmpty();
+            this.negativeColumnFound = !routes.isEmpty();
+            this.bestReducedCost = bestReducedCost;
+            this.stats = new PricingStats(stats);
+        }
+
+        public List<PricingRoute> getRoutes() { return routes; }
+        public PricingTermination getTermination() { return termination; }
+        public Set<PricingTermination> getTriggeredLimits() { return triggeredLimits; }
+        public boolean isExhaustive() { return exhaustive; }
+        public boolean isNegativeColumnFound() { return negativeColumnFound; }
+        public double getBestReducedCost() { return bestReducedCost; }
+        public PricingStats getStats() { return stats; }
+    }
+
+    private static class MutablePricingStats {
+        long forwardLabelsCreated;
+        long backwardLabelsCreated;
+        long forwardLabelsProcessed;
+        long backwardLabelsProcessed;
+        long forwardLabelsDominated;
+        long backwardLabelsDominated;
+        long mergePairsChecked;
+        long forwardTimeMs;
+        long backwardTimeMs;
+        long mergeTimeMs;
+        int routesFound;
+        int routesReturned;
+        boolean routeReturnLimitApplied;
+    }
+
+    public PricingResult solvePricing() {
         ResourceExtensionFunction r = ref;
         int startDepot = instance.getStartDepotIndex();
         int endDepot = instance.getEndDepotIndex();
+        MutablePricingStats stats = new MutablePricingStats();
+        EnumSet<PricingTermination> triggeredLimits =
+                EnumSet.noneOf(PricingTermination.class);
 
         // Safeguards so pricing always terminates even on very large instances
         // (the unoptimised labelling can otherwise explode combinatorially).
         // Both limits are tunable via system properties.
-        final long startTime = System.currentTimeMillis();
+        final long fwdStart = System.currentTimeMillis();
         final long TIME_LIMIT_MS = Long.getLong("pdp.pricing.timeLimitMs", 20000);
         final int MAX_LABELS = Integer.getInteger("pdp.pricing.maxLabels", 200000);
 
@@ -106,31 +222,43 @@ public class BidirectionalLabelingSolver {
                 0.0, new BitSet(), new BitSet(),
                 ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
                 new int[cuts.size()], Collections.singletonList(startDepot));
-        addForward(forwardLabels, fwdByNode, fStart);
+        addForward(forwardLabels, fwdByNode, fStart, stats);
         ArrayDeque<Label> fQueue = new ArrayDeque<>();
         fQueue.add(fStart);
         while (!fQueue.isEmpty()) {
-            if (forwardLabels.size() > MAX_LABELS
-                    || System.currentTimeMillis() - startTime > TIME_LIMIT_MS) break;
+            if (Thread.currentThread().isInterrupted()) {
+                triggeredLimits.add(PricingTermination.INTERRUPTED);
+                break;
+            }
+            if (MAX_LABELS > 0 && forwardLabels.size() >= MAX_LABELS) {
+                triggeredLimits.add(PricingTermination.FORWARD_LABEL_LIMIT);
+                break;
+            }
+            if (TIME_LIMIT_MS >= 0 && System.currentTimeMillis() - fwdStart > TIME_LIMIT_MS) {
+                triggeredLimits.add(PricingTermination.FORWARD_TIME_LIMIT);
+                break;
+            }
             Label lab = fQueue.poll();
+            stats.forwardLabelsProcessed++;
             // If complete (open empty, completed non-empty), also try to close at end depot
             if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()) {
                 Label closed = r.extendForward(lab, endDepot);
-                if (closed != null) addForward(forwardLabels, fwdByNode, closed);
+                if (closed != null) addForward(forwardLabels, fwdByNode, closed, stats);
             }
             for (int rId = 0; rId < instance.getNumRequests(); rId++) {
                 if (!lab.getOpen().get(rId) && !lab.getCompleted().get(rId)) {
                     if (isArcForbidden(lab.getCurrentNode(), instance.getPickupIndex(rId))) continue;
                     Label nl = r.extendForward(lab, instance.getPickupIndex(rId));
-                    if (nl != null && addForward(forwardLabels, fwdByNode, nl)) fQueue.add(nl);
+                    if (nl != null && addForward(forwardLabels, fwdByNode, nl, stats)) fQueue.add(nl);
                 }
                 if (lab.getOpen().get(rId)) {
                     if (isArcForbidden(lab.getCurrentNode(), instance.getDeliveryIndex(rId))) continue;
                     Label nl = r.extendForward(lab, instance.getDeliveryIndex(rId));
-                    if (nl != null && addForward(forwardLabels, fwdByNode, nl)) fQueue.add(nl);
+                    if (nl != null && addForward(forwardLabels, fwdByNode, nl, stats)) fQueue.add(nl);
                 }
             }
         }
+        stats.forwardTimeMs = System.currentTimeMillis() - fwdStart;
 
         // ---- Backward labeling ----
         List<Label> backwardLabels = new ArrayList<>();
@@ -140,7 +268,7 @@ public class BidirectionalLabelingSolver {
                 0.0, new BitSet(), new BitSet(),
                 ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
                 new int[cuts.size()], Collections.singletonList(endDepot));
-        addBackward(backwardLabels, bwdByNode, bStart);
+        addBackward(backwardLabels, bwdByNode, bStart, stats);
         ArrayDeque<Label> bQueue = new ArrayDeque<>();
         bQueue.add(bStart);
         // Backward labeling gets its OWN time/label budget, independent of forward,
@@ -148,27 +276,38 @@ public class BidirectionalLabelingSolver {
         // would otherwise collapse the bidirectional scheme into unidirectional
         // labelling and miss most improving routes).
         final long bwdStart = System.currentTimeMillis();
-        while (!bQueue.isEmpty()) {
-            if (backwardLabels.size() > MAX_LABELS
-                    || System.currentTimeMillis() - bwdStart > TIME_LIMIT_MS) break;
+        while (!bQueue.isEmpty() && !Thread.currentThread().isInterrupted()) {
+            if (MAX_LABELS > 0 && backwardLabels.size() >= MAX_LABELS) {
+                triggeredLimits.add(PricingTermination.BACKWARD_LABEL_LIMIT);
+                break;
+            }
+            if (TIME_LIMIT_MS >= 0 && System.currentTimeMillis() - bwdStart > TIME_LIMIT_MS) {
+                triggeredLimits.add(PricingTermination.BACKWARD_TIME_LIMIT);
+                break;
+            }
             Label lab = bQueue.poll();
+            stats.backwardLabelsProcessed++;
             if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()) {
                 Label closed = r.extendBackward(lab, startDepot);
-                if (closed != null) addBackward(backwardLabels, bwdByNode, closed);
+                if (closed != null) addBackward(backwardLabels, bwdByNode, closed, stats);
             }
             for (int rId = 0; rId < instance.getNumRequests(); rId++) {
                 if (!lab.getOpen().get(rId) && !lab.getCompleted().get(rId)) {
                     if (isArcForbidden(instance.getDeliveryIndex(rId), lab.getCurrentNode())) continue;
                     Label nl = r.extendBackward(lab, instance.getDeliveryIndex(rId));
-                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl)) bQueue.add(nl);
+                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl, stats)) bQueue.add(nl);
                 }
                 if (lab.getOpen().get(rId)) {
                     if (isArcForbidden(instance.getPickupIndex(rId), lab.getCurrentNode())) continue;
                     Label nl = r.extendBackward(lab, instance.getPickupIndex(rId));
-                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl)) bQueue.add(nl);
+                    if (nl != null && addBackward(backwardLabels, bwdByNode, nl, stats)) bQueue.add(nl);
                 }
             }
         }
+        if (Thread.currentThread().isInterrupted()) {
+            triggeredLimits.add(PricingTermination.INTERRUPTED);
+        }
+        stats.backwardTimeMs = System.currentTimeMillis() - bwdStart;
 
         // ---- Merge ----
         // The naive merge compares every forward label at a node with every
@@ -196,7 +335,8 @@ public class BidirectionalLabelingSolver {
         final long MAX_MERGE_PAIRS = Long.getLong("pdp.pricing.maxMergePairs", 30_000_000L);
         long mergePairs = 0;
         boolean mergeAborted = false;
-        for (int u = 0; u < instance.getNumNodes() && !mergeAborted; u++) {
+        for (int u = 0; u < instance.getNumNodes() && !mergeAborted
+                && !Thread.currentThread().isInterrupted(); u++) {
             List<Label> fl = fwdByNode.getOrDefault(u, Collections.emptyList());
             List<Label> bl = bwdByNode.getOrDefault(u, Collections.emptyList());
             if (fl.isEmpty() || bl.isEmpty()) continue;
@@ -211,8 +351,15 @@ public class BidirectionalLabelingSolver {
                 List<Label> candidates = bwdByOpen.get(reqOpen);
                 if (candidates == null) continue;
                 for (Label b : candidates) {
-                    if (++mergePairs > MAX_MERGE_PAIRS
-                            || System.currentTimeMillis() - mergeStart > MERGE_TIME_LIMIT) {
+                    mergePairs++;
+                    if (MAX_MERGE_PAIRS > 0 && mergePairs > MAX_MERGE_PAIRS) {
+                        triggeredLimits.add(PricingTermination.MERGE_PAIR_LIMIT);
+                        mergeAborted = true;
+                        break;
+                    }
+                    if (MERGE_TIME_LIMIT >= 0
+                            && System.currentTimeMillis() - mergeStart > MERGE_TIME_LIMIT) {
+                        triggeredLimits.add(PricingTermination.MERGE_TIME_LIMIT);
                         mergeAborted = true;
                         break;
                     }
@@ -232,18 +379,31 @@ public class BidirectionalLabelingSolver {
                 if (mergeAborted) break;
             }
         }
+        if (Thread.currentThread().isInterrupted()) {
+            triggeredLimits.add(PricingTermination.INTERRUPTED);
+        }
+        stats.mergePairsChecked = mergePairs;
+        stats.mergeTimeMs = System.currentTimeMillis() - mergeStart;
         if (mergeAborted) {
             System.err.printf("  [merge] aborted early: pairs=%d elapsed=%dms%n",
                     mergePairs, System.currentTimeMillis() - mergeStart);
         }
+        double bestReducedCost = Double.POSITIVE_INFINITY;
+        for (PricingRoute route : routes) {
+            bestReducedCost = Math.min(bestReducedCost, route.reducedCost);
+        }
+        stats.routesFound = routes.size();
         // default cap 500 keeps RMP tractable on large instances; set to 0 for unlimited
         final int MAX_ROUTES = Integer.getInteger("pdp.pricing.maxRoutesPerIter", 500);
         if (MAX_ROUTES > 0 && routes.size() > MAX_ROUTES) {
             routes.sort(Comparator.comparingDouble(pr -> pr.reducedCost));
             routes = new ArrayList<>(routes.subList(0, MAX_ROUTES));
+            stats.routeReturnLimitApplied = true;
+            triggeredLimits.add(PricingTermination.ROUTE_RETURN_LIMIT);
             System.err.printf("  [pricing] capped routes at %d%n", MAX_ROUTES);
         }
-        return routes;
+        stats.routesReturned = routes.size();
+        return new PricingResult(routes, triggeredLimits, bestReducedCost, stats);
     }
 
     /**
@@ -266,19 +426,37 @@ public class BidirectionalLabelingSolver {
     // Dominance bookkeeping
     // =====================================================================
 
-    private boolean addForward(List<Label> all, Map<Integer, List<Label>> byNode, Label label) {
+    private boolean addForward(List<Label> all, Map<Integer, List<Label>> byNode,
+                               Label label, MutablePricingStats stats) {
+        stats.forwardLabelsCreated++;
         List<Label> bucket = byNode.computeIfAbsent(label.getCurrentNode(), k -> new ArrayList<>());
-        for (Label e : bucket) if (e.dominates(label)) return false;
+        for (Label e : bucket) {
+            if (e.dominates(label)) {
+                stats.forwardLabelsDominated++;
+                return false;
+            }
+        }
+        int before = bucket.size();
         bucket.removeIf(e -> label.dominates(e));
+        stats.forwardLabelsDominated += before - bucket.size();
         bucket.add(label);
         all.add(label);
         return true;
     }
 
-    private boolean addBackward(List<Label> all, Map<Integer, List<Label>> byNode, Label label) {
+    private boolean addBackward(List<Label> all, Map<Integer, List<Label>> byNode,
+                                Label label, MutablePricingStats stats) {
+        stats.backwardLabelsCreated++;
         List<Label> bucket = byNode.computeIfAbsent(label.getCurrentNode(), k -> new ArrayList<>());
-        for (Label e : bucket) if (e.dominates(label)) return false;
+        for (Label e : bucket) {
+            if (e.dominates(label)) {
+                stats.backwardLabelsDominated++;
+                return false;
+            }
+        }
+        int before = bucket.size();
         bucket.removeIf(e -> label.dominates(e));
+        stats.backwardLabelsDominated += before - bucket.size();
         bucket.add(label);
         all.add(label);
         return true;

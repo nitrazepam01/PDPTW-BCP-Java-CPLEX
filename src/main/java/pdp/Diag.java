@@ -65,8 +65,14 @@ public class Diag {
 
         log("Solving pricing...");
         long t1 = System.currentTimeMillis();
-        List<BidirectionalLabelingSolver.PricingRoute> routes = pricing.solvePricing();
-        log("Pricing done: " + routes.size() + " routes, time=" + (System.currentTimeMillis() - t1) + "ms");
+        BidirectionalLabelingSolver.PricingResult pricingResult = pricing.solvePricing();
+        List<BidirectionalLabelingSolver.PricingRoute> routes = pricingResult.getRoutes();
+        log("Pricing done: " + routes.size() + " routes, termination="
+                + pricingResult.getTermination() + ", exhaustive=" + pricingResult.isExhaustive()
+                + ", time=" + (System.currentTimeMillis() - t1) + "ms");
+        log("Pricing limits=" + pricingResult.getTriggeredLimits()
+                + " bestRC=" + pricingResult.getBestReducedCost()
+                + " mergePairs=" + pricingResult.getStats().getMergePairsChecked());
         for (BidirectionalLabelingSolver.PricingRoute pr : routes) {
             log("  rc=" + String.format("%.3f", pr.reducedCost) + " nodes=" + Arrays.toString(pr.nodes));
         }

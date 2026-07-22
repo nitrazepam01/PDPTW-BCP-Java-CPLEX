@@ -37,6 +37,8 @@ public class MasterProblem {
     private double objectiveValue;
     private boolean solved;
     private boolean lastSolveFeasible;
+    private long modelVersion;
+    private long solvedVersion;
 
     // SR cuts
     private final List<SubsetRowCut> activeCuts;
@@ -63,6 +65,9 @@ public class MasterProblem {
         this.branchingRules = new ArrayList<>();
         this.branchConstraints = new ArrayList<>();
         this.lastSolveFeasible = false;
+        this.objectiveValue = Double.NaN;
+        this.modelVersion = 0L;
+        this.solvedVersion = -1L;
     }
 
     // ========================================================================
@@ -73,6 +78,7 @@ public class MasterProblem {
         columns.add(column);
         objectiveCoeffs.add(column.getCost());
         coefficients.add(buildCoefficients(column));
+        markModelChanged();
     }
 
     private double[] buildCoefficients(Column column) {
@@ -100,26 +106,31 @@ public class MasterProblem {
     // SR cut management
     // ========================================================================
 
-    public void addCut(SubsetRowCut cut) {
+    public boolean addCut(SubsetRowCut cut) {
         if (!activeCuts.contains(cut)) {
             activeCuts.add(cut);
             numCutConstraints = activeCuts.size();
             rebuildCoefficients();
+            markModelChanged();
+            return true;
         }
+        return false;
     }
 
-    public void addCuts(List<SubsetRowCut> cuts) {
-        boolean changed = false;
+    public int addCuts(List<SubsetRowCut> cuts) {
+        int added = 0;
         for (SubsetRowCut cut : cuts) {
             if (!activeCuts.contains(cut)) {
                 activeCuts.add(cut);
-                changed = true;
+                added++;
             }
         }
-        if (changed) {
+        if (added > 0) {
             numCutConstraints = activeCuts.size();
             rebuildCoefficients();
+            markModelChanged();
         }
+        return added;
     }
 
     public List<SubsetRowCut> getActiveCuts() {
@@ -131,12 +142,15 @@ public class MasterProblem {
     // ========================================================================
 
     public void setBranchingRules(List<BranchingRule> rules) {
-        this.branchingRules = rules != null ? new ArrayList<>(rules) : new ArrayList<>();
+        List<BranchingRule> newRules = rules != null ? new ArrayList<>(rules) : new ArrayList<>();
+        if (sameBranchingRules(this.branchingRules, newRules)) return;
+        this.branchingRules = newRules;
         this.branchConstraints.clear();
         for (BranchingRule rule : this.branchingRules) {
             branchConstraints.add(new BranchConstraint(rule));
         }
         rebuildCoefficients();
+        markModelChanged();
     }
 
     public List<BranchingRule> getBranchingRules() {
@@ -148,9 +162,8 @@ public class MasterProblem {
     // ========================================================================
 
     public double solve() {
+        clearSolutionState();
         if (columns.isEmpty()) return Double.NaN;
-        solved = false;
-        lastSolveFeasible = false;
 
         solveLp();
 
@@ -178,12 +191,13 @@ public class MasterProblem {
         }
 
         LPSolver.Result result = LpSolverBackend.solve(numCols, numCons, obj, senses, rhs, coefficients);
-        if (result.feasible) {
+        if (result.feasible && result.optimal) {
             this.solution = result.primal;
             this.dualPrices = result.duals;
             this.objectiveValue = result.objectiveValue;
             solved = true;
             lastSolveFeasible = true;
+            solvedVersion = modelVersion;
 
             // Propagate cut duals (sigma) onto the cut objects for pricing.
             for (int s = 0; s < activeCuts.size(); s++) {
@@ -248,42 +262,43 @@ public class MasterProblem {
     // ========================================================================
 
     public double[] getDualPrices() {
-        return dualPrices != null ? dualPrices.clone() : new double[getNumConstraints()];
+        requireCurrentSolution();
+        return dualPrices.clone();
     }
 
     public double getObjectiveValue() {
+        requireCurrentSolution();
         return objectiveValue;
     }
 
     /** Request duals pi_r (length = numRequests), indexed by request id. */
     public double[] getRequestDuals() {
+        requireCurrentSolution();
         double[] rd = new double[numRequests];
-        if (dualPrices != null) {
-            int n = Math.min(numRequests, dualPrices.length);
-            System.arraycopy(dualPrices, 0, rd, 0, n);
-        }
+        int n = Math.min(numRequests, dualPrices.length);
+        System.arraycopy(dualPrices, 0, rd, 0, n);
         return rd;
     }
 
     /** Fleet dual mu (dual of the vehicle-limit constraint). */
     public double getFleetDual() {
-        if (dualPrices != null && dualPrices.length > numRequests) return dualPrices[numRequests];
-        return 0.0;
+        requireCurrentSolution();
+        return dualPrices.length > numRequests ? dualPrices[numRequests] : 0.0;
     }
 
     /** Cut duals sigma_s (length = number of active cuts). */
     public double[] getCutDuals() {
+        requireCurrentSolution();
         double[] cd = new double[activeCuts.size()];
-        if (dualPrices != null) {
-            for (int s = 0; s < activeCuts.size(); s++) {
-                cd[s] = dualPrices[numBaseConstraints + s];
-            }
+        for (int s = 0; s < activeCuts.size(); s++) {
+            cd[s] = dualPrices[numBaseConstraints + s];
         }
         return cd;
     }
 
     public double[] getSolution() {
-        return solution != null ? solution.clone() : null;
+        requireCurrentSolution();
+        return solution.clone();
     }
 
     public List<Column> getColumns() {
@@ -302,6 +317,13 @@ public class MasterProblem {
         return lastSolveFeasible;
     }
 
+    public long getModelVersion() { return modelVersion; }
+    public long getSolvedVersion() { return solvedVersion; }
+
+    public boolean isSolutionCurrent() {
+        return solved && solvedVersion == modelVersion;
+    }
+
     public void dispose() {
         // No native resources to release in the fallback-only build.
     }
@@ -315,6 +337,52 @@ public class MasterProblem {
         for (Column col : columns) {
             coefficients.add(buildCoefficients(col));
         }
+    }
+
+    private void markModelChanged() {
+        modelVersion++;
+        solution = null;
+        dualPrices = null;
+        objectiveValue = Double.NaN;
+        solved = false;
+        lastSolveFeasible = false;
+        // Keep solvedVersion as the version of the last successful solve.  It is
+        // now strictly older than modelVersion and therefore cannot be queried.
+    }
+
+    private void clearSolutionState() {
+        solution = null;
+        dualPrices = null;
+        objectiveValue = Double.NaN;
+        solved = false;
+        lastSolveFeasible = false;
+    }
+
+    private void requireCurrentSolution() {
+        if (!isSolutionCurrent()) {
+            throw new IllegalStateException(String.format(
+                    "RMP solution is stale or unavailable (modelVersion=%d, solvedVersion=%d)",
+                    modelVersion, solvedVersion));
+        }
+    }
+
+    private static boolean sameBranchingRules(List<BranchingRule> left,
+                                              List<BranchingRule> right) {
+        if (left.size() != right.size()) return false;
+        for (int i = 0; i < left.size(); i++) {
+            BranchingRule a = left.get(i);
+            BranchingRule b = right.get(i);
+            if (a.getType() != b.getType()
+                    || a.isLeftBranch() != b.isLeftBranch()
+                    || Double.compare(a.getVehicleThreshold(), b.getVehicleThreshold()) != 0
+                    || a.getNodeA() != b.getNodeA()
+                    || a.getNodeB() != b.getNodeB()
+                    || a.getRequestA() != b.getRequestA()
+                    || a.getRequestB() != b.getRequestB()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ========================================================================

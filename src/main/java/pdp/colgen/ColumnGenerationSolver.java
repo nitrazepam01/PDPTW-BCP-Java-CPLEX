@@ -23,6 +23,11 @@ import java.util.*;
  */
 public class ColumnGenerationSolver {
 
+    private static final double ARTIFICIAL_TOL = 1e-7;
+    // Phase 2 must repair/certify dominance against an exact tiny oracle before
+    // any current pricing completion can be exposed as a proven lower bound.
+    private static final boolean PRICING_CORRECTNESS_CERTIFIED = false;
+
     private final PDPTWInstance instance;
     private final BidirectionalLabelingSolver pricingSolver;
     private final MasterProblem master;
@@ -50,6 +55,15 @@ public class ColumnGenerationSolver {
     private int ngKSize;
     private boolean enableBranching;
 
+    public enum CGStatus {
+        PRICING_COMPLETE,
+        LP_OPTIMAL,
+        PRICING_LIMITED,
+        ITERATION_LIMIT,
+        RMP_INFEASIBLE,
+        NUMERICAL_ERROR
+    }
+
     public ColumnGenerationSolver(PDPTWInstance instance) {
         this(instance, null);
     }
@@ -76,6 +90,10 @@ public class ColumnGenerationSolver {
     public void setCutManager(CutManager cm) {
         this.cutManager = cm;
         this.enableCuts = (cm != null);
+        if (cm != null && !cm.getCuts().isEmpty()) {
+            master.addCuts(cm.getCuts());
+            pricingSolver.setCuts(master.getActiveCuts());
+        }
     }
 
     public void setEnableCuts(boolean val) { this.enableCuts = val; }
@@ -91,19 +109,26 @@ public class ColumnGenerationSolver {
         pricingSolver.setBranchingRules(this.branchingRules);
     }
 
-    public void addExistingColumn(Column col) {
+    public boolean addExistingColumn(Column col) {
+        nextColumnId = Math.max(nextColumnId, col.getId() + 1);
         // Artificial columns all share the [depot, depot] sequence with the empty
-        // route, so they must never be de-duplicated against it (each covers a
-        // distinct request).  Real routes are de-duplicated by their node sequence.
-        if (!col.isArtificial()) {
-            for (Column existing : columns) {
+        // route, so deduplicate them by their covered request.  Real routes are
+        // de-duplicated by node sequence.
+        for (Column existing : columns) {
+            if (col.isArtificial()) {
+                if (existing.isArtificial()
+                        && existing.getServedRequests().equals(col.getServedRequests())) {
+                    return false;
+                }
+            } else if (!existing.isArtificial()) {
                 if (Arrays.equals(existing.getNodeSequence(), col.getNodeSequence())) {
-                    return;
+                    return false;
                 }
             }
         }
         columns.add(col);
         master.addColumn(col);
+        return true;
     }
 
     // === Initialization ===
@@ -143,8 +168,12 @@ public class ColumnGenerationSolver {
 
     public CGResult solve() {
         long startTime = System.currentTimeMillis();
-        boolean improved = true;
         final int maxIterations = Integer.getInteger("pdp.cg.maxIterations", 500);
+        iterationCount = 0;
+        pricingCallCount = 0;
+        CGStatus status = null;
+        String terminationDetail = "";
+        BidirectionalLabelingSolver.PricingResult lastPricingResult = null;
 
         // Configure NG-route manager.  The NG relaxation only helps on large
         // instances: when numRequests is small (<= 2*ngKSize) the neighbourhood
@@ -162,84 +191,187 @@ public class ColumnGenerationSolver {
         // Configure cut manager on the pricing solver
         pricingSolver.setCuts(cutManager != null ? cutManager.getCuts() : new ArrayList<>());
 
-        while (improved && iterationCount < maxIterations) {
+        while (iterationCount < maxIterations) {
             iterationCount++;
 
             // === Step 1: Solve RMP ===
             double rmpValue = master.solve();
             if (Double.isNaN(rmpValue) || Double.isInfinite(rmpValue)) {
                 System.out.printf("  Iter %d: RMP infeasible%n", iterationCount);
+                status = CGStatus.RMP_INFEASIBLE;
+                terminationDetail = "RMP solve did not produce a feasible finite solution";
+                break;
+            }
+            if (!master.isSolutionCurrent()) {
+                status = CGStatus.NUMERICAL_ERROR;
+                terminationDetail = "RMP backend returned without a current model solution";
                 break;
             }
 
-            // === Step 2: Get duals and feed pricing ===
+            // === Step 2: Separate cuts from this exact RMP version ===
+            if (enableCuts && cutManager != null) {
+                int cutsAdded = separateAndAddCuts();
+                if (cutsAdded > 0) {
+                    System.out.printf("  CG Iter %d: RMP=%.4f, added %d cuts; re-solving model v%d%n",
+                            iterationCount, rmpValue, cutsAdded, master.getModelVersion());
+                    continue;
+                }
+            }
+
+            // === Step 3: Get current duals and feed pricing ===
             double[] requestDuals = master.getRequestDuals();
             double fleetDual = master.getFleetDual();
             pricingSolver.setDualPrices(requestDuals, fleetDual);
             pricingSolver.setCuts(master.getActiveCuts());
 
-            // === Step 3: Solve pricing subproblem ===
-            List<BidirectionalLabelingSolver.PricingRoute> newRoutes = pricingSolver.solvePricing();
+            // === Step 4: Solve pricing subproblem ===
+            int auditMismatchBefore = BidirectionalLabelingSolver.auditMismatchCount;
+            lastPricingResult = pricingSolver.solvePricing();
             pricingCallCount++;
+            if (BidirectionalLabelingSolver.auditMismatchCount > auditMismatchBefore) {
+                status = CGStatus.NUMERICAL_ERROR;
+                terminationDetail = "Reduced-cost audit mismatch occurred during pricing";
+                System.err.printf("  [CG] pricing audit failed: %d new mismatch(es)%n",
+                        BidirectionalLabelingSolver.auditMismatchCount - auditMismatchBefore);
+                break;
+            }
 
-            // === Step 4: Add negative reduced cost columns ===
-            improved = false;
-            for (BidirectionalLabelingSolver.PricingRoute route : newRoutes) {
+            // === Step 5: Add only genuinely new negative reduced cost columns ===
+            int insertedColumns = 0;
+            int duplicateColumns = 0;
+            for (BidirectionalLabelingSolver.PricingRoute route : lastPricingResult.getRoutes()) {
                 if (route.reducedCost < -1e-6) {
-                    Column col = new Column(nextColumnId++, route.nodes, route.cost, route.reducedCost, instance);
-                    addExistingColumn(col);
-                    improved = true;
+                    Column col = new Column(nextColumnId, route.nodes, route.cost,
+                            route.reducedCost, instance);
+                    if (addExistingColumn(col)) {
+                        insertedColumns++;
+                    } else {
+                        duplicateColumns++;
+                    }
                 }
             }
 
-            System.out.printf("  CG Iter %d: RMP=%.4f, pricing returned %d routes (%d columns)%n",
-                    iterationCount, rmpValue, newRoutes.size(), columns.size());
+            System.out.printf("  CG Iter %d: RMP=%.4f, pricing=%s exhaustive=%b "
+                            + "routes=%d inserted=%d duplicates=%d (columns=%d, model=%d/%d)%n",
+                    iterationCount, rmpValue, lastPricingResult.getTermination(),
+                    lastPricingResult.isExhaustive(), lastPricingResult.getRoutes().size(),
+                    insertedColumns, duplicateColumns, columns.size(),
+                    master.getModelVersion(), master.getSolvedVersion());
 
-            // === Step 5: Cut separation (each iteration; also when artificial columns remain) ===
-            if (enableCuts && cutManager != null) {
-                separateAndAddCuts();
+            if (insertedColumns > 0) {
+                continue;
+            }
+
+            if (lastPricingResult.isNegativeColumnFound()) {
+                if (lastPricingResult.getStats().isRouteReturnLimitApplied()) {
+                    status = CGStatus.PRICING_LIMITED;
+                    terminationDetail = "Returned-route cap hid unreturned negative columns after all returned routes duplicated";
+                } else if (lastPricingResult.isExhaustive()) {
+                    status = CGStatus.NUMERICAL_ERROR;
+                    terminationDetail = "Pricing found only duplicate negative reduced-cost columns";
+                } else {
+                    status = CGStatus.PRICING_LIMITED;
+                    terminationDetail = "Incomplete pricing found no insertable new negative column";
+                }
+                break;
+            }
+
+            if (lastPricingResult.isExhaustive()) {
+                status = CGStatus.PRICING_COMPLETE;
+                terminationDetail = "Current pricing implementation completed with no negative column; "
+                        + "exact pricing remains uncertified until Phase 2 dominance/oracle work";
+            } else {
+                status = CGStatus.PRICING_LIMITED;
+                terminationDetail = "Pricing stopped before an exhaustive no-negative-column proof";
+            }
+            break;
+        }
+
+        if (status == null) {
+            status = CGStatus.ITERATION_LIMIT;
+            terminationDetail = "Column-generation iteration limit reached";
+        }
+
+        // A limit may be reached immediately after inserting columns or cuts.
+        // Synchronise the final primal/dual arrays with the final model version,
+        // while preserving the non-optimal termination status.
+        if (status != CGStatus.RMP_INFEASIBLE && !master.isSolutionCurrent()) {
+            double finalRmpValue = master.solve();
+            if (Double.isNaN(finalRmpValue) || Double.isInfinite(finalRmpValue)
+                    || !master.isSolutionCurrent()) {
+                status = CGStatus.RMP_INFEASIBLE;
+                terminationDetail = "Final RMP synchronisation solve failed";
+            } else {
+                System.out.printf("  [CG] final RMP synchronised at model v%d: %.4f%n",
+                        master.getModelVersion(), finalRmpValue);
             }
         }
 
         double totalTime = (System.currentTimeMillis() - startTime) / 1000.0;
-
-        // Final cut separation
-        if (enableCuts && cutManager != null) {
-            separateAndAddCuts();
+        double objective = Double.NaN;
+        double[] sol = null;
+        double[] duals = new double[0];
+        long modelVersion = master.getModelVersion();
+        long solvedVersion = master.getSolvedVersion();
+        if (master.isSolutionCurrent()) {
+            objective = master.getObjectiveValue();
+            sol = master.getSolution();
+            duals = master.getDualPrices();
         }
 
-        double[] sol = master.getSolution();
-
         warnIfArtificialColumnsRemain(columns, sol);
+        int positiveArtificialColumns = countPositiveArtificialColumns(columns, sol);
+        double positiveArtificialMass = sumPositiveArtificialMass(columns, sol);
+        boolean lowerBoundProven = PRICING_CORRECTNESS_CERTIFIED
+                && status == CGStatus.PRICING_COMPLETE
+                && positiveArtificialMass <= ARTIFICIAL_TOL
+                && branchingRules.isEmpty()
+                && ngManager == null;
+        if (lowerBoundProven) {
+            status = CGStatus.LP_OPTIMAL;
+            terminationDetail = "Certified exact pricing proved that no negative column remains";
+        }
 
         master.dispose();
 
         return new CGResult(
-                master.getObjectiveValue(),
+                objective,
                 iterationCount,
                 totalTime,
                 columns,
                 sol,
-                master.getDualPrices(),
+                duals,
                 cutManager,
-                pricingCallCount
+                pricingCallCount,
+                status,
+                terminationDetail,
+                lastPricingResult,
+                modelVersion,
+                solvedVersion,
+                positiveArtificialColumns,
+                positiveArtificialMass,
+                lowerBoundProven
         );
     }
 
     /**
      * Separate violated SR cuts from the current fractional solution.
      */
-    private void separateAndAddCuts() {
-        if (cutManager == null) return;
+    private int separateAndAddCuts() {
+        if (cutManager == null) return 0;
 
         double[] sol = master.getSolution();
         List<SubsetRowCut> newCuts = cutManager.separateCuts(columns, sol);
 
         if (!newCuts.isEmpty()) {
-            master.addCuts(newCuts);
-            System.out.printf("  [Cuts] Added %d SR cuts (total: %d)%n",
-                    newCuts.size(), cutManager.getNumCuts());
+            int added = master.addCuts(newCuts);
+            if (added > 0) {
+                System.out.printf("  [Cuts] Added %d SR cuts (total: %d)%n",
+                        added, cutManager.getNumCuts());
+            }
+            return added;
         }
+        return 0;
     }
 
     // === Query ===
@@ -247,12 +379,37 @@ public class ColumnGenerationSolver {
     private static void warnIfArtificialColumnsRemain(List<Column> columns, double[] sol) {
         if (sol == null || columns == null) return;
         int count = 0;
+        double mass = 0.0;
         for (int k = 0; k < sol.length && k < columns.size(); k++) {
-            if (columns.get(k).isArtificial() && sol[k] > 0.5) count++;
+            if (columns.get(k).isArtificial() && sol[k] > ARTIFICIAL_TOL) {
+                count++;
+                mass += sol[k];
+            }
         }
         if (count > 0) {
-            System.out.printf("[WARN] CG incomplete: %d artificial columns remain; LP bound may be invalid%n", count);
+            System.out.printf("[WARN] CG incomplete: %d positive artificial columns "
+                    + "(mass=%.9g) remain; LP bound is not proven%n", count, mass);
         }
+    }
+
+    private static int countPositiveArtificialColumns(List<Column> columns, double[] sol) {
+        if (sol == null || columns == null) return 0;
+        int count = 0;
+        for (int k = 0; k < sol.length && k < columns.size(); k++) {
+            if (columns.get(k).isArtificial() && sol[k] > ARTIFICIAL_TOL) count++;
+        }
+        return count;
+    }
+
+    private static double sumPositiveArtificialMass(List<Column> columns, double[] sol) {
+        if (sol == null || columns == null) return 0.0;
+        double mass = 0.0;
+        for (int k = 0; k < sol.length && k < columns.size(); k++) {
+            if (columns.get(k).isArtificial() && sol[k] > ARTIFICIAL_TOL) {
+                mass += sol[k];
+            }
+        }
+        return mass;
     }
 
     public List<Column> getColumns() { return columns; }
@@ -269,27 +426,61 @@ public class ColumnGenerationSolver {
         private final double[] dualPrices;
         private final CutManager cutManager;
         private final int pricingCalls;
+        private final CGStatus status;
+        private final String terminationDetail;
+        private final BidirectionalLabelingSolver.PricingResult lastPricingResult;
+        private final long modelVersion;
+        private final long solvedVersion;
+        private final int positiveArtificialColumns;
+        private final double positiveArtificialMass;
+        private final boolean lowerBoundProven;
 
         public CGResult(double obj, int iter, double time,
                         List<Column> cols, double[] sol,
-                        double[] duals, CutManager cm, int pricingCalls) {
+                        double[] duals, CutManager cm, int pricingCalls,
+                        CGStatus status, String terminationDetail,
+                        BidirectionalLabelingSolver.PricingResult lastPricingResult,
+                        long modelVersion, long solvedVersion,
+                        int positiveArtificialColumns, double positiveArtificialMass,
+                        boolean lowerBoundProven) {
             this.objectiveValue = obj;
             this.iterations = iter;
             this.solveTime = time;
-            this.columns = cols;
-            this.solution = sol;
-            this.dualPrices = duals;
+            this.columns = Collections.unmodifiableList(new ArrayList<>(cols));
+            this.solution = sol != null ? sol.clone() : null;
+            this.dualPrices = duals != null ? duals.clone() : new double[0];
             this.cutManager = cm;
             this.pricingCalls = pricingCalls;
+            this.status = status;
+            this.terminationDetail = terminationDetail;
+            this.lastPricingResult = lastPricingResult;
+            this.modelVersion = modelVersion;
+            this.solvedVersion = solvedVersion;
+            this.positiveArtificialColumns = positiveArtificialColumns;
+            this.positiveArtificialMass = positiveArtificialMass;
+            this.lowerBoundProven = lowerBoundProven;
         }
 
         public double getObjectiveValue() { return objectiveValue; }
         public int getIterations() { return iterations; }
         public double getSolveTime() { return solveTime; }
         public List<Column> getColumns() { return columns; }
-        public double[] getSolution() { return solution; }
-        public double[] getDualPrices() { return dualPrices; }
+        public double[] getSolution() { return solution != null ? solution.clone() : null; }
+        public double[] getDualPrices() { return dualPrices.clone(); }
         public CutManager getCutManager() { return cutManager; }
         public int getPricingCalls() { return pricingCalls; }
+        public CGStatus getStatus() { return status; }
+        public String getTerminationDetail() { return terminationDetail; }
+        public BidirectionalLabelingSolver.PricingResult getLastPricingResult() {
+            return lastPricingResult;
+        }
+        public long getModelVersion() { return modelVersion; }
+        public long getSolvedVersion() { return solvedVersion; }
+        public boolean hasCurrentRmpSolution() {
+            return solution != null && modelVersion == solvedVersion;
+        }
+        public int getPositiveArtificialColumns() { return positiveArtificialColumns; }
+        public double getPositiveArtificialMass() { return positiveArtificialMass; }
+        public boolean isLowerBoundProven() { return lowerBoundProven; }
     }
 }

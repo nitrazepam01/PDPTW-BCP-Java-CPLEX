@@ -18,6 +18,12 @@ import java.util.*;
  */
 public class BranchAndPrice {
 
+    private enum NodeProcessStatus {
+        PROVEN,
+        INFEASIBLE,
+        INCOMPLETE
+    }
+
     private final PDPTWInstance instance;
     private final CutManager cutManager;
     private final int maxNodes;
@@ -73,13 +79,20 @@ public class BranchAndPrice {
         // === Root node ===
         BranchNode rootNode = new BranchNode(nextNodeId++, 0, null);
         System.out.println("\n--- Root Node ---");
-        boolean rootFeasible = processNode(rootNode);
+        NodeProcessStatus rootStatus = processNode(rootNode);
 
-        if (!rootFeasible) {
+        if (rootStatus == NodeProcessStatus.INCOMPLETE) {
+            System.out.println("Root relaxation is incomplete or uncertified; stopping B&P without an optimality claim.");
+            return new BranchAndPriceResult(
+                    Double.NaN, false, exploredNodes, bestIntegerColumns,
+                    (System.currentTimeMillis() - startTime) / 1000.0);
+        }
+
+        if (rootStatus == NodeProcessStatus.INFEASIBLE) {
             System.out.println("Root node infeasible. Problem has no solution.");
             return new BranchAndPriceResult(
-                    Double.MAX_VALUE, false, exploredNodes, bestIntegerColumns,
-                    System.currentTimeMillis() - startTime);
+                    Double.NaN, false, exploredNodes, bestIntegerColumns,
+                    (System.currentTimeMillis() - startTime) / 1000.0);
         }
 
         if (isIntegerFeasible(rootNode.getSolution())) {
@@ -88,7 +101,7 @@ public class BranchAndPrice {
             bestIntegerColumns = extractIntegerColumns(rootNode);
             return new BranchAndPriceResult(
                     bestIntegerObjective, true, exploredNodes, bestIntegerColumns,
-                    System.currentTimeMillis() - startTime);
+                    (System.currentTimeMillis() - startTime) / 1000.0);
         }
 
         // Branch at root
@@ -96,6 +109,7 @@ public class BranchAndPrice {
         createChildNodes(rootNode, branches);
 
         long elapsed = System.currentTimeMillis() - startTime;
+        boolean incompleteRelaxation = false;
 
         // === Branch-and-Bound loop ===
         while (!openNodes.isEmpty() && exploredNodes < maxNodes
@@ -113,9 +127,14 @@ public class BranchAndPrice {
             System.out.printf("\n--- Exploring Node %d (depth=%d, LP=%.4f, bestInt=%.4f) ---%n",
                     node.getNodeId(), node.getDepth(), node.getLpObjective(), bestIntegerObjective);
 
-            boolean feasible = processNode(node);
+            NodeProcessStatus nodeStatus = processNode(node);
 
-            if (!feasible) {
+            if (nodeStatus == NodeProcessStatus.INCOMPLETE) {
+                incompleteRelaxation = true;
+                System.out.printf("  Node %d relaxation is incomplete; stopping B&P without pruning it.%n",
+                        node.getNodeId());
+                break;
+            } else if (nodeStatus == NodeProcessStatus.INFEASIBLE) {
                 node.setPrunedByInfeasibility(true);
             } else if (node.getLpObjective() >= bestIntegerObjective - 1e-6) {
                 node.setPrunedByBound(true);
@@ -149,9 +168,12 @@ public class BranchAndPrice {
         }
         System.out.println("==============================================");
 
+        boolean treeClosed = !incompleteRelaxation && openNodes.isEmpty();
+        double reportedObjective = bestIntegerObjective < Double.MAX_VALUE
+                ? bestIntegerObjective : Double.NaN;
         return new BranchAndPriceResult(
-                bestIntegerObjective,
-                bestIntegerObjective < Double.MAX_VALUE,
+                reportedObjective,
+                treeClosed && bestIntegerObjective < Double.MAX_VALUE,
                 exploredNodes,
                 bestIntegerColumns,
                 totalTime);
@@ -160,7 +182,7 @@ public class BranchAndPrice {
     /**
      * Process a branch node: solve its column generation LP relaxation.
      */
-    private boolean processNode(BranchNode node) {
+    private NodeProcessStatus processNode(BranchNode node) {
         // Create column generation solver that respects branching rules
         ColumnGenerationSolver cgSolver = new ColumnGenerationSolver(instance, this);
         cgSolver.setBranchingRules(node.getBranchingRules());
@@ -176,14 +198,29 @@ public class BranchAndPrice {
 
         ColumnGenerationSolver.CGResult result = cgSolver.solve();
         node.setColumns(new ArrayList<>(cgSolver.getColumns()));
-        node.setSolution(result.getSolution());
 
-        if (Double.isNaN(result.getObjectiveValue()) || Double.isInfinite(result.getObjectiveValue())) {
-            return false; // Infeasible
+        if (!result.hasCurrentRmpSolution()
+                || Double.isNaN(result.getObjectiveValue())
+                || Double.isInfinite(result.getObjectiveValue())) {
+            System.out.printf("  [B&P] node %d has no current RMP solution (CG status=%s)%n",
+                    node.getNodeId(), result.getStatus());
+            node.setSolution(null);
+            return NodeProcessStatus.INCOMPLETE;
         }
 
+        if (!result.isLowerBoundProven()
+                || result.getPositiveArtificialMass() > 1e-7) {
+            System.out.printf("  [B&P] node %d relaxation is not certified: status=%s, "
+                            + "artificialMass=%.9g, reason=%s%n",
+                    node.getNodeId(), result.getStatus(),
+                    result.getPositiveArtificialMass(), result.getTerminationDetail());
+            node.setSolution(null);
+            return NodeProcessStatus.INCOMPLETE;
+        }
+
+        node.setSolution(result.getSolution());
         node.setLpObjective(result.getObjectiveValue());
-        return true;
+        return NodeProcessStatus.PROVEN;
     }
 
     /**
