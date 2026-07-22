@@ -35,6 +35,7 @@ public class Label {
     private final BitSet ngCrit;
     private final int[] srVisits;           // length = number of active SR cuts
     private final List<Integer> path;
+    private boolean active;
 
     public Label(boolean isForward, int currentNode, double reducedCost, double time, double load,
                  BitSet completed, BitSet open, BitSet ngCrit, int[] srVisits, List<Integer> path) {
@@ -48,6 +49,7 @@ public class Label {
         this.ngCrit = (BitSet) ngCrit.clone();
         this.srVisits = srVisits.clone();
         this.path = new ArrayList<>(path);
+        this.active = true;
     }
 
     // === Getters ===
@@ -61,6 +63,9 @@ public class Label {
     public BitSet getNgCrit() { return (BitSet) ngCrit.clone(); }
     public int[] getSrVisits() { return srVisits.clone(); }
     public List<Integer> getPath() { return new ArrayList<>(path); }
+    public boolean isActive() { return active; }
+
+    void deactivate() { active = false; }
 
     public int srVisits(int cutIndex) { return srVisits[cutIndex]; }
 
@@ -70,7 +75,8 @@ public class Label {
     // === Dominance (Section 3.4, strong dominance) ===
     //
     // A label L1 dominates L2 when it reaches the same vertex with no worse
-    // resources and a superset state, so L1 can complete to anything L2 can
+    // resources and subset completed/open states, so L1 has at least as much
+    // extension freedom as L2
     // with reduced cost no larger.  Safe because the &alpha;-split reduced-cost
     // matrices satisfy the DTI/PTI triangle inequalities for Euclidean PDPTW.
 
@@ -88,16 +94,17 @@ public class Label {
             if (this.time + 1e-9 < other.time) return false;
         }
         if (this.load > other.load + 1e-9) return false;
-        // superset state
-        if (!isSuperset(this.completed, other.completed)) return false;
-        if (!isSuperset(this.open, other.open)) return false;
-        if (!isSuperset(this.ngCrit, other.ngCrit)) return false;
+        if (!isSubset(this.completed, other.completed)) return false;
+        if (!isSubset(this.open, other.open)) return false;
+        // NG dominance is not certified in the elementary Phase 2 proof.  Equal
+        // critical sets are conservative; with NG disabled both sets are empty.
+        if (!this.ngCrit.equals(other.ngCrit)) return false;
         return true;
     }
 
-    private static boolean isSuperset(BitSet a, BitSet b) {
-        BitSet diff = (BitSet) b.clone();
-        diff.andNot(a);
+    private static boolean isSubset(BitSet a, BitSet b) {
+        BitSet diff = (BitSet) a.clone();
+        diff.andNot(b);
         return diff.isEmpty();
     }
 

@@ -107,6 +107,14 @@ public class BidirectionalLabelingSolver {
         private final long backwardLabelsProcessed;
         private final long forwardLabelsDominated;
         private final long backwardLabelsDominated;
+        private final long forwardLabelsAccepted;
+        private final long backwardLabelsAccepted;
+        private final long forwardLabelsRejectedDominated;
+        private final long backwardLabelsRejectedDominated;
+        private final long forwardLabelsRetired;
+        private final long backwardLabelsRetired;
+        private final long forwardInactiveLabelsSkipped;
+        private final long backwardInactiveLabelsSkipped;
         private final long mergePairsChecked;
         private final long forwardTimeMs;
         private final long backwardTimeMs;
@@ -122,6 +130,14 @@ public class BidirectionalLabelingSolver {
             this.backwardLabelsProcessed = stats.backwardLabelsProcessed;
             this.forwardLabelsDominated = stats.forwardLabelsDominated;
             this.backwardLabelsDominated = stats.backwardLabelsDominated;
+            this.forwardLabelsAccepted = stats.forwardLabelsAccepted;
+            this.backwardLabelsAccepted = stats.backwardLabelsAccepted;
+            this.forwardLabelsRejectedDominated = stats.forwardLabelsRejectedDominated;
+            this.backwardLabelsRejectedDominated = stats.backwardLabelsRejectedDominated;
+            this.forwardLabelsRetired = stats.forwardLabelsRetired;
+            this.backwardLabelsRetired = stats.backwardLabelsRetired;
+            this.forwardInactiveLabelsSkipped = stats.forwardInactiveLabelsSkipped;
+            this.backwardInactiveLabelsSkipped = stats.backwardInactiveLabelsSkipped;
             this.mergePairsChecked = stats.mergePairsChecked;
             this.forwardTimeMs = stats.forwardTimeMs;
             this.backwardTimeMs = stats.backwardTimeMs;
@@ -137,6 +153,14 @@ public class BidirectionalLabelingSolver {
         public long getBackwardLabelsProcessed() { return backwardLabelsProcessed; }
         public long getForwardLabelsDominated() { return forwardLabelsDominated; }
         public long getBackwardLabelsDominated() { return backwardLabelsDominated; }
+        public long getForwardLabelsAccepted() { return forwardLabelsAccepted; }
+        public long getBackwardLabelsAccepted() { return backwardLabelsAccepted; }
+        public long getForwardLabelsRejectedDominated() { return forwardLabelsRejectedDominated; }
+        public long getBackwardLabelsRejectedDominated() { return backwardLabelsRejectedDominated; }
+        public long getForwardLabelsRetired() { return forwardLabelsRetired; }
+        public long getBackwardLabelsRetired() { return backwardLabelsRetired; }
+        public long getForwardInactiveLabelsSkipped() { return forwardInactiveLabelsSkipped; }
+        public long getBackwardInactiveLabelsSkipped() { return backwardInactiveLabelsSkipped; }
         public long getMergePairsChecked() { return mergePairsChecked; }
         public long getForwardTimeMs() { return forwardTimeMs; }
         public long getBackwardTimeMs() { return backwardTimeMs; }
@@ -190,6 +214,14 @@ public class BidirectionalLabelingSolver {
         long backwardLabelsProcessed;
         long forwardLabelsDominated;
         long backwardLabelsDominated;
+        long forwardLabelsAccepted;
+        long backwardLabelsAccepted;
+        long forwardLabelsRejectedDominated;
+        long backwardLabelsRejectedDominated;
+        long forwardLabelsRetired;
+        long backwardLabelsRetired;
+        long forwardInactiveLabelsSkipped;
+        long backwardInactiveLabelsSkipped;
         long mergePairsChecked;
         long forwardTimeMs;
         long backwardTimeMs;
@@ -239,6 +271,10 @@ public class BidirectionalLabelingSolver {
                 break;
             }
             Label lab = fQueue.poll();
+            if (!lab.isActive()) {
+                stats.forwardInactiveLabelsSkipped++;
+                continue;
+            }
             stats.forwardLabelsProcessed++;
             // If complete (open empty, completed non-empty), also try to close at end depot
             if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()) {
@@ -286,6 +322,10 @@ public class BidirectionalLabelingSolver {
                 break;
             }
             Label lab = bQueue.poll();
+            if (!lab.isActive()) {
+                stats.backwardInactiveLabelsSkipped++;
+                continue;
+            }
             stats.backwardLabelsProcessed++;
             if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()) {
                 Label closed = r.extendBackward(lab, startDepot);
@@ -365,6 +405,7 @@ public class BidirectionalLabelingSolver {
                     }
                     if (!compatible(f, b)) continue;
                     List<Integer> route = mergePaths(f, b);
+                    if (!satisfiesMaxRouteDuration(route)) continue;
                     double rc = f.getReducedCost() + b.getReducedCost() + mergeCorrection(f, b);
                     if (rc >= -TOL) continue;
                     int[] arr = route.stream().mapToInt(Integer::intValue).toArray();
@@ -432,15 +473,24 @@ public class BidirectionalLabelingSolver {
         List<Label> bucket = byNode.computeIfAbsent(label.getCurrentNode(), k -> new ArrayList<>());
         for (Label e : bucket) {
             if (e.dominates(label)) {
+                label.deactivate();
+                stats.forwardLabelsRejectedDominated++;
                 stats.forwardLabelsDominated++;
                 return false;
             }
         }
-        int before = bucket.size();
-        bucket.removeIf(e -> label.dominates(e));
-        stats.forwardLabelsDominated += before - bucket.size();
+        for (Iterator<Label> it = bucket.iterator(); it.hasNext();) {
+            Label existing = it.next();
+            if (label.dominates(existing)) {
+                existing.deactivate();
+                it.remove();
+                stats.forwardLabelsRetired++;
+                stats.forwardLabelsDominated++;
+            }
+        }
         bucket.add(label);
         all.add(label);
+        stats.forwardLabelsAccepted++;
         return true;
     }
 
@@ -450,15 +500,24 @@ public class BidirectionalLabelingSolver {
         List<Label> bucket = byNode.computeIfAbsent(label.getCurrentNode(), k -> new ArrayList<>());
         for (Label e : bucket) {
             if (e.dominates(label)) {
+                label.deactivate();
+                stats.backwardLabelsRejectedDominated++;
                 stats.backwardLabelsDominated++;
                 return false;
             }
         }
-        int before = bucket.size();
-        bucket.removeIf(e -> label.dominates(e));
-        stats.backwardLabelsDominated += before - bucket.size();
+        for (Iterator<Label> it = bucket.iterator(); it.hasNext();) {
+            Label existing = it.next();
+            if (label.dominates(existing)) {
+                existing.deactivate();
+                it.remove();
+                stats.backwardLabelsRetired++;
+                stats.backwardLabelsDominated++;
+            }
+        }
         bucket.add(label);
         all.add(label);
+        stats.backwardLabelsAccepted++;
         return true;
     }
 
@@ -497,6 +556,22 @@ public class BidirectionalLabelingSolver {
         List<Integer> suffix = b.getVertexIds();
         for (int i = 1; i < suffix.size(); i++) route.add(suffix.get(i));
         return route;
+    }
+
+    private boolean satisfiesMaxRouteDuration(List<Integer> route) {
+        double maxDuration = instance.getMaxRouteDuration();
+        if (maxDuration <= 1e-9) return true;
+
+        double startTime = Math.max(0.0, instance.getStartDepot().getReadyTime());
+        double time = startTime;
+        for (int i = 1; i < route.size(); i++) {
+            Node previous = instance.getNode(route.get(i - 1));
+            Node current = instance.getNode(route.get(i));
+            time = Math.max(time, previous.getReadyTime()) + previous.getServiceTime()
+                    + instance.getTravelTime(route.get(i - 1), route.get(i));
+            time = Math.max(time, current.getReadyTime());
+        }
+        return time - startTime <= maxDuration + 1e-9;
     }
 
     private double mergeCorrection(Label f, Label b) {
