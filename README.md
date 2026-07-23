@@ -2985,6 +2985,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
 | n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 715 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
 | n=12 with SR cuts/no NG | tailored 默认；60 SR cuts, peak pool 635, 8 CG iterations, 7 pricing calls, 611 inserted columns；`OPTIMAL`, open=0, feasible=true，global LB `421.699417814` | tree `PAPER_STATS`：6 exhaustive + 1 route-cap call，10481 labels created，9527 merge pairs；该算例仍是 root integer，不替代 child-tree 证书 |
 | n=14 with SR cuts/no NG | tailored 默认；60 SR cuts, peak pool 906, 7 CG iterations, 6 pricing calls, 878 inserted columns；`OPTIMAL`, open=0, feasible=true，global LB `498.490550213` | tree `PAPER_STATS`：5 exhaustive + 1 route-cap call，16595 labels created，23041 merge pairs；只作为稍大代表性实例 |
+| n=16 with SR cuts/no NG | `AA40_16.ll`；tailored 默认；60 SR cuts, peak pool 1113, 7 CG iterations, 6 pricing calls, 1081 inserted columns；`OPTIMAL`, open=0, feasible=true，global LB `548.476572043` | tree `PAPER_STATS`：4 exhaustive + 2 route-cap calls，24047 labels created，61365 merge pairs；4 辆车、root integer，作为 n=14 之后的单实例扩大回归 |
 
 因此，最准确的进度表述是：
 
@@ -3457,14 +3458,14 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 3. 所有用于 prune 或 global lower bound 的 B&P nodes 都有 exact certificate；
 4. incumbent 经过 binary theta、真实路线、唯一覆盖、fleet、branch rows 和 objective 复核；
 5. root-fractional 小树与至少一个带 cuts 的 child tree 能真实关闭，limited node 不被隐藏；
-6. n=12、n=14 代表性实例稳定，并能输出 node/tree、strategy、cut-family、termination、
+6. n=12、n=14、n=16 代表性实例稳定，并能输出 node/tree、strategy、cut-family、termination、
    labels、merge、columns 和人工质量的固定 `PAPER_STATS`；但这不等于论文全量 workload 表
    已复现；
 7. README 的差距、证据和限制与当前 HEAD 同步。
 
 当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance 也已在 elementary
 模式闭合。第 3 项已在三棵 tiny tree（含一个真实
-`SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14 上成立，但尚未覆盖
+`SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14/n=16 上成立，但尚未覆盖
 任意规模/row family；第 6 项的实例稳定性已具备，论文策略
 统计基础设施和代表性输出已完成，但论文全量 strategy/workload 矩阵仍未运行。因此现阶段
 应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
