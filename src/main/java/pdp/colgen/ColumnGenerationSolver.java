@@ -51,7 +51,7 @@ public class ColumnGenerationSolver {
     private int pricingCallCount;
 
     // Configuration
-    private boolean enableCuts;
+    private boolean allowNewCutSeparation;
     private boolean enableRobustSeparation;
     private boolean useNGRoutes;
     private int ngKSize;
@@ -85,7 +85,7 @@ public class ColumnGenerationSolver {
         this.nextColumnId = 0;
         this.iterationCount = 0;
         this.pricingCallCount = 0;
-        this.enableCuts = true;
+        this.allowNewCutSeparation = true;
         this.enableRobustSeparation = false;
         this.useNGRoutes = true;    // NG relaxation (Section 4.1) for tractability
         this.ngKSize = 6;
@@ -113,7 +113,17 @@ public class ColumnGenerationSolver {
         }
     }
 
-    public void setEnableCuts(boolean val) { this.enableCuts = val; }
+    public void setEnableCuts(boolean val) {
+        this.allowNewCutSeparation = val;
+    }
+
+    /**
+     * Control only the creation of new cut rows. Rows already installed through
+     * {@link #setCutManager(CutManager)} remain active in the master and pricing.
+     */
+    public void setAllowNewCutSeparation(boolean val) {
+        this.allowNewCutSeparation = val;
+    }
 
     public void setEnableRobustSeparation(boolean val) { this.enableRobustSeparation = val; }
 
@@ -252,7 +262,7 @@ public class ColumnGenerationSolver {
             lastHeuristicPricingResult = null;
 
             // === Step 2: Separate cuts from this exact RMP version ===
-            if (enableCuts && cutManager != null && !phaseOneIteration) {
+            if (allowNewCutSeparation && cutManager != null && !phaseOneIteration) {
                 if (enableRobustSeparation) {
                     int robustRowsAdded = separateAndAddRobustCuts();
                     if (robustRowsAdded > 0) {
@@ -503,7 +513,8 @@ public class ColumnGenerationSolver {
         master.dispose();
 
         PricingAggregate pricingSnapshot = pricingAggregate.snapshot(
-                ngManager != null, enableCuts, activeCuts.size(), activeRobustRows.size());
+                ngManager != null, allowNewCutSeparation,
+                activeCuts.size(), activeRobustRows.size());
         return new CGResult(
                 objective,
                 iterationCount,
