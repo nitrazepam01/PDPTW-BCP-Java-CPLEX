@@ -1,0 +1,166 @@
+PDPTW 论文复现：需要取得的论文原文
+================================================
+
+项目范围
+--------
+主复现对象：
+  T. Gschwind, S. Irnich, A.-K. Rothenbächer, C. Tilk (2018),
+  "Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems",
+  European Journal of Operational Research, 266(2), 521-530.
+  DOI: 10.1016/j.ejor.2017.09.035
+  本文 PDF 已在当前项目根目录：
+  Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
+
+以下清单只讨论复现所需的论文原文，不读取 Pattern 或 reference 工程。
+
+
+一、当前下一阶段必须取得
+------------------------
+
+[P0] Tilk et al. (2017) -- 已取得
+    C. Tilk, A.-K. Rothenbächer, T. Gschwind, S. Irnich,
+    "Asymmetry matters: Dynamic half-way points in bidirectional labeling
+    for solving shortest path problems with resource constraints faster",
+    European Journal of Operational Research, 261(2), 530-539.
+    DOI: 10.1016/j.ejor.2017.03.017
+    已找到原文：
+    G:\bid\references\papers\tilk-et-al-2017-asymmetry-matters-dynamic-half-way-points-spprc.pdf
+    用途：实现论文级 Bi-Dy-SS / Bi-Dy-SW。需要原文 Algorithm 1、
+    H_F/H_B 初始化与单调更新、按未处理标签数选择方向、平局选 forward、
+    动态队列顺序和 dominance 触发条件。当前项目的 dynamic half-way 仍未实现。
+
+[P1] Ropke and Cordeau (2009) -- 必须取得
+    S. Ropke, J.-F. Cordeau,
+    "Branch and cut and price for the pickup and delivery problem with time windows",
+    Transportation Science, 43(3), 267-286.
+    DOI: 10.1287/trsc.1090.0272
+    用途：当前项目尚未闭环的核心来源：rounded-capacity cuts 与 2-path cuts
+    的分离细节、robust cut 对定价弧成本的影响、将任意 reduced-cost 矩阵
+    修复为满足 DTI/PTI 且保持所有可行路线 reduced cost 不变的方法、
+    以及 PDPTW 中的 branching 方案。主论文明确把 robust cut 分离和 DTI/PTI
+    转换的细节指向本文。
+
+[P2] Kohl et al. (1999) -- 必须取得
+    N. Kohl, J. Desrosiers, O. Madsen, M. Solomon, B. Soumis,
+    "2-path cuts for the vehicle routing problem with time windows",
+    Transportation Science, 33(1), 101-116.
+    DOI: 10.1287/trsc.33.1.101
+    用途：2-path robust cut 的原始定义、有效不等式、分离策略和聚合弧流
+    表达式。主论文将 2-path cuts 与 rounded-capacity cuts 作为两类 robust cuts
+    使用，但把具体来源指向本文和 Ropke-Cordeau (2009)。
+
+[P3] Jepsen et al. (2008) -- 建议在 SR 提交前取得
+    M. Jepsen, B. Petersen, S. Spoorendonk, D. Pisinger,
+    "Subset-row inequalities applied to the vehicle-routing problem with time windows",
+    Operations Research, 56(2), 497-511.
+    DOI: 10.1287/opre.1070.0449
+    用途：subset-row inequality 的原始分离方法和针对 parity resources 的
+    tailored dominance。主论文明确采用 l=2、|U|=3 的 triples，并将可直接
+    枚举分离和 dominance 调整归因于本文。当前项目已按主论文实现 triples/60-cut
+    配置，但仍应以该原文独立核对 row、dual 符号、dominance 和 merge 修正。
+
+[P4] Righini and Salani (2006) -- 必须用于 bidirectional 合同核对
+    G. Righini, M. Salani,
+    "Symmetry helps: Bounded bi-directional dynamic programming for the elementary
+    shortest path problem with resource constraints",
+    Discrete Optimization, 3(3), 255-273.
+    DOI: 10.1016/j.disopt.2006.05.007
+    用途：bounded bidirectional labeling 的基础 half-way/merge 逻辑、
+    防止同一路径从多个 forward/backward label 对重复生成的条件，以及
+    PDPTW 主论文采用的 half-way candidate test 的来源。主论文给出了 PDPTW
+    特化公式，但动态实现仍需保持本文的 bounded-label 语义。
+
+
+二、完成 branch-cut-and-price 和完整实验时必须取得
+--------------------------------------------------
+
+[P5] Naddef and Rinaldi (2002) -- branching 来源
+    D. Naddef, G. Rinaldi,
+    "Branch-and-cut algorithms for the capacitated VRP",
+    In: Toth and Vigo (eds.), The Vehicle Routing Problem, Chapter 3,
+    pp. 53-84, SIAM.
+    用途：按顶点集合出流 x(delta+(S)) 分支的原始来源。主论文先按车辆数
+    分支，再按顶点集出流分支，并说明该方案沿用本文及 Ropke-Cordeau 的做法。
+    如果当前目标只验证 pricing，不需要先取得；要复现完整 BCP 树则需要。
+
+[P6] Irnich and Desaulniers (2005) -- SPPRC/arc-reduced network 来源
+    S. Irnich, G. Desaulniers,
+    "Shortest path problems with resource constraints",
+    In: Desaulniers, Desrosiers and Solomon (eds.), Column Generation,
+    Chapter 2, pp. 33-65, Springer.
+    用途：resource extension functions、ESPPRC labeling、arc-reduced network
+    heuristic pricing 以及 reduced-cost 资源处理的标准定义。主论文实验明确
+    使用 arc-reduced networks；若要复现实验时间和 heuristic pricer 行为，
+    不能只依赖主论文的简写描述。
+
+[P7] Li and Lim (2003) -- LL benchmark 原文
+    H. Li, A. Lim,
+    "A metaheuristic for the pickup and delivery problem with time windows",
+    International Journal on Artificial Intelligence Tools, 12(2), 173-186.
+    用途：主论文 30 个 LL 实例的来源、实例格式和基准数据。若只跑当前的
+    AA30_12 或 tiny 实例，可延后；若复现主论文的 220-instance 统计则必须取得。
+
+[P8] Baldacci, Bartolini and Mingozzi (2011) -- 外部 exact 对照
+    R. Baldacci, E. Bartolini, A. Mingozzi,
+    "An exact algorithm for the pickup and delivery problem with time windows",
+    Operations Research, 59(2), 414-426.
+    用途：主论文实验中的独立 exact PDPTW 对照算法、RC benchmark 结果和
+    route-enumeration/set-partitioning 设计。不是当前 pricing 正确性的前置条件，
+    但完成实验对照表时应取得。
+
+
+三、只在扩展功能或理论核查时取得
+----------------------------------
+
+[P9] Baldacci, Mingozzi and Roberti (2012)
+    "New state-space relaxations for solving the traveling salesman problem with
+    time windows", INFORMS Journal on Computing, 24(3), 356-371.
+    用途：ng-path/state-space relaxation。主论文把它列为未来扩展，不是其
+    elementary Bi-St/Bi-Dy 定价的必需来源。当前项目若保留 NG relaxation，
+    应取得本文后再宣称与论文一致。
+
+[P10] Desaulniers, Contardo and Pecin (2016)
+    "Selective pricing in branch-price-and-cut algorithms for vehicle routing",
+    GERAD G-2016-110.
+    用途：非 elementary/选择性 pricing 的 lower-bound 语义。只在项目继续
+    扩展 NG、selective pricing 或“不完整 pricing 仍如何报告 bound”时需要。
+
+[P11] Irnich (2008)
+    "Resource extension functions: Properties, inversion, and generalization to
+    segments", OR Spectrum, 30(1), 113-148.
+    用途：REF 的性质、逆向扩展和实现级理论核查。当前基础 labeling 可先以
+    主论文和 [P6] 为准，遇到 backward REF/DTI/PTI 证明问题再取得。
+
+[P12] Dumas, Desrosiers and Soumis (1991)
+    "The pick-up and delivery problem with time windows",
+    European Journal of Operational Research, 54, 7-22.
+    用途：PDPTW 约束、时间窗/容量/先后关系和经典定价背景。用于理论溯源，
+    不阻塞当前代码复现。
+
+[P13] Cherkesly, Desaulniers and Laporte (2015)
+    M. Cherkesly, G. Desaulniers, G. Laporte,
+    "Branch-price-and-cut algorithms for the pickup and delivery problem with
+    time windows and last-in-first-out loading",
+    Transportation Science, 49(4), 752-766.
+    用途：主论文提醒 ng/non-elementary PDP 可能出现错误 dominance；当前项目
+    保留 NG relaxation，因此若继续使用 NG，应以本文的反例和限制核对
+    lower-bound 语义。不是 elementary Bi-Dy 定价或 robust cuts 的前置来源。
+
+
+建议获取顺序
+------------
+1. [P1] Ropke-Cordeau (2009)：robust rows、DTI/PTI repair、branching 的主缺口。
+2. [P2] Kohl et al. (1999)：2-path cut 原始不等式和分离。
+3. [P3] Jepsen et al. (2008)：SR 独立核验和 tailored dominance。
+4. [P4] Righini-Salani (2006)：bounded bidirectional merge 合同。
+5. [P5]-[P8]：完整 BCP、LL/RC 实验和外部 exact 对照。
+6. [P9]-[P13]：NG、selective pricing 和理论扩展。
+
+当前状态结论
+------------
+- 已有主论文原文。
+- 已有 [P0] Tilk et al. (2017) 原文，dynamic half-way 规则已逐页核对。
+- [P1]-[P4] 是当前实现从 static/SR 继续推进到 dynamic/robust 时最重要的原文需求。
+- 在取得 [P1] 前，不应把 rounded-capacity、2-path 或 DTI/PTI repair 写成已复现。
+- 在取得 [P0] 前，不应把自定义 queue-balance heuristic 命名为论文 Bi-Dy-SS/Bi-Dy-SW；
+  现在 [P0] 已满足该 provenance blocker，可以按原文实现并单独测试。
