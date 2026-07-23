@@ -1,5 +1,6 @@
 package pdp.branching;
 
+import pdp.SolverConfig;
 import pdp.colgen.*;
 import pdp.cuts.*;
 import pdp.data.*;
@@ -77,6 +78,7 @@ public class BranchAndPrice {
     private boolean enableRobustCuts;
     private boolean useNGRoutes;
     private int ngKSize;
+    private SolverConfig.PaperInstanceGroup paperInstanceGroup;
 
     public BranchAndPrice(PDPTWInstance instance, CutManager cutManager,
                           int maxNodes, double timeLimit) {
@@ -105,12 +107,20 @@ public class BranchAndPrice {
         this.enableRobustCuts = false;
         this.useNGRoutes = true; // NG relaxation (Section 4.1) for tractability
         this.ngKSize = 6;
+        this.paperInstanceGroup = SolverConfig.currentPaperInstanceGroup();
     }
 
     public void setEnableCuts(boolean val) { this.enableCuts = val; }
     public void setEnableRobustCuts(boolean val) { this.enableRobustCuts = val; }
     public void setUseNGRoutes(boolean val) { this.useNGRoutes = val; }
     public void setNgKSize(int k) { this.ngKSize = k; }
+    public void setPaperInstanceGroup(SolverConfig.PaperInstanceGroup group) {
+        this.paperInstanceGroup = group == null
+                ? SolverConfig.PaperInstanceGroup.UNSPECIFIED : group;
+    }
+    public SolverConfig.PaperInstanceGroup getPaperInstanceGroup() {
+        return paperInstanceGroup;
+    }
     public NodeSelectionStrategy getNodeSelectionStrategy() { return nodeSelectionStrategy; }
 
     private static NodeSelectionStrategy configuredNodeSelectionStrategy() {

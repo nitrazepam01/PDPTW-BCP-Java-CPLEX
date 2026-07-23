@@ -21,6 +21,7 @@ import java.util.*;
  *   Options:
  *     --paper-exact  Exact paper-facing BCP profile (BP, SR+robust, elementary)
  *     --profile=paper-exact  Alias for --paper-exact
+ *     --paper-group=<RC|RC_PLUS|LL|RC_REVERSE|RC_PLUS_REVERSE|LL_REVERSE>
  *     --bp           Enable Branch-and-Price (default: LP only)
  *     --nocuts       Disable Subset-Row cuts
  *     --robust       Enable rounded-capacity robust-cut separation
@@ -51,6 +52,8 @@ public class Main {
                 ? SolverConfig.PAPER_EXACT_MAX_BRANCH_NODES : 100;
         double timeLimit = paperExact
                 ? SolverConfig.PAPER_EXACT_TIME_LIMIT_SECONDS : 300.0;
+        SolverConfig.PaperInstanceGroup paperInstanceGroup =
+                SolverConfig.PaperInstanceGroup.UNSPECIFIED;
 
         int optionStart = 0;
         if (args.length > 0 && !args[0].startsWith("--")) {
@@ -103,6 +106,9 @@ public class Main {
                         maxBranchNodes = Integer.parseInt(arg.substring(8));
                     } else if (arg.startsWith("--time=")) {
                         timeLimit = Double.parseDouble(arg.substring(7));
+                    } else if (arg.startsWith("--paper-group=")) {
+                        paperInstanceGroup = SolverConfig.PaperInstanceGroup.parse(
+                                arg.substring("--paper-group=".length()));
                     } else {
                         throw new IllegalArgumentException("Unknown option: " + arg);
                     }
@@ -121,14 +127,16 @@ public class Main {
 
         if (instanceFile != null) {
             solveFromFile(instanceFile, branchAndPrice, enableCuts,
-                    enableRobustCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+                    enableRobustCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit,
+                    paperInstanceGroup);
         } else {
             // If a PDPTW_instances folder exists in the project root, run all instances
             File instDir = new File("PDPTW_instances");
             if (instDir.exists() && instDir.isDirectory()) {
                 System.out.println("Found PDPTW_instances folder. Running all instances inside...");
                 runInstancesFolder(instDir, branchAndPrice, enableCuts, enableRobustCuts,
-                        enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+                        enableNGRoutes, ngKSize, maxBranchNodes, timeLimit,
+                        paperInstanceGroup);
             } else {
                 runDemo(branchAndPrice, enableCuts, enableRobustCuts, enableNGRoutes, ngKSize);
             }
@@ -137,13 +145,15 @@ public class Main {
 
     private static void runInstancesFolder(File folder, boolean branchAndPrice, boolean enableCuts,
                                            boolean enableRobustCuts, boolean enableNGRoutes,
-                                           int ngKSize, int maxBranchNodes, double timeLimit) {
+                                           int ngKSize, int maxBranchNodes, double timeLimit,
+                                           SolverConfig.PaperInstanceGroup paperInstanceGroup) {
         List<File> toProcess = new ArrayList<>();
         collectInstanceFiles(folder, toProcess);
         for (File f : toProcess) {
             System.out.println("\n=== Running instance: " + f.getAbsolutePath() + " ===\n");
             solveFromFile(f.getAbsolutePath(), branchAndPrice, enableCuts, enableRobustCuts,
-                    enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+                    enableNGRoutes, ngKSize, maxBranchNodes, timeLimit,
+                    paperInstanceGroup);
         }
     }
 
@@ -169,7 +179,8 @@ public class Main {
 
     private static void solveFromFile(String filePath, boolean bp, boolean cuts,
                                        boolean robustCuts, boolean ng, int ngK,
-                                       int maxNodes, double timeLim) {
+                                       int maxNodes, double timeLim,
+                                       SolverConfig.PaperInstanceGroup requestedGroup) {
         try {
             System.out.println("Loading instance from: " + filePath);
             // Quick sanity check: skip files that are solver outputs (start with 'Instance:' or 'PDPTW SOLUTION')
@@ -199,7 +210,18 @@ public class Main {
             PDPTWInstance instance = PDPTWInstance.loadFromFile(filePath);
             System.out.println("Loaded: " + instance);
 
+            SolverConfig.PaperInstanceGroup effectiveGroup = requestedGroup;
+            if (effectiveGroup == SolverConfig.PaperInstanceGroup.UNSPECIFIED
+                    && SolverConfig.isPaperExactProfile()) {
+                effectiveGroup = SolverConfig.inferPaperInstanceGroup(filePath);
+                if (effectiveGroup != SolverConfig.PaperInstanceGroup.UNSPECIFIED) {
+                    System.out.println("[Paper profile] inferred instance group "
+                            + effectiveGroup + " from path: " + filePath);
+                }
+            }
+
             PDPTWSolver solver = new PDPTWSolver(instance);
+            solver.setPaperInstanceGroup(effectiveGroup);
             solver.setEnableBranchAndPrice(bp);
             solver.setEnableCuts(cuts);
             solver.setEnableRobustCuts(robustCuts);
@@ -214,8 +236,9 @@ public class Main {
             try (PrintWriter out = new PrintWriter(outputPath)) {
                 out.println(SolverConfig.configurationLine(
                         solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
-                        solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(),
-                        ngK, solver.getMaxBranchNodes(), solver.getTimeLimit()));
+                         solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(),
+                         ngK, solver.getMaxBranchNodes(), solver.getTimeLimit(),
+                         solver.getPaperInstanceGroup()));
                 out.println(solution);
             }
             System.out.println("\nSolution saved to: " + outputPath);

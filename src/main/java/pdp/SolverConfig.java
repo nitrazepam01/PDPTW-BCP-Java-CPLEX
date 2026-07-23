@@ -13,11 +13,34 @@ public final class SolverConfig {
     public static final int PAPER_EXACT_MAX_BRANCH_NODES = Integer.MAX_VALUE;
     public static final double PAPER_EXACT_TIME_LIMIT_SECONDS = 3600.0;
 
+    public enum PaperInstanceGroup {
+        UNSPECIFIED,
+        RC,
+        RC_PLUS,
+        LL,
+        RC_REVERSE,
+        RC_PLUS_REVERSE,
+        LL_REVERSE;
+
+        public boolean usesVehicleBranchBeforeCuts() {
+            return this == RC || this == RC_PLUS
+                    || this == RC_REVERSE || this == RC_PLUS_REVERSE;
+        }
+
+        public static PaperInstanceGroup parse(String value) {
+            if (value == null || value.isBlank()) return UNSPECIFIED;
+            String normalized = value.trim().toUpperCase(Locale.ROOT)
+                    .replace("RC+", "RC_PLUS").replace('-', '_');
+            return PaperInstanceGroup.valueOf(normalized);
+        }
+    }
+
     private SolverConfig() {}
 
     /** Apply default tuning properties only when not already set on the command line. */
     public static void applyDefaults() {
         setDefault("pdp.solver.profile", ENGINEERING_PROFILE);
+        setDefault("pdp.paper.instanceGroup", PaperInstanceGroup.UNSPECIFIED.name());
         setDefault("pdp.branching.nodeSelection", "BEST_BOUND");
         setDefault("pdp.pricing.strategy", "BIDIRECTIONAL_STATIC");
         setDefault("pdp.pricing.srDominance", "TAILORED");
@@ -75,11 +98,39 @@ public final class SolverConfig {
         return System.getProperty("pdp.solver.profile", ENGINEERING_PROFILE);
     }
 
+    public static PaperInstanceGroup currentPaperInstanceGroup() {
+        return PaperInstanceGroup.parse(System.getProperty(
+                "pdp.paper.instanceGroup", PaperInstanceGroup.UNSPECIFIED.name()));
+    }
+
+    public static PaperInstanceGroup inferPaperInstanceGroup(String filePath) {
+        if (filePath == null || filePath.isBlank()) return PaperInstanceGroup.UNSPECIFIED;
+        String normalized = filePath.replace('\\', '/').toLowerCase(Locale.ROOT);
+        boolean reverse = normalized.contains("_reverse");
+        if (normalized.contains("/pdptw_instances/rc/")) {
+            return reverse ? PaperInstanceGroup.RC_REVERSE : PaperInstanceGroup.RC;
+        }
+        if (normalized.contains("/pdptw_instances/ll/")) {
+            return reverse ? PaperInstanceGroup.LL_REVERSE : PaperInstanceGroup.LL;
+        }
+        return PaperInstanceGroup.UNSPECIFIED;
+    }
+
     public static String configurationLine(boolean branchAndPrice, boolean cuts,
                                            boolean robustCuts, boolean ngRoutes, int ngK,
                                            int maxBranchNodes, double timeLimitSeconds) {
+        return configurationLine(branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
+                maxBranchNodes, timeLimitSeconds, currentPaperInstanceGroup());
+    }
+
+    public static String configurationLine(boolean branchAndPrice, boolean cuts,
+                                           boolean robustCuts, boolean ngRoutes, int ngK,
+                                           int maxBranchNodes, double timeLimitSeconds,
+                                           PaperInstanceGroup paperInstanceGroup) {
         String timeLimit = Double.isInfinite(timeLimitSeconds)
                 ? "INF" : String.format(Locale.ROOT, "%.9g", timeLimitSeconds);
+        PaperInstanceGroup group = paperInstanceGroup == null
+                ? PaperInstanceGroup.UNSPECIFIED : paperInstanceGroup;
         boolean heuristicPricing = Boolean.parseBoolean(
                 System.getProperty("pdp.pricing.heuristic.enabled", "false"));
         boolean heuristicIgnoreOpen = Boolean.parseBoolean(
@@ -88,7 +139,8 @@ public final class SolverConfig {
         String pricingPipeline = heuristicPricing
                 ? "ARC_REDUCED_THEN_EXACT" : "EXACT_ONLY";
         return String.format(Locale.ROOT,
-                "SOLVER_CONFIG,profile=%s,branchAndPrice=%b,cuts=%b,robustCuts=%b,"
+                "SOLVER_CONFIG,profile=%s,paperGroup=%s,vehicleBranchBeforeCuts=%b,"
+                        + "branchAndPrice=%b,cuts=%b,robustCuts=%b,"
                         + "ngRoutes=%b,ngK=%d,pricingPipeline=%s,heuristicPricing=%b,"
                         + "heuristicMaxArcsPerNode=%s,heuristicIgnoreOpen=%b,"
                         + "paperArcReduced=%b,"
@@ -98,7 +150,8 @@ public final class SolverConfig {
                         + "cutOrder=RCI_2PATH_SR,pricingTimeLimitMs=%s,maxLabels=%s,"
                         + "mergeTimeLimitMs=%s,maxMergePairs=%s,maxRoutesPerIter=%s,"
                         + "cgMaxIterations=%s,maxBranchNodes=%d,timeLimitSeconds=%s",
-                currentProfile(), branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
+                currentProfile(), group, group.usesVehicleBranchBeforeCuts(),
+                branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
                 pricingPipeline, heuristicPricing,
                 System.getProperty("pdp.pricing.heuristic.maxArcsPerNode", "8"),
                 heuristicIgnoreOpen, heuristicPricing, paperIgnoreOpen,

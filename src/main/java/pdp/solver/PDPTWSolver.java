@@ -29,6 +29,7 @@ public class PDPTWSolver {
     private int ngKSize;
     private int maxBranchNodes;
     private double timeLimit;
+    private SolverConfig.PaperInstanceGroup paperInstanceGroup;
 
     // Results
     private Solution solution;
@@ -50,6 +51,7 @@ public class PDPTWSolver {
                 ? SolverConfig.PAPER_EXACT_MAX_BRANCH_NODES : 100;
         this.timeLimit = paperExact
                 ? SolverConfig.PAPER_EXACT_TIME_LIMIT_SECONDS : 300.0;
+        this.paperInstanceGroup = SolverConfig.currentPaperInstanceGroup();
     }
 
     // === Configuration ===
@@ -61,12 +63,19 @@ public class PDPTWSolver {
     public void setNgKSize(int k) { this.ngKSize = k; }
     public void setMaxBranchNodes(int n) { this.maxBranchNodes = n; }
     public void setTimeLimit(double sec) { this.timeLimit = sec; }
+    public void setPaperInstanceGroup(SolverConfig.PaperInstanceGroup group) {
+        this.paperInstanceGroup = group == null
+                ? SolverConfig.PaperInstanceGroup.UNSPECIFIED : group;
+    }
     public boolean isBranchAndPriceEnabled() { return enableBranchAndPrice; }
     public boolean areCutsEnabled() { return enableCuts; }
     public boolean areRobustCutsEnabled() { return enableRobustCuts; }
     public boolean areNGRoutesEnabled() { return enableNGRoutes; }
     public int getMaxBranchNodes() { return maxBranchNodes; }
     public double getTimeLimit() { return timeLimit; }
+    public SolverConfig.PaperInstanceGroup getPaperInstanceGroup() {
+        return paperInstanceGroup;
+    }
 
     // === Main solve method ===
 
@@ -103,9 +112,10 @@ public class PDPTWSolver {
                     : "NO"));
         System.out.println("  - Tree node selection: "
                 + System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND"));
+        System.out.println("  - Paper instance group: " + paperInstanceGroup);
         System.out.println(SolverConfig.configurationLine(
                 enableBranchAndPrice, enableCuts, enableRobustCuts, enableNGRoutes,
-                ngKSize, maxBranchNodes, timeLimit));
+                ngKSize, maxBranchNodes, timeLimit, paperInstanceGroup));
         System.out.println();
 
         // Initialize cut manager
@@ -115,6 +125,7 @@ public class PDPTWSolver {
             // === Full Branch-and-Price ===
             System.out.println("--- Phase 1: Branch-and-Price ---");
             BranchAndPrice bap = new BranchAndPrice(instance, cutManager, maxBranchNodes, timeLimit);
+            bap.setPaperInstanceGroup(paperInstanceGroup);
             bap.setEnableCuts(enableCuts);
             bap.setEnableRobustCuts(enableRobustCuts);
             bap.setUseNGRoutes(enableNGRoutes);

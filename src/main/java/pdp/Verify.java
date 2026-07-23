@@ -154,7 +154,8 @@ public class Verify {
                 "pdp.pricing.maxRoutesPerIter", "pdp.cg.maxIterations",
                 "pdp.pricing.heuristic.enabled",
                 "pdp.pricing.heuristic.maxArcsPerNode",
-                "pdp.pricing.heuristic.ignoreOpen"
+                "pdp.pricing.heuristic.ignoreOpen",
+                "pdp.paper.instanceGroup"
         };
         Map<String, String> old = new LinkedHashMap<>();
         for (String key : keys) {
@@ -178,6 +179,11 @@ public class Verify {
                     solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
                     solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(), 6,
                     solver.getMaxBranchNodes(), solver.getTimeLimit());
+            String rcConfig = SolverConfig.configurationLine(
+                    solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
+                    solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(), 6,
+                    solver.getMaxBranchNodes(), solver.getTimeLimit(),
+                    SolverConfig.PaperInstanceGroup.RC);
             System.setProperty("pdp.pricing.heuristic.ignoreOpen", "true");
 
             if (!SolverConfig.isPaperExactProfile()
@@ -234,6 +240,16 @@ public class Verify {
                     || !arcReducedOnlyConfig.contains("paperIgnoreOpen=false")
                     || !arcReducedOnlyConfig.contains("paperHeuristic=false")) {
                 violations.add("arc-reduced-only configuration audit line");
+            }
+            if (SolverConfig.PaperInstanceGroup.parse("RC+")
+                        != SolverConfig.PaperInstanceGroup.RC_PLUS
+                    || !SolverConfig.PaperInstanceGroup.RC.usesVehicleBranchBeforeCuts()
+                    || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE
+                        .usesVehicleBranchBeforeCuts()
+                    || SolverConfig.PaperInstanceGroup.LL.usesVehicleBranchBeforeCuts()
+                    || !rcConfig.contains("paperGroup=RC")
+                    || !rcConfig.contains("vehicleBranchBeforeCuts=true")) {
+                violations.add("paper instance-group configuration");
             }
         } finally {
             restoreProperties(old);
