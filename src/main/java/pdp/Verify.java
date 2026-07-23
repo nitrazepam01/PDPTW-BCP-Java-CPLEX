@@ -195,6 +195,7 @@ public class Verify {
                 && result.getLimitedNodes() == 0
                 && result.getExactNodes() > 0
                 && result.getInfeasibleNodes() > 0;
+        int baseTreeFailures;
         if (childTreeObserved && treeClosed && incumbentValid) {
             System.out.printf("[OK] root-fractional probe: closed tree, incumbent cost=%.9f, "
                     + "served=%d, exact=%d, limited=%d, infeasible=%d, "
@@ -203,15 +204,250 @@ public class Verify {
                     result.getLimitedNodes(), result.getInfeasibleNodes(),
                     result.getPrunedByBound(),
                     result.getPrunedByInfeasibility());
-            return 0;
-        }
-        if (!childTreeObserved) {
-            System.out.println("[LIMITED] root relaxation stayed integral; no child tree was observed");
+            baseTreeFailures = 0;
         } else {
-            System.out.printf("[FAIL] root-fractional tree contract: closed=%b, incumbentValid=%b%n",
-                    treeClosed, incumbentValid);
+            if (!childTreeObserved) {
+                System.out.println("[LIMITED] root relaxation stayed integral; no child tree was observed");
+            } else {
+                System.out.printf("[FAIL] root-fractional tree contract: closed=%b, incumbentValid=%b%n",
+                        treeClosed, incumbentValid);
+            }
+            baseTreeFailures = 2;
         }
-        return 2;
+        return baseTreeFailures + checkCutAwareFractionalChildTreeCertificate();
+    }
+
+    /**
+     * Certify the same active SR/robust rows at a fractional full-master root,
+     * both vehicle-count children, and the real B&P lifecycle. Separation is
+     * disabled so the fixture rows remain fixed and independently auditable.
+     */
+    private static int checkCutAwareFractionalChildTreeCertificate() {
+        PDPTWInstance instance = buildCutAwareFractionalFiveRequestInstance();
+        List<TinyRoute> routes = new TinyRouteOracle(instance).enumerateAllRoutes();
+        boolean routeFixtureValid = routes.size() == 21
+                && servedMaskCount(routes, requestMask(0)) == 1
+                && servedMaskCount(routes, requestMask(1)) == 1
+                && servedMaskCount(routes, requestMask(2)) == 1
+                && servedMaskCount(routes, requestMask(3)) == 1
+                && servedMaskCount(routes, requestMask(4)) == 1
+                && servedMaskCount(routes, requestMask(0, 1)) == 4
+                && servedMaskCount(routes, requestMask(0, 2)) == 4
+                && servedMaskCount(routes, requestMask(1, 2)) == 4
+                && servedMaskCount(routes, requestMask(3, 4)) == 4
+                && routes.stream().allMatch(route -> Math.abs(route.cost - 20.0) <= TINY_TOL);
+
+        ActiveRowFixture fullRows = buildCutAwareTreeRows(instance, 1100);
+        MasterProblem fullRoot = buildCompleteTinyMaster(instance, routes, fullRows);
+        double fullRootObjective = fullRoot.solve();
+        MasterActivity rootActivity = masterActivity(fullRoot, fullRows);
+        boolean fullRootValid = routeFixtureValid
+                && Double.isFinite(fullRootObjective)
+                && Math.abs(fullRootObjective - 50.0) <= TINY_TOL
+                && fullRoot.isSolutionCurrent()
+                && !fullRoot.isPhaseOneActive()
+                && fullRoot.getPhaseOneObjective() <= TINY_TOL
+                && rootActivity.fractional()
+                && Math.abs(rootActivity.fleet() - 2.5) <= TINY_TOL
+                && Math.abs(rootActivity.subsetRow() - 1.0) <= TINY_TOL
+                && Math.abs(rootActivity.robustRow() - 2.5) <= TINY_TOL
+                && rootActivity.artificialMass() <= TINY_TOL
+                && fullRoot.getPositiveRobustArtificialMass() <= TINY_TOL
+                && fullRoot.getPositiveBranchArtificialMass() <= TINY_TOL
+                && fullRoot.getNumConstraints() == 8
+                && sameActiveRowOrder(fullRoot, fullRows);
+
+        BranchingRule down = BranchingRule.createVehicleCountDown(
+                1110, rootActivity.fleet(), 1, null);
+        BranchingRule up = BranchingRule.createVehicleCountUp(
+                1111, rootActivity.fleet(), 1, null);
+
+        ActiveRowFixture fullDownRows = buildCutAwareTreeRows(
+                instance, 1120, List.of(down));
+        MasterProblem fullDown = buildCompleteTinyMaster(instance, routes, fullDownRows);
+        double fullDownObjective = fullDown.solve();
+        double fullDownPhaseObjective = fullDown.isSolutionCurrent()
+                ? fullDown.getPhaseOneObjective() : Double.NaN;
+        double fullDownArtificial = artificialMass(
+                fullDown.getColumns(), fullDown.getSolution())
+                + fullDown.getPositiveRobustArtificialMass()
+                + fullDown.getPositiveBranchArtificialMass();
+        boolean fullDownInfeasible = Math.abs(fullDownObjective - 0.5) <= TINY_TOL
+                && fullDown.isSolutionCurrent()
+                && fullDown.isPhaseOneActive()
+                && Math.abs(fullDownPhaseObjective - 0.5) <= TINY_TOL
+                && artificialMass(fullDown.getColumns(), fullDown.getSolution()) <= TINY_TOL
+                && fullDown.getPositiveRobustArtificialMass() <= TINY_TOL
+                && Math.abs(fullDown.getPositiveBranchArtificialMass() - 0.5) <= TINY_TOL
+                && Math.abs(fullDownArtificial - 0.5) <= TINY_TOL
+                && fullDown.getNumConstraints() == 9
+                && sameActiveRowOrder(fullDown, fullDownRows);
+
+        ActiveRowFixture fullUpRows = buildCutAwareTreeRows(
+                instance, 1130, List.of(up));
+        MasterProblem fullUp = buildCompleteTinyMaster(instance, routes, fullUpRows);
+        double fullUpObjective = fullUp.solve();
+        MasterActivity fullUpActivity = masterActivity(fullUp, fullUpRows);
+        boolean fullUpValid = Double.isFinite(fullUpObjective)
+                && Math.abs(fullUpObjective - 60.0) <= TINY_TOL
+                && fullUp.isSolutionCurrent()
+                && !fullUp.isPhaseOneActive()
+                && fullUp.getPhaseOneObjective() <= TINY_TOL
+                && Math.abs(fullUpActivity.fleet() - 3.0) <= TINY_TOL
+                && Math.abs(fullUpActivity.subsetRow() - 1.0) <= TINY_TOL
+                && Math.abs(fullUpActivity.robustRow() - 3.0) <= TINY_TOL
+                && fullUpActivity.artificialMass() <= TINY_TOL
+                && fullUp.getPositiveRobustArtificialMass() <= TINY_TOL
+                && fullUp.getPositiveBranchArtificialMass() <= TINY_TOL
+                && fullUp.getNumConstraints() == 9
+                && sameActiveRowOrder(fullUp, fullUpRows);
+
+        ActiveRowFixture rootCgRows = buildCutAwareTreeRows(instance, 1140);
+        pdp.colgen.ColumnGenerationSolver rootCg = configuredCutAwareTreeCg(
+                instance, rootCgRows);
+        pdp.colgen.ColumnGenerationSolver.CGResult rootResult = rootCg.solve();
+        MasterActivity cgRootActivity = masterActivity(
+                rootResult.getColumns(), rootResult.getSolution(), rootCgRows);
+        boolean rootCgValid = rootResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && rootResult.isLowerBoundProven()
+                && rootResult.hasCurrentRmpSolution()
+                && rootResult.getLastPricingResult() != null
+                && rootResult.getLastPricingResult().isExhaustive()
+                && rootResult.getModelVersion() == rootResult.getSolvedVersion()
+                && Math.abs(rootResult.getObjectiveValue() - fullRootObjective) <= TINY_TOL
+                && cgRootActivity.fractional()
+                && Math.abs(cgRootActivity.fleet() - rootActivity.fleet()) <= TINY_TOL
+                && Math.abs(cgRootActivity.subsetRow() - 1.0) <= TINY_TOL
+                && Math.abs(cgRootActivity.robustRow() - 2.5) <= TINY_TOL
+                && rootResult.getPositiveArtificialMass() <= TINY_TOL
+                && rootResult.getPositiveRobustArtificialMass() <= TINY_TOL
+                && rootResult.getPositiveBranchArtificialMass() <= TINY_TOL
+                && rootResult.getNumConstraints() == 8
+                && sameActiveRowOrder(rootResult, rootCgRows);
+
+        ActiveRowFixture downCgRows = buildCutAwareTreeRows(
+                instance, 1150, List.of(down));
+        pdp.colgen.ColumnGenerationSolver downCg = configuredCutAwareTreeCg(
+                instance, downCgRows);
+        pdp.colgen.ColumnGenerationSolver.CGResult downResult = downCg.solve();
+        double downArtificial = downResult.getPositiveArtificialMass()
+                + downResult.getPositiveRobustArtificialMass()
+                + downResult.getPositiveBranchArtificialMass();
+        boolean downCgValid = downResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE
+                && downResult.isInfeasibilityProven()
+                && downResult.getInfeasibilityProof()
+                    == pdp.colgen.ColumnGenerationSolver.InfeasibilityProof.EXHAUSTIVE_PHASE_ONE
+                && downResult.hasCurrentRmpSolution()
+                && downResult.getLastPricingResult() != null
+                && downResult.getLastPricingResult().isExhaustive()
+                && Math.abs(downResult.getObjectiveValue() - 0.5) <= TINY_TOL
+                && downResult.getPositiveArtificialMass() <= TINY_TOL
+                && downResult.getPositiveRobustArtificialMass() <= TINY_TOL
+                && Math.abs(downResult.getPositiveBranchArtificialMass() - 0.5) <= TINY_TOL
+                && Math.abs(downArtificial - 0.5) <= TINY_TOL
+                && !downResult.isLowerBoundProven()
+                && downResult.getNumConstraints() == 9
+                && sameActiveRowOrder(downResult, downCgRows);
+
+        ActiveRowFixture upCgRows = buildCutAwareTreeRows(
+                instance, 1160, List.of(up));
+        pdp.colgen.ColumnGenerationSolver upCg = configuredCutAwareTreeCg(
+                instance, upCgRows);
+        pdp.colgen.ColumnGenerationSolver.CGResult upResult = upCg.solve();
+        MasterActivity upCgActivity = masterActivity(
+                upResult.getColumns(), upResult.getSolution(), upCgRows);
+        boolean upCgValid = upResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && upResult.isLowerBoundProven()
+                && upResult.hasCurrentRmpSolution()
+                && upResult.getLastPricingResult() != null
+                && upResult.getLastPricingResult().isExhaustive()
+                && Math.abs(upResult.getObjectiveValue() - fullUpObjective) <= TINY_TOL
+                && Math.abs(upCgActivity.fleet() - 3.0) <= TINY_TOL
+                && Math.abs(upCgActivity.subsetRow() - 1.0) <= TINY_TOL
+                && Math.abs(upCgActivity.robustRow() - 3.0) <= TINY_TOL
+                && upResult.getPositiveArtificialMass() <= TINY_TOL
+                && upResult.getPositiveRobustArtificialMass() <= TINY_TOL
+                && upResult.getPositiveBranchArtificialMass() <= TINY_TOL
+                && upResult.getNumConstraints() == 9
+                && sameActiveRowOrder(upResult, upCgRows);
+
+        ActiveRowFixture treeRows = buildCutAwareTreeRows(instance, 1170);
+        TrackingCutManager treeManager = trackingCutManager(instance, treeRows);
+        BranchAndPrice bap = new BranchAndPrice(instance, treeManager, 30, 30.0);
+        bap.setEnableCuts(false);
+        bap.setEnableRobustCuts(false);
+        bap.setUseNGRoutes(false);
+        BranchAndPrice.BranchAndPriceResult treeResult = bap.solve();
+        IncumbentAudit incumbent = auditIncumbent(instance, treeResult, treeRows);
+        boolean treeValid = treeResult.getTreeStatus() == BranchAndPrice.TreeStatus.OPTIMAL
+                && treeResult.getExploredNodes() >= 3
+                && treeResult.getOpenNodes() == 0
+                && treeResult.getLimitedNodes() == 0
+                && treeResult.getExactNodes() >= 2
+                && treeResult.getInfeasibleNodes() >= 1
+                && treeResult.getPrunedByInfeasibility() >= 1
+                && treeManager.cutReads == 2 * treeResult.getExploredNodes()
+                && treeManager.robustReads == 2 * treeResult.getExploredNodes()
+                && treeManager.srSeparationCalls == 0
+                && treeManager.roundedCapacitySeparationCalls == 0
+                && treeManager.twoPathSeparationCalls == 0
+                && Math.abs(treeResult.getObjectiveValue() - fullUpObjective) <= TINY_TOL
+                && Math.abs(treeResult.getGlobalLowerBound() - fullUpObjective) <= 1e-5
+                && incumbent.valid()
+                && Math.abs(incumbent.cost() - fullUpObjective) <= TINY_TOL;
+
+        fullRoot.dispose();
+        fullDown.dispose();
+        fullUp.dispose();
+
+        int failures = 0;
+        if (!fullRootValid || !fullDownInfeasible || !fullUpValid) {
+            System.out.printf("[FAIL] cut-aware full-master tree fixture: routes=%d fixture=%b "
+                            + "root=%.9f fleet=%.9f SR=%.9f robust=%.9f fractional=%b "
+                            + "downPhaseI=%.9g downArtificial=%.9g up=%.9f%n",
+                    routes.size(), routeFixtureValid, fullRootObjective, rootActivity.fleet(),
+                    rootActivity.subsetRow(), rootActivity.robustRow(), rootActivity.fractional(),
+                    fullDownPhaseObjective, fullDownArtificial, fullUpObjective);
+            failures++;
+        }
+        if (!rootCgValid || !downCgValid || !upCgValid) {
+            System.out.printf("[FAIL] cut-aware child CG certificate: root=%s/%.9f "
+                            + "down=%s/%s/artificial=%.9g up=%s/%.9f%n",
+                    rootResult.getStatus(), rootResult.getObjectiveValue(),
+                    downResult.getStatus(), downResult.getInfeasibilityProof(), downArtificial,
+                    upResult.getStatus(), upResult.getObjectiveValue());
+            failures++;
+        }
+        if (!treeValid) {
+            System.out.printf("[FAIL] cut-aware B&P tree: status=%s explored=%d open=%d "
+                            + "exact=%d limited=%d infeasible=%d objective=%.9f "
+                            + "globalLB=%.9f incumbent=%b/%.9f rowReads=%d/%d "
+                            + "separation=%d/%d/%d%n",
+                    treeResult.getTreeStatus(), treeResult.getExploredNodes(),
+                    treeResult.getOpenNodes(), treeResult.getExactNodes(),
+                    treeResult.getLimitedNodes(), treeResult.getInfeasibleNodes(),
+                    treeResult.getObjectiveValue(), treeResult.getGlobalLowerBound(),
+                    incumbent.valid(), incumbent.cost(), treeManager.cutReads,
+                    treeManager.robustReads, treeManager.srSeparationCalls,
+                    treeManager.roundedCapacitySeparationCalls,
+                    treeManager.twoPathSeparationCalls);
+            failures++;
+        }
+        if (failures == 0) {
+            System.out.printf("[OK] cut-aware fractional child tree: routes=%d, root=%.9f "
+                            + "fleet=%.1f, up=%.9f, nodes=%d, exact=%d, limited=%d, "
+                            + "infeasible=%d, SR=%.1f, robust=%.1f, incumbent=%.9f, "
+                            + "rowReads=%d/%d%n",
+                    routes.size(), fullRootObjective, rootActivity.fleet(), fullUpObjective,
+                    treeResult.getExploredNodes(), treeResult.getExactNodes(),
+                    treeResult.getLimitedNodes(), treeResult.getInfeasibleNodes(),
+                    rootActivity.subsetRow(), rootActivity.robustRow(), incumbent.cost(),
+                    treeManager.cutReads, treeManager.robustReads);
+        }
+        return failures;
     }
 
     private static int checkIntegerIncumbentValidationContract() {
@@ -1648,6 +1884,141 @@ public class Verify {
         return cg;
     }
 
+    private static pdp.colgen.ColumnGenerationSolver configuredCutAwareTreeCg(
+            PDPTWInstance instance, ActiveRowFixture rows) {
+        pdp.colgen.ColumnGenerationSolver cg = configuredTinyCg(instance);
+        cg.setBranchingRules(rows.branchingRules);
+        cg.setCutManager(cutManager(instance, rows));
+        return cg;
+    }
+
+    private static MasterProblem buildCompleteTinyMaster(PDPTWInstance instance,
+                                                          List<TinyRoute> routes,
+                                                          ActiveRowFixture rows) {
+        MasterProblem master = new MasterProblem(instance);
+        master.addRobustRows(rows.robustRows);
+        master.addCuts(rows.cuts);
+        master.setBranchingRules(rows.branchingRules);
+        int columnId = 0;
+        for (TinyRoute route : routes) {
+            master.addColumn(new Column(
+                    columnId++, route.nodes, route.cost, 0.0, instance));
+        }
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            master.addColumn(new Column(columnId++, r, 1.0e7, instance));
+        }
+        return master;
+    }
+
+    private static CutManager cutManager(PDPTWInstance instance, ActiveRowFixture rows) {
+        CutManager manager = new CutManager(instance);
+        for (SubsetRowCut cut : rows.cuts) manager.addCut(cut);
+        manager.addRobustRows(rows.robustRows);
+        return manager;
+    }
+
+    private static TrackingCutManager trackingCutManager(PDPTWInstance instance,
+                                                          ActiveRowFixture rows) {
+        TrackingCutManager manager = new TrackingCutManager(instance);
+        for (SubsetRowCut cut : rows.cuts) manager.addCut(cut);
+        manager.addRobustRows(rows.robustRows);
+        return manager;
+    }
+
+    private static MasterActivity masterActivity(MasterProblem master,
+                                                  ActiveRowFixture rows) {
+        return masterActivity(master.getColumns(), master.getSolution(), rows);
+    }
+
+    private static MasterActivity masterActivity(List<Column> columns,
+                                                  double[] solution,
+                                                  ActiveRowFixture rows) {
+        if (columns == null || solution == null) {
+            return new MasterActivity(Double.NaN, Double.NaN, Double.NaN,
+                    Double.NaN, false);
+        }
+        double fleet = 0.0;
+        double subsetRow = 0.0;
+        double robustRow = 0.0;
+        double artificial = 0.0;
+        boolean fractional = false;
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            double theta = solution[k];
+            if (theta <= TINY_TOL) continue;
+            Column column = columns.get(k);
+            if (column.isArtificial()) {
+                artificial += theta;
+                continue;
+            }
+            fleet += column.getFleetCoefficient() * theta;
+            if (!rows.cuts.isEmpty()) {
+                subsetRow += rows.cuts.get(0)
+                        .getCoefficientForServedRequests(column.getServedRequests()) * theta;
+            }
+            if (!rows.robustRows.isEmpty()) {
+                robustRow += rows.robustRows.get(0)
+                        .getRouteCoefficient(column.getNodeSequence()) * theta;
+            }
+            if (Math.abs(theta - Math.rint(theta)) > TINY_TOL) fractional = true;
+        }
+        return new MasterActivity(fleet, subsetRow, robustRow, artificial, fractional);
+    }
+
+    private static IncumbentAudit auditIncumbent(
+            PDPTWInstance instance, BranchAndPrice.BranchAndPriceResult result,
+            ActiveRowFixture rows) {
+        Set<Integer> served = new HashSet<>();
+        double cost = 0.0;
+        double fleet = 0.0;
+        double subsetActivity = 0.0;
+        double robustActivity = 0.0;
+        boolean valid = result != null && !result.getColumns().isEmpty();
+        if (result == null) return new IncumbentAudit(false, Double.NaN);
+        for (Column column : result.getColumns()) {
+            if (column == null || column.isArtificial()) {
+                valid = false;
+                continue;
+            }
+            List<Integer> sequence = new ArrayList<>();
+            for (int node : column.getNodeSequence()) sequence.add(node);
+            if (!RouteChecker.isRouteFeasible(instance, sequence)
+                    || !Collections.disjoint(served, column.getServedRequests())) {
+                valid = false;
+            }
+            served.addAll(column.getServedRequests());
+            cost += column.getCost();
+            fleet += column.getFleetCoefficient();
+            if (!rows.cuts.isEmpty()) {
+                subsetActivity += rows.cuts.get(0)
+                        .getCoefficientForServedRequests(column.getServedRequests());
+            }
+            if (!rows.robustRows.isEmpty()) {
+                robustActivity += rows.robustRows.get(0)
+                        .getRouteCoefficient(column.getNodeSequence());
+            }
+        }
+        valid = valid
+                && served.size() == instance.getNumRequests()
+                && fleet <= instance.getNumVehicles() + TINY_TOL
+                && (rows.cuts.isEmpty()
+                    || subsetActivity <= rows.cuts.get(0).getRhs() + TINY_TOL)
+                && (rows.robustRows.isEmpty()
+                    || robustActivity + TINY_TOL >= rows.robustRows.get(0).getRhs())
+                && Double.isFinite(result.getObjectiveValue())
+                && Math.abs(cost - result.getObjectiveValue()) <= TINY_TOL;
+        return new IncumbentAudit(valid, cost);
+    }
+
+    private static int requestMask(int... requestIds) {
+        int mask = 0;
+        for (int requestId : requestIds) mask |= 1 << requestId;
+        return mask;
+    }
+
+    private static long servedMaskCount(List<TinyRoute> routes, int mask) {
+        return routes.stream().filter(route -> route.servedMask == mask).count();
+    }
+
     private static PDPTWInstance withVehicleCount(PDPTWInstance source, int vehicles,
                                                    String name) {
         return new PDPTWInstance(name, source.getStartDepot(), source.getEndDepot(),
@@ -1688,14 +2059,50 @@ public class Verify {
                 List.of(vehicleUp, requestZeroDown));
     }
 
+    private static ActiveRowFixture buildCutAwareTreeRows(PDPTWInstance instance,
+                                                           int idBase) {
+        return buildCutAwareTreeRows(instance, idBase, Collections.emptyList());
+    }
+
+    private static ActiveRowFixture buildCutAwareTreeRows(
+            PDPTWInstance instance, int idBase,
+            List<BranchingRule> branchingRules) {
+        SubsetRowCut sr = new SubsetRowCut(idBase, Set.of(0, 3, 4), 2);
+        Map<Long, Double> departures = new LinkedHashMap<>();
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            departures.put(CutManager.RobustRow.arcKey(
+                    instance.getStartDepotIndex(), instance.getPickupIndex(r)), 1.0);
+        }
+        CutManager.RobustRow robust = robustRow(idBase + 1,
+                "ACTIVE-TREE-DEPARTURES", CutManager.RobustRow.Sense.GE,
+                2.5, departures);
+        return new ActiveRowFixture(List.of(sr), List.of(robust), branchingRules);
+    }
+
     private static boolean sameActiveRowOrder(MasterProblem master, ActiveRowFixture rows) {
-        if (master.getActiveRobustRows().size() != rows.robustRows.size()
-                || master.getActiveCuts().size() != rows.cuts.size()
-                || master.getBranchingRules().size() != rows.branchingRules.size()) {
+        return sameActiveRowOrder(master.getActiveRobustRows(), master.getActiveCuts(),
+                master.getBranchingRules(), rows);
+    }
+
+    private static boolean sameActiveRowOrder(
+            pdp.colgen.ColumnGenerationSolver.CGResult result,
+            ActiveRowFixture rows) {
+        return sameActiveRowOrder(result.getActiveRobustRows(), result.getActiveCuts(),
+                result.getActiveBranchingRules(), rows);
+    }
+
+    private static boolean sameActiveRowOrder(
+            List<CutManager.RobustRow> actualRobustRows,
+            List<SubsetRowCut> actualCuts,
+            List<BranchingRule> actualBranchingRules,
+            ActiveRowFixture rows) {
+        if (actualRobustRows.size() != rows.robustRows.size()
+                || actualCuts.size() != rows.cuts.size()
+                || actualBranchingRules.size() != rows.branchingRules.size()) {
             return false;
         }
         for (int i = 0; i < rows.robustRows.size(); i++) {
-            CutManager.RobustRow actual = master.getActiveRobustRows().get(i);
+            CutManager.RobustRow actual = actualRobustRows.get(i);
             CutManager.RobustRow expected = rows.robustRows.get(i);
             if (!actual.getFamily().equals(expected.getFamily())
                     || actual.getSense() != expected.getSense()
@@ -1704,10 +2111,10 @@ public class Verify {
                         expected.getArcCoefficients())) return false;
         }
         for (int i = 0; i < rows.cuts.size(); i++) {
-            if (!master.getActiveCuts().get(i).equals(rows.cuts.get(i))) return false;
+            if (!actualCuts.get(i).equals(rows.cuts.get(i))) return false;
         }
         for (int i = 0; i < rows.branchingRules.size(); i++) {
-            BranchingRule actual = master.getBranchingRules().get(i);
+            BranchingRule actual = actualBranchingRules.get(i);
             BranchingRule expected = rows.branchingRules.get(i);
             if (actual.getType() != expected.getType()
                     || actual.isLeftBranch() != expected.isLeftBranch()
@@ -1784,6 +2191,56 @@ public class Verify {
             this.cuts = cuts;
             this.robustRows = robustRows;
             this.branchingRules = branchingRules;
+        }
+    }
+
+    private record MasterActivity(double fleet, double subsetRow,
+                                  double robustRow, double artificialMass,
+                                  boolean fractional) {}
+
+    private record IncumbentAudit(boolean valid, double cost) {}
+
+    private static final class TrackingCutManager extends CutManager {
+        int cutReads;
+        int robustReads;
+        int srSeparationCalls;
+        int roundedCapacitySeparationCalls;
+        int twoPathSeparationCalls;
+
+        TrackingCutManager(PDPTWInstance instance) {
+            super(instance);
+        }
+
+        @Override
+        public List<SubsetRowCut> getCuts() {
+            cutReads++;
+            return super.getCuts();
+        }
+
+        @Override
+        public List<CutManager.RobustRow> getRobustRows() {
+            robustReads++;
+            return super.getRobustRows();
+        }
+
+        @Override
+        public List<SubsetRowCut> separateCuts(List<Column> columns, double[] solution) {
+            srSeparationCalls++;
+            return super.separateCuts(columns, solution);
+        }
+
+        @Override
+        public List<CutManager.RobustRow> separateRoundedCapacityCuts(
+                List<Column> columns, double[] solution) {
+            roundedCapacitySeparationCalls++;
+            return super.separateRoundedCapacityCuts(columns, solution);
+        }
+
+        @Override
+        public List<CutManager.RobustRow> separateTwoPathCuts(
+                List<Column> columns, double[] solution) {
+            twoPathSeparationCalls++;
+            return super.separateTwoPathCuts(columns, solution);
         }
     }
 
@@ -2164,6 +2621,32 @@ public class Verify {
                         0, 100, 100, 1000, 1));
         return new PDPTWInstance("tiny-fractional-pair-3", start, end,
                 requests, 2.0, 1000.0, 2);
+    }
+
+    /**
+     * Two time-window-separated clusters. The three-request cluster has only
+     * single and pair routes, while the two-request cluster has its pair route.
+     * The complete root LP therefore uses 2.5 routes; an integer solution uses
+     * exactly three routes.
+     */
+    private static PDPTWInstance buildCutAwareFractionalFiveRequestInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 1000, 0, 0);
+        Node end = new Node(11, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 1000, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 10, 0, 10, 0,
+                        0, 11, 20, 1000, 1),
+                tinyRequest(1, 3, 4, 10, 0, 10, 0,
+                        0, 11, 20, 1000, 1),
+                tinyRequest(2, 5, 6, 10, 0, 10, 0,
+                        0, 11, 20, 1000, 1),
+                tinyRequest(3, 7, 8, -10, 0, -10, 0,
+                        0, 11, 20, 1000, 1),
+                tinyRequest(4, 9, 10, -10, 0, -10, 0,
+                        0, 11, 20, 1000, 1));
+        return new PDPTWInstance("tiny-cut-aware-fractional-5", start, end,
+                requests, 2.0, 1000.0, 3);
     }
 
     private static PDPTWInstance buildTightFourRequestInstance() {

@@ -423,6 +423,12 @@ public class ColumnGenerationSolver {
             terminationDetail = "Certified elementary pricing completed within reduced-cost tolerance";
         }
 
+        int numConstraints = master.getNumConstraints();
+        List<SubsetRowCut> activeCuts = new ArrayList<>(master.getActiveCuts());
+        List<CutManager.RobustRow> activeRobustRows =
+                new ArrayList<>(master.getActiveRobustRows());
+        List<BranchingRule> activeBranchingRules =
+                new ArrayList<>(master.getBranchingRules());
         master.dispose();
 
         return new CGResult(
@@ -447,7 +453,11 @@ public class ColumnGenerationSolver {
                 positiveBranchArtificialMass,
                 infeasibilityProof,
                 lowerBoundProven,
-                lowerBoundValue
+                lowerBoundValue,
+                numConstraints,
+                activeCuts,
+                activeRobustRows,
+                activeBranchingRules
         );
     }
 
@@ -575,6 +585,10 @@ public class ColumnGenerationSolver {
         private final InfeasibilityProof infeasibilityProof;
         private final boolean lowerBoundProven;
         private final double lowerBoundValue;
+        private final int numConstraints;
+        private final List<SubsetRowCut> activeCuts;
+        private final List<CutManager.RobustRow> activeRobustRows;
+        private final List<BranchingRule> activeBranchingRules;
 
         public CGResult(double obj, int iter, double time,
                         List<Column> cols, double[] sol,
@@ -586,7 +600,10 @@ public class ColumnGenerationSolver {
                         int positiveRobustArtificialRows, double positiveRobustArtificialMass,
                         int positiveBranchArtificialRows, double positiveBranchArtificialMass,
                         InfeasibilityProof infeasibilityProof,
-                        boolean lowerBoundProven, double lowerBoundValue) {
+                        boolean lowerBoundProven, double lowerBoundValue,
+                        int numConstraints, List<SubsetRowCut> activeCuts,
+                        List<CutManager.RobustRow> activeRobustRows,
+                        List<BranchingRule> activeBranchingRules) {
             this.objectiveValue = obj;
             this.iterations = iter;
             this.solveTime = time;
@@ -610,6 +627,12 @@ public class ColumnGenerationSolver {
                     ? InfeasibilityProof.NONE : infeasibilityProof;
             this.lowerBoundProven = lowerBoundProven;
             this.lowerBoundValue = lowerBoundProven ? lowerBoundValue : Double.NaN;
+            this.numConstraints = numConstraints;
+            this.activeCuts = Collections.unmodifiableList(new ArrayList<>(activeCuts));
+            this.activeRobustRows = Collections.unmodifiableList(
+                    new ArrayList<>(activeRobustRows));
+            this.activeBranchingRules = Collections.unmodifiableList(
+                    new ArrayList<>(activeBranchingRules));
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -642,5 +665,13 @@ public class ColumnGenerationSolver {
         }
         public boolean isLowerBoundProven() { return lowerBoundProven; }
         public double getLowerBoundValue() { return lowerBoundValue; }
+        public int getNumConstraints() { return numConstraints; }
+        public List<SubsetRowCut> getActiveCuts() { return activeCuts; }
+        public List<CutManager.RobustRow> getActiveRobustRows() {
+            return activeRobustRows;
+        }
+        public List<BranchingRule> getActiveBranchingRules() {
+            return activeBranchingRules;
+        }
     }
 }
