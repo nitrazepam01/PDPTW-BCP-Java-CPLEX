@@ -159,8 +159,10 @@ public class Verify {
                 || result.getOpenNodes() > 0;
         System.out.printf("Probe instance: %s, vehicles=%d%n",
                 instance.getName(), instance.getNumVehicles());
-        System.out.printf("Tree status=%s, explored=%d, open=%d, globalLB=%.9f%n",
+        System.out.printf("Tree status=%s, explored=%d, open=%d, exact=%d, limited=%d, "
+                        + "infeasible=%d, globalLB=%.9f%n",
                 result.getTreeStatus(), result.getExploredNodes(), result.getOpenNodes(),
+                result.getExactNodes(), result.getLimitedNodes(), result.getInfeasibleNodes(),
                 result.getGlobalLowerBound());
         List<Integer> covered = new ArrayList<>();
         Set<Integer> served = new HashSet<>();
@@ -187,11 +189,17 @@ public class Verify {
                 && Math.abs(incumbentCost - result.getObjectiveValue()) <= 1e-5;
         boolean treeClosed = result.getTreeStatus()
                 == pdp.branching.BranchAndPrice.TreeStatus.OPTIMAL
-                && result.getOpenNodes() == 0;
+                && result.getOpenNodes() == 0
+                && result.getLimitedNodes() == 0
+                && result.getExactNodes() > 0
+                && result.getInfeasibleNodes() > 0;
         if (childTreeObserved && treeClosed && incumbentValid) {
             System.out.printf("[OK] root-fractional probe: closed tree, incumbent cost=%.9f, "
-                    + "served=%d, prunedBound=%d, prunedInfeasible=%d%n",
-                    incumbentCost, served.size(), result.getPrunedByBound(),
+                    + "served=%d, exact=%d, limited=%d, infeasible=%d, "
+                    + "prunedBound=%d, prunedInfeasible=%d%n",
+                    incumbentCost, served.size(), result.getExactNodes(),
+                    result.getLimitedNodes(), result.getInfeasibleNodes(),
+                    result.getPrunedByBound(),
                     result.getPrunedByInfeasibility());
             return 0;
         }

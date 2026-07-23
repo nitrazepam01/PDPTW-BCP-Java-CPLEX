@@ -34,6 +34,9 @@ public class Solution {
     private final int openNodes;
     private final int prunedByBound;
     private final int prunedByInfeasibility;
+    private final int exactNodes;
+    private final int limitedNodes;
+    private final int infeasibleNodes;
     private final double globalLowerBound;
     private final String terminationReason;
 
@@ -73,7 +76,7 @@ public class Solution {
                 columnGenIterations, totalColumns, solveTime,
                 numCuts, branchNodesExplored, solveStatus,
                 currentRmpObjective, lowerBound,
-                "NOT_APPLICABLE", 0, 0, 0, lowerBound,
+                "NOT_APPLICABLE", 0, 0, 0, 0, 0, 0, lowerBound,
                 "LP-only result");
     }
 
@@ -85,6 +88,7 @@ public class Solution {
                     SolveStatus solveStatus, double currentRmpObjective,
                     double lowerBound, String treeStatus, int openNodes,
                     int prunedByBound, int prunedByInfeasibility,
+                    int exactNodes, int limitedNodes, int infeasibleNodes,
                     double globalLowerBound, String terminationReason) {
         this.instance = instance;
         this.tours = new ArrayList<>(tours);
@@ -103,6 +107,9 @@ public class Solution {
         this.openNodes = Math.max(0, openNodes);
         this.prunedByBound = Math.max(0, prunedByBound);
         this.prunedByInfeasibility = Math.max(0, prunedByInfeasibility);
+        this.exactNodes = Math.max(0, exactNodes);
+        this.limitedNodes = Math.max(0, limitedNodes);
+        this.infeasibleNodes = Math.max(0, infeasibleNodes);
         this.globalLowerBound = Double.isFinite(globalLowerBound)
                 ? globalLowerBound : Double.NaN;
         this.terminationReason = terminationReason != null
@@ -125,6 +132,9 @@ public class Solution {
     public int getOpenNodes() { return openNodes; }
     public int getPrunedByBound() { return prunedByBound; }
     public int getPrunedByInfeasibility() { return prunedByInfeasibility; }
+    public int getExactNodes() { return exactNodes; }
+    public int getLimitedNodes() { return limitedNodes; }
+    public int getInfeasibleNodes() { return infeasibleNodes; }
     public double getGlobalLowerBound() { return globalLowerBound; }
     public String getTerminationReason() { return terminationReason; }
 
@@ -192,6 +202,9 @@ public class Solution {
         sb.append(String.format("Open Nodes: %d%n", openNodes));
         sb.append(String.format("Pruned By Bound: %d%n", prunedByBound));
         sb.append(String.format("Pruned By Infeasibility: %d%n", prunedByInfeasibility));
+        sb.append(String.format("Exact Nodes: %d%n", exactNodes));
+        sb.append(String.format("Limited Nodes: %d%n", limitedNodes));
+        sb.append(String.format("Infeasible Nodes: %d%n", infeasibleNodes));
         if (Double.isFinite(globalLowerBound)) {
             sb.append(String.format("Global Lower Bound: %.4f%n", globalLowerBound));
         } else {

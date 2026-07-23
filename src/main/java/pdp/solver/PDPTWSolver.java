@@ -208,6 +208,9 @@ public class PDPTWSolver {
                 result.getOpenNodes(),
                 result.getPrunedByBound(),
                 result.getPrunedByInfeasibility(),
+                result.getExactNodes(),
+                result.getLimitedNodes(),
+                result.getInfeasibleNodes(),
                 result.getGlobalLowerBound(),
                 result.getTerminationReason()
         );

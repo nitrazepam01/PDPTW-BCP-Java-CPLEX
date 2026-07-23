@@ -52,6 +52,9 @@ public class BranchAndPrice {
     private int exploredNodes;
     private int prunedByBound;
     private int prunedByInfeasibility;
+    private int exactNodes;
+    private int limitedNodes;
+    private int infeasibleNodes;
     private int totalCgIterations;
     private int totalColumns;
     private double lastRmpObjective;
@@ -77,6 +80,9 @@ public class BranchAndPrice {
         this.exploredNodes = 0;
         this.prunedByBound = 0;
         this.prunedByInfeasibility = 0;
+        this.exactNodes = 0;
+        this.limitedNodes = 0;
+        this.infeasibleNodes = 0;
         this.totalCgIterations = 0;
         this.totalColumns = 0;
         this.lastRmpObjective = Double.NaN;
@@ -105,6 +111,9 @@ public class BranchAndPrice {
         exploredNodes = 0;
         prunedByBound = 0;
         prunedByInfeasibility = 0;
+        exactNodes = 0;
+        limitedNodes = 0;
+        infeasibleNodes = 0;
         totalCgIterations = 0;
         totalColumns = 0;
         lastRmpObjective = Double.NaN;
@@ -124,30 +133,36 @@ public class BranchAndPrice {
         rootNode.setExplored(true);
 
         if (rootStatus == NodeProcessStatus.INCOMPLETE) {
+            limitedNodes++;
+            keepOpen(rootNode);
             System.out.println("Root relaxation is incomplete or uncertified; stopping B&P without an optimality claim.");
             System.out.println("Tree status: " + TreeStatus.PRICING_LIMITED);
             return new BranchAndPriceResult(
                     Double.NaN, false, exploredNodes, bestIntegerColumns,
                     (System.currentTimeMillis() - startTime) / 1000.0,
                     TreeStatus.PRICING_LIMITED, openNodes.size(), prunedByBound,
-                    prunedByInfeasibility, Double.NaN,
+                    prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
+                    Double.NaN,
                     "root relaxation incomplete or uncertified",
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
 
         if (rootStatus == NodeProcessStatus.INFEASIBLE) {
+            infeasibleNodes++;
             System.out.println("Root node infeasible. Problem has no solution.");
             System.out.println("Tree status: " + TreeStatus.INFEASIBLE);
             return new BranchAndPriceResult(
                     Double.NaN, false, exploredNodes, bestIntegerColumns,
                     (System.currentTimeMillis() - startTime) / 1000.0,
                     TreeStatus.INFEASIBLE, openNodes.size(), prunedByBound,
-                    prunedByInfeasibility, Double.NaN, "root node infeasible",
+                    prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
+                    Double.NaN, "root node infeasible",
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
 
         IntegerIncumbentValidation rootValidation = validateIntegerIncumbent(rootNode);
         if (rootValidation.valid()) {
+            exactNodes++;
             System.out.println("Root LP solution is integer feasible!");
             bestIntegerObjective = rootValidation.objective();
             bestIntegerColumns = rootValidation.columns();
@@ -168,6 +183,7 @@ public class BranchAndPrice {
                     (System.currentTimeMillis() - startTime) / 1000.0,
                     rootOptimal ? TreeStatus.OPTIMAL : TreeStatus.INCUMBENT_HEURISTIC,
                     openNodes.size(), prunedByBound, prunedByInfeasibility,
+                    exactNodes, limitedNodes, infeasibleNodes,
                     rootOptimal ? rootNode.getLpObjective() : Double.NaN, rootOptimal
                             ? "root LP integer and bound-certified"
                             : "root LP integer but bound tolerance was insufficient",
@@ -175,13 +191,16 @@ public class BranchAndPrice {
         }
 
         if (rootValidation.thetaIntegral()) {
+            limitedNodes++;
+            keepOpen(rootNode);
             System.out.printf("Root theta vector is integral but incumbent validation failed: %s%n",
                     rootValidation.reason());
             return new BranchAndPriceResult(
                     Double.NaN, false, exploredNodes, bestIntegerColumns,
                     (System.currentTimeMillis() - startTime) / 1000.0,
                     TreeStatus.PRICING_LIMITED, openNodes.size(), prunedByBound,
-                    prunedByInfeasibility, Double.NaN,
+                    prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
+                    Double.NaN,
                     "integral theta vector failed incumbent validation: " + rootValidation.reason(),
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
@@ -189,6 +208,8 @@ public class BranchAndPrice {
         // Branch at root
         List<BranchingRule> branches = selectBranchingCandidates(rootNode);
         if (branches.size() < 2) {
+            limitedNodes++;
+            keepOpen(rootNode);
             double elapsedSeconds = (System.currentTimeMillis() - startTime) / 1000.0;
             System.out.println("No valid paper-compatible root branching candidate; "
                     + "stopping without an optimality claim.");
@@ -197,10 +218,12 @@ public class BranchAndPrice {
             return new BranchAndPriceResult(
                     Double.NaN, false, exploredNodes, bestIntegerColumns,
                     elapsedSeconds, TreeStatus.PRICING_LIMITED, openNodes.size(),
-                    prunedByBound, prunedByInfeasibility, Double.NaN,
+                    prunedByBound, prunedByInfeasibility,
+                    exactNodes, limitedNodes, infeasibleNodes, Double.NaN,
                     "fractional root had no valid paper-compatible branch candidate",
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
+        exactNodes++;
         createChildNodes(rootNode, branches);
 
         long elapsed = System.currentTimeMillis() - startTime;
@@ -227,18 +250,24 @@ public class BranchAndPrice {
 
             if (nodeStatus == NodeProcessStatus.INCOMPLETE) {
                 incompleteRelaxation = true;
+                limitedNodes++;
+                keepOpen(node);
                 System.out.printf("  Node %d relaxation is incomplete; stopping B&P without pruning it.%n",
                         node.getNodeId());
+                exploredNodes++;
                 break;
             } else if (nodeStatus == NodeProcessStatus.INFEASIBLE) {
+                infeasibleNodes++;
                 node.setPrunedByInfeasibility(true);
                 prunedByInfeasibility++;
             } else if (node.getLpObjective() >= bestIntegerObjective - boundTolerance()) {
+                exactNodes++;
                 node.setPrunedByBound(true);
                 prunedByBound++;
             } else {
                 IntegerIncumbentValidation validation = validateIntegerIncumbent(node);
                 if (validation.valid()) {
+                    exactNodes++;
                     node.setExplored(true);
                     double obj = validation.objective();
                     if (obj < bestIntegerObjective - 1e-6) {
@@ -252,18 +281,25 @@ public class BranchAndPrice {
                 }
                 if (validation.thetaIntegral()) {
                     incompleteRelaxation = true;
+                    limitedNodes++;
+                    keepOpen(node);
                     System.out.printf("  Node %d theta vector is integral but incumbent validation failed: %s%n",
                             node.getNodeId(), validation.reason());
+                    exploredNodes++;
                     break;
                 }
                 List<BranchingRule> candBranches = selectBranchingCandidates(node);
                 if (candBranches.size() < 2) {
                     incompleteRelaxation = true;
+                    limitedNodes++;
+                    keepOpen(node);
                     System.out.printf("  Node %d has no valid paper-compatible branch candidate; "
                                     + "stopping without an optimality claim.%n",
                             node.getNodeId());
+                    exploredNodes++;
                     break;
                 }
+                exactNodes++;
                 createChildNodes(node, candBranches);
                 node.setExplored(true);
             }
@@ -319,17 +355,24 @@ public class BranchAndPrice {
         double globalLowerBound = treeStatus == TreeStatus.OPTIMAL
                 ? globalLowerBound() : Double.NaN;
         System.out.printf("Tree status: %s, open=%d, prunedByBound=%d, "
-                        + "prunedByInfeasibility=%d, globalLB=%s%n",
+                        + "prunedByInfeasibility=%d, exact=%d, limited=%d, "
+                        + "infeasible=%d, globalLB=%s%n",
                 treeStatus, openNodes.size(), prunedByBound,
-                prunedByInfeasibility, formatBound(globalLowerBound));
+                prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
+                formatBound(globalLowerBound));
         return new BranchAndPriceResult(
                 reportedObjective,
                 treeClosed && bestIntegerObjective < Double.MAX_VALUE,
                 exploredNodes,
                 bestIntegerColumns,
                 totalTime, treeStatus, openNodes.size(), prunedByBound,
-                prunedByInfeasibility, globalLowerBound, terminationReason,
+                prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
+                globalLowerBound, terminationReason,
                 totalCgIterations, totalColumns, lastRmpObjective);
+    }
+
+    private void keepOpen(BranchNode node) {
+        if (node != null) openNodes.add(node);
     }
 
     /**
@@ -843,6 +886,9 @@ public class BranchAndPrice {
         private final int openNodes;
         private final int prunedByBound;
         private final int prunedByInfeasibility;
+        private final int exactNodes;
+        private final int limitedNodes;
+        private final int infeasibleNodes;
         private final double globalLowerBound;
         private final String terminationReason;
         private final int cgIterations;
@@ -853,14 +899,17 @@ public class BranchAndPrice {
                                     List<Column> cols, double time) {
             this(obj, opt, nodes, cols, time,
                     opt ? TreeStatus.OPTIMAL : TreeStatus.NO_INCUMBENT,
-                    0, 0, 0, Double.NaN, "legacy result constructor",
+                    0, 0, 0, 0, 0, 0,
+                    Double.NaN, "legacy result constructor",
                     0, 0, Double.NaN);
         }
 
         public BranchAndPriceResult(double obj, boolean opt, int nodes,
                                     List<Column> cols, double time, TreeStatus treeStatus,
                                     int openNodes, int prunedByBound,
-                                    int prunedByInfeasibility, double globalLowerBound,
+                                    int prunedByInfeasibility, int exactNodes,
+                                    int limitedNodes, int infeasibleNodes,
+                                    double globalLowerBound,
                                     String terminationReason, int cgIterations,
                                     int totalColumns, double currentRmpObjective) {
             this.objectiveValue = obj;
@@ -872,6 +921,9 @@ public class BranchAndPrice {
             this.openNodes = openNodes;
             this.prunedByBound = prunedByBound;
             this.prunedByInfeasibility = prunedByInfeasibility;
+            this.exactNodes = exactNodes;
+            this.limitedNodes = limitedNodes;
+            this.infeasibleNodes = infeasibleNodes;
             this.globalLowerBound = globalLowerBound;
             this.terminationReason = terminationReason;
             this.cgIterations = cgIterations;
@@ -888,6 +940,9 @@ public class BranchAndPrice {
         public int getOpenNodes() { return openNodes; }
         public int getPrunedByBound() { return prunedByBound; }
         public int getPrunedByInfeasibility() { return prunedByInfeasibility; }
+        public int getExactNodes() { return exactNodes; }
+        public int getLimitedNodes() { return limitedNodes; }
+        public int getInfeasibleNodes() { return infeasibleNodes; }
         public double getGlobalLowerBound() { return globalLowerBound; }
         public String getTerminationReason() { return terminationReason; }
         public int getCgIterations() { return cgIterations; }
