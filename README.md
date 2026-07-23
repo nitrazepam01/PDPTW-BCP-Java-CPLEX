@@ -50,8 +50,9 @@
    未知 row family 仍不得自动升级为 exact。
 6. 车辆数和 `SET_OUTFLOW` 分支已经形成主问题行、对偶、定价弧成本、Phase-I 松弛和
    DTI/PTI repair 闭环；Verify 已同时关闭 no-cuts 与 active SR/robust rows 的
-   root-fractional child tree。后者逐节点核对 active-row 快照、Phase-I 人工质量、完整路线
-   objective 和 incumbent；仍缺更广实例上的树级统计与论文实验表。
+   root-fractional child tree，并新增无 cuts 的 `SET_OUTFLOW -> vehicle-count` 两层树。验证
+   逐节点核对 branch-event/active-row 快照、Phase-I 人工质量、完整路线 objective 和
+   incumbent；仍缺带 cuts 的更广多层树统计与论文实验表。
 7. `Verify --tiny-oracle` 已用 4 个内存实例、48 组 dual 和 7 种策略独立校验
    elementary pricing；incomplete 文件运行仍标为 `LIMITED` 并非 PASS。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
@@ -675,7 +676,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | 2-path robust cuts | 有序 `pred(S)\\S -> S -> succ(S)\\S` label-setting 与 deterministic separation 已实现 | 已实现工程化版本 | 同上 | 更完整的跨实例 separation 回归 |
 | robust dual 后修复 DTI/PTI | forward DTI、backward PTI 和 merge repair 已实现 | 已实现基础闭环 | pricing cost preparation | 7 策略 exhaustive oracle、路线 RC 不变性 |
 | 车辆数优先分支 | floor/ceil row、dual、pricing contribution 已接通 | 已实现最小闭环 | `BranchAndPrice`, `MasterProblem`, pricing | vehicle branch contract |
-| 顶点集合出流分支 | deterministic `SET_OUTFLOW` candidate、floor/ceil、逐弧系数已接通 | 已实现最小闭环 | `BranchingRule`, `BranchAndPrice` | branch/fixed-dual/multi-row coefficient contract；真实 SET_OUTFLOW child tree 待补 |
+| 顶点集合出流分支 | deterministic `SET_OUTFLOW` candidate、floor/ceil、逐弧系数已接通 | 已实现真实多层 tiny 闭环 | `BranchingRule`, `BranchAndPrice` | branch/fixed-dual/multi-row coefficient contract；6-request SET_OUTFLOW -> vehicle child tree |
 | 不对单弧直接分支 | 论文 exact selector 不再选择 ARC/PRECEDENCE | 已纠正 | `BranchAndPrice` | selector source audit |
 | 节点上精确 CG | `CGStatus`/`PricingResult`/人工变量/版本门控已传播 | 已认证 row family 下有条件完成 | CG + pricing status | active-row root/down/up snapshots + exact tiny contracts |
 | 完整 BCP 最优性判断 | `TreeStatus`、open/prune/globalLB/reason 已输出 | 代表性 tiny 树已闭合 | `BranchAndPriceResult`, `Solution` | 扩大非整数实例和论文统计覆盖 |
@@ -2119,7 +2120,7 @@ rounded-capacity、2-path、paper-compatible branching 和代表性 cut-aware ch
 
 ```text
 P0: dynamic half-way final merge boundary 专项 oracle
-P0/P1: 多层 SET_OUTFLOW 与更大 fractional tree 的 exact-node certificate
+P0/P1: 带 active cuts 的多层 SET_OUTFLOW 与更大 fractional tree exact-node certificate
 P1: SR tailored dominance，只有 route-set/min-RC 等价后才能默认启用
 P1: strategy/node/cut-family/termination 的论文式累计统计
 持续保持：未知 row family 不自动进入 exact gate，robust cuts 先于 SR cuts
@@ -2352,7 +2353,7 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
 按功能覆盖估计，核心程序约 85%-90% 已有可运行实现；按严格的完整论文
-Branch-Cut-and-Price 复现估计约 70%-75%。这个数字不应替代逐项验收表，尤其不能
+Branch-Cut-and-Price 复现估计约 72%-77%。这个数字不应替代逐项验收表，尤其不能
 把一个 n=14 可行解当作整数最优证明。
 
 ### 17.4 当前未实现项和推荐顺序
@@ -2372,8 +2373,9 @@ Gschwind 2018 §2.4 和 Ropke 2009 §6.3 的 exact branching 不是单弧 forbid
 当前 `ARC_FORBID`、`ARC_FORCE`、`PRECEDENCE` 值仅保留兼容旧实验；论文兼容选择器不再
 选择它们。`SET_OUTFLOW` 已在已有 `BranchingRule`、`MasterProblem`、`BranchAndPrice`
 中实现，先完成 vehicle-count，再按 fractional outflow 选择集合并生成两个 floor/ceil child。
-no-cuts 与 active-row tiny tree 已验证代表性 exact BCP 生命周期；仍未完成的是更大实例、
-多层 `SET_OUTFLOW` 和未知 row family 下所有节点的普遍证书，而不是 branch row 本身的弧系数接线。
+no-cuts、active-row 和一个 `SET_OUTFLOW -> vehicle-count` 两层 tiny tree 已验证代表性 exact
+BCP 生命周期；仍未完成的是更大实例、带 cuts 的更广多层树和未知 row family 下所有节点的
+普遍证书，而不是 branch row 本身的弧系数接线。
 
 #### 2. 节点级 exact CG 和 BCP 状态
 
@@ -2621,8 +2623,8 @@ fidelity，应在现有 `BranchAndPrice` 内补一个有限 label-setting/route-
 当前 lower-bound gate 允许无 NG、活动 SR/robust rows 已进入 pricing、且 branch rows 支持
 additive pricing dual 的节点升级为 `LP_OPTIMAL`。n=12 with 60 SR cuts 已在根节点闭合；
 带 active SR/robust rows 的 fractional root 和两个 vehicle-count child 也已完成代表性证书。
-当前树级剩余工作不再是重复构造同类 tiny probe，而是：扩大到更复杂的 fractional
-`SET_OUTFLOW`/多层 child、累计 strategy/node/cut-family 统计，并验证更大实例中所有用于
+当前树级剩余工作不再是重复构造同类 tiny probe，而是：扩大到带 active cuts 的 fractional
+`SET_OUTFLOW`/更广多层 child、累计 strategy/node/cut-family 统计，并验证更大实例中所有用于
 prune 的节点都维持同一 exact gate。`openNodes`、`globalLowerBound`、exact/limited counters、
 incumbent 路线/覆盖/容量/时间窗/branch row/objective audit 已成为固定回归项。
 
@@ -2700,6 +2702,7 @@ src/main/java/pdp/Verify.java
 | 严格 Phase-I/II | tiny oracle 的 `lexicographic Phase-I certificate` | exact/limited base、robust rescue/impossible/tolerance、branch rescue 均正确分类 |
 | 活动行完整主问题对照 | tiny oracle 的 `active-row master certificate` | 15 条完整路线、7 种策略、2 SR + 2 robust + 2 branch rows 的 objective/order/dual/version 一致 |
 | cut-aware fractional child tree | `verify.bat --tiny-bp` 的 `tiny-cut-aware-fractional-5` | 21-route oracle；active SR + robust root/down/up row snapshots；Phase-I 0.5 infeasible child；objective/globalLB 60；open=0 |
+| SET_OUTFLOW multi-level tree | `verify.bat --tiny-bp` 的 `tiny-set-outflow-fractional-6` | 30-route oracle；root fleet=3/outflow=2.5；SET_OUTFLOW down infeasible/up objective 73.074813432；再分 Vehicles <=3/>=4；objective/globalLB 84.199502484；双 backend open=0 |
 | n=12 root B&P | `run.bat ... AA30_12.ll --bp --nocuts --nong --pricing=dynamic` | root LP integer；当前无 cuts/NG 模式报告 bound-certified root optimum |
 | n=14 root B&P | `run.bat ... t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic` | root LP integer；验证较大一点的运行稳定性 |
 | n=12 cut-aware root B&P | `run.bat ... AA30_12.ll --bp --nong --pricing=dynamic` | 60 SR cuts、881 columns、root `OPTIMAL`，value `421.699417814` |
@@ -2782,8 +2785,8 @@ counters、global LB 和 incumbent 路线。任一 child limited 仍必须停止
 
 当前 CPLEX 和 fallback 都返回 3-node tree，但测试只要求 `explored>=3`：up LP 存在等价的
 fractional optimal basis，其他求解器版本可以合法地继续创建孙节点。不能把某次 simplex
-basis 选择写成算法正确性前提。下一步是在更复杂的 fractional `SET_OUTFLOW`/多层树上复用
-同一证书，而不是继续增加只改变坐标的同构 tiny fixture。
+basis 选择写成算法正确性前提。`75d3830` 已在一个非同构 6-request fixture 上补出真实
+`SET_OUTFLOW -> vehicle-count` 两层分支；下一步是在 active cuts 和更广实例上复用同一证书。
 
 #### 17.10.5 带 cuts 的 exact pricing 认证路线
 
@@ -2810,8 +2813,9 @@ branch rows 解除；NG 仍被排除。解除依据不是单个算例，而是�
 
 robust separation 本身仍是 deterministic heuristic；“行有效”与“活动行定价完整”仍是
 两个独立命题。带 SR/robust rows 的 fractional root/child tree 已由 `6135961` 增加代表性
-证书。下一步不再重复解除同一 gate，而是扩展到多层 `SET_OUTFLOW` tree、未知 row family
-逐类认证，并补齐 paper-style strategy/node/cut-family 统计。
+证书；无 cuts 的真实两层 `SET_OUTFLOW -> vehicle-count` tree 已由 `75d3830` 闭合。下一步
+不再重复解除同一 gate，而是扩展到 active cuts 下的多层 tree、未知 row family 逐类认证，
+并补齐 paper-style strategy/node/cut-family 统计。
 
 #### 17.10.6 每轮修改和 Git 验收卡
 
@@ -2854,8 +2858,9 @@ git commit -m "<一个可验收问题对应的聚焦提交信息>"
 7. README 的差距矩阵、证据命令、限制说明和 Codenote 优化空间与源码同步。
 
 在这些条件满足之前，最准确的表述是：**论文算法的核心实现、小规模数学合同、
-root-integral n=12/n=14，以及一个 active-row root-fractional child tree 已复现；更广的
-非整数树、dynamic boundary、SR tailored dominance 和论文实验统计仍在推进。**
+root-integral n=12/n=14、一个 active-row root-fractional child tree，以及一个无 cuts 的
+两层 SET_OUTFLOW tree 已复现；更广/带 cuts 的非整数树、dynamic boundary、SR tailored
+dominance 和论文实验统计仍在推进。**
 
 ## 18. 当前 HEAD 权威继续复现手册（2026-07-23）
 
@@ -2868,7 +2873,7 @@ root-integral n=12/n=14，以及一个 active-row root-fractional child tree 已
 ```text
 project: G:\optbp\PDPTW20260528\PDPTW20260528
 branch: codex/pdptw-paper-reproduction
-implementation checkpoint: 6135961 test: certify cut-aware branch-and-price children
+implementation checkpoint: 75d3830 test: certify set-outflow branch-and-price tree
 paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
 forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
 paper scope: main paper PDF and papers already supplied in paper_required/ only
@@ -2912,9 +2917,9 @@ README.md
     时，才能声称 integer optimal；
 12. 实验统计比较的是 labeling strategies，而不是只比较最终路线可行性。
 
-当前项目已经实现了 1-10 的主体接线；第 11 项已经有 no-cuts 和 active-row tiny tree 的
-代表性闭环，但尚不能外推到任意 row family、任意规模和所有大实例节点；第 12 项仍未达到
-论文实验复现标准。当前最危险的剩余缺口已经从“有没有 cut-aware child certificate”转为：
+当前项目已经实现了 1-10 的主体接线；第 11 项已经有 vehicle-count、active-row 和
+SET_OUTFLOW -> vehicle-count 三类 tiny tree 代表性闭环，但尚不能外推到任意 row family、
+任意规模和所有大实例节点；第 12 项仍未达到论文实验复现标准。当前最危险的剩余缺口是：
 dynamic half-way 最终边界是否在所有 merge 候选上完整、SR tailored dominance 是否按论文
 实现、未知 row family 如何逐类进入 exact gate，以及 strategy/node/cut-family 统计能否稳定
 累计到整棵树。
@@ -2941,13 +2946,14 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 |---|---|---|
 | build | `Build done.` | 编译通过 |
 | `--tiny-oracle` | 48 dual cases x 7 strategies = 336 pricing runs, 0 failures | 基础 pricing、SR、robust、branch、DTI/PTI、merge 小规模合同通过 |
-| fallback `--tiny-oracle/--tiny-bp` | `java -cp target\\classes ...` 均为 0 failures / `OPTIMAL` | 两阶段 master、active-row snapshots 和两棵 fractional tree 同时通过自研 LPSolver |
+| fallback `--tiny-oracle/--tiny-bp` | `java -cp target\\classes ...` 均为 0 failures / `OPTIMAL` | 两阶段 master、active-row snapshots 和三棵 fractional tree 同时通过自研 LPSolver |
 | cut-aware fixed dual | 4 combined cases x 7 strategies, 0 failures | SR + GE robust + LE robust + SET_OUTFLOW 组合 arithmetic contract |
 | multi-row cut-aware | 3 combined cases x 7 strategies, 0 failures | 2 overlapping SR + 4 GE/LE robust + vehicle-count + 2 SET_OUTFLOW；full baseline route-set 与 exhaustive oracle 一致，其余策略保持 exact min RC |
 | active-row full master | 15 routes x 7 strategies，2 SR + 2 robust + 2 branch rows，0 failures | objective、row order、dual sign、model/solved version、三类人工质量一致 |
 | lexicographic Phase-I | exact/limited base、robust rescue/impossible/tolerance、branch rescue 全部通过 | 只有扣除 pricing tolerance 后下界仍为正的 exhaustive Phase-I 才能生成不可行证明 |
 | `--tiny-bp` no-cuts | incumbent validator 0 failures；3 nodes, open=0, exact=2, limited=0, infeasible=1, `OPTIMAL`, value `42.099751242` | no-cuts root-fractional 生命周期基线 |
 | `--tiny-bp` active rows | 21 routes；root 50/fleet 2.5；down Phase-I=0.5；up/tree value 60；当前 3 nodes, open=0, limited=0, infeasible=1 | 1 SR + 1 robust GE 的 root/down/up row snapshot、full-master/CG objective、真实 B&P 继承和 incumbent audit 同时通过 |
+| `--tiny-bp` SET_OUTFLOW | 30 routes；root 68.099751242/fleet 3/outflow 2.5；先 SET_OUTFLOW，再 vehicle-count；tree value/globalLB 84.199502484；5 nodes, open=0 | 两个 backend 均记录同一 `BranchEvent` 链：`S={1,2,3,4,5,6,7}` 的 `<=2/>=3`，再 `<=3/>=4`；down children 的 Phase-I 质量分别为 0.5/0.25 |
 | n=12 no cuts/no NG | value `421.699417814`, 2 vehicles, 609 columns, 6 CG iterations, root LP integer | elementary baseline 的小实例 root 收口 |
 | n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 715 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
 | n=12 with SR cuts/no NG | 60 SR cuts, 881 columns, 5 CG iterations, `OPTIMAL`, open=0, value `421.699417814` | cut-aware gate 在已认证 row family 上真实闭合；该算例仍是 root integer，不替代 child-tree 证书 |
@@ -2956,7 +2962,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 
 ```text
 工程可运行核心: 约 85%-90%
-严格论文级完整 BCP: 约 70%-75%
+严格论文级完整 BCP: 约 72%-77%
 ```
 
 这个比例只是管理口径，不能替代下面的逐项验收。
@@ -2979,9 +2985,9 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
 | Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits + Phase-I proof kind | 强：mixed-row + active-row master/child + Phase-I | 扩大多层 tree/row-family 覆盖 |
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 允许已认证 SR/robust/additive branch rows；拒绝 NG/unsupported branch | 强：full-master、n=12 60-SR root、fractional cut-aware child | 未知 row family 逐类认证 |
-| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil | 中强 | 论文 >= branch priority/depth-first 不同 |
-| B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：两棵 `--tiny-bp` tree + n=12/n=14 | 维持 validator 回归并累计统计 |
-| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；只按 Phase-I proof 剪枝 | 强：no-cuts/cut-aware tiny trees + n=12 cut-aware root | 更大非整数、多层 SET_OUTFLOW tree |
+| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil；BranchEvent 保存实际 selector 决策 | 强：row/CG contract + 真实两层 SET_OUTFLOW tree | 论文 >= branch priority/depth-first 不同 |
+| B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：三棵 `--tiny-bp` tree + n=12/n=14 | 维持 validator 回归并累计统计 |
+| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；只按 Phase-I proof 剪枝 | 强：vehicle/cut-aware/SET_OUTFLOW tiny trees + n=12 cut-aware root | 更大非整数、active-cut 多层 tree |
 | Experiment tables | `PricingStats`, `Solution` | 已有很多 pricing counters | 中 | 累计到 strategy/node/cut family 输出 |
 
 ### 18.4 当前源码职责边界
@@ -3027,9 +3033,11 @@ cost/direct RC audit。
 8. 真实 B&P 当前两个 backend 均为 3 nodes、exact=2、limited=0、infeasible=1、open=0、
    objective/globalLB=60，并通过独立 incumbent route/coverage/fleet/row/objective audit。
 
-因此“构造带 active SR/robust rows 的 fractional child tree”这一 P0 已关闭。剩余 P0/P1
-不再是重复做一个同构 tiny fixture，而是把同一证书扩展到多层 `SET_OUTFLOW`、更广实例和
-新的 row family，并保证所有用于 prune/global LB 的节点都能输出可累计的 exact 证据。
+因此“构造带 active SR/robust rows 的 fractional child tree”这一 P0 已关闭。`75d3830`
+又关闭了无 cuts 条件下真实 `SET_OUTFLOW` selector 和两层 child lifecycle：6-request
+双奇环 fixture 的完整路线 LP 先保持 fleet=3 整数、theta 分数，再触发集合出流分支。
+剩余 P0/P1 不再是重复做一个同构 tiny fixture，而是把同一证书扩展到 active cuts、
+更广实例和新的 row family，并保证所有用于 prune/global LB 的节点都能输出可累计的 exact 证据。
 
 只有 exact route-set oracle、row validity、artificial mass 和 RMP model-version 四项同时
 闭合，才可以为某一类 active rows 放宽 gate。放宽必须按 row family 小步提交；不能用
@@ -3064,6 +3072,29 @@ probe。节点只要出现 invalid integer-looking solution，就不能更新 in
 则补上 active-row child lifecycle：当前实测 root/down/up 三节点关闭，测试同时允许其他
 合法 LP basis 继续产生孙节点，避免把 simplex basis 写成 correctness 条件。后续重点是扩大
 多层树与统计覆盖，而不是再次证明同一个三节点形状。
+
+`75d3830 test: certify set-outflow branch-and-price tree` 进一步在现有文件中加入
+`tiny-set-outflow-fractional-6`，没有新增测试目录。两个互不混合的三请求奇环各产生 1.5
+条 fractional pair routes，因此 root theta 分数但 fleet activity 恰好为 3，生产 selector
+必须跳过车辆数分支。完整主问题、CG 和真实树的共同证据为：
+
+```text
+complete routes: 30
+root: objective=68.099751242242, fleet=3.0, x(delta+(S))=2.5
+SET_OUTFLOW <=2: Phase-I=0.5, base artificial=0.5, EXHAUSTIVE_PHASE_ONE
+SET_OUTFLOW >=3: objective=73.074813431681, fleet=3.25
+Vehicles <=3 below the up child: Phase-I=0.25, branch artificial=0.25
+Vehicles >=4 below the up child: integer objective=84.199502484484
+tree: OPTIMAL, explored=5, exact=3, limited=0, infeasible=2, open=0
+global lower bound=84.199502484484
+```
+
+`BranchAndPriceResult` 现在同时保存不可变 `BranchEvent` 快照，记录实际 expanded node 的
+type、activity、vertex set 和 floor/ceil RHS。两个 LP backend 都确认第一个事件为
+`SET_OUTFLOW(S={1,2,3,4,5,6,7}, 2.5 -> <=2/>=3)`，第二个事件为
+`VEHICLE_COUNT(3.25 -> <=3/>=4)`。这关闭了“树数值正确但测试无法证明生产 selector 真走了
+SET_OUTFLOW”的假阳性。它仍然只是无 cuts 的代表性两层证书，不能外推为任意活动行下的
+普遍 BCP 完整性。
 
 ### 18.7 Dynamic half-way 专项审计
 
@@ -3111,6 +3142,7 @@ docs: add authoritative reproduction continuation guide
 fix: validate branch-and-price integer incumbents
 test: expand mixed-row exact pricing oracle
 fix: preserve incomplete branch-and-price nodes
+test: certify set-outflow branch-and-price tree
 test: certify dynamic half-way boundary routes
 feat: add paper-style pricing and tree statistics
 ```
@@ -3143,11 +3175,13 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 6. n=12、n=14 代表性实例稳定，并能输出论文策略比较需要的统计；
 7. README 的差距、证据和限制与当前 HEAD 同步。
 
-当前第 1、2、4、5、7 项已有较强代表性证据；第 3 项已在两棵 tiny tree 和 root-integral
-n=12/n=14 上成立，但尚未覆盖任意规模/row family；第 6 项的实例稳定性已具备，论文策略
+当前第 1、2、4、5、7 项已有较强代表性证据；第 3 项已在三棵 tiny tree（含一个真实
+`SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14 上成立，但尚未覆盖
+任意规模/row family；第 6 项的实例稳定性已具备，论文策略
 统计仍未完成。因此现阶段应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
-root-level cut-aware B&P 和一个 active-row fractional child tree 已闭合；dynamic final
-boundary、SR tailored dominance、更广树级证书与论文实验统计尚未完成。
+root-level cut-aware B&P、一个 active-row fractional child tree 和一个无 cuts 两层
+SET_OUTFLOW tree 已闭合；dynamic final boundary、SR tailored dominance、带 cuts 的更广
+树级证书与论文实验统计尚未完成。
 
 ## 19. Codenote/优化空间（文档最终章节）
 
