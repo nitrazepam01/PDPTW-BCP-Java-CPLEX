@@ -207,9 +207,6 @@ public class ColumnGenerationSolver {
         String terminationDetail = "";
         BidirectionalLabelingSolver.PricingResult lastPricingResult = null;
         BidirectionalLabelingSolver.PricingResult lastHeuristicPricingResult = null;
-        int heuristicPricingCalls = 0;
-        int heuristicGeneratedColumns = 0;
-        int heuristicDuplicateColumns = 0;
 
         // Configure NG-route manager.  The NG relaxation only helps on large
         // instances: when numRequests is small (<= 2*ngKSize) the neighbourhood
@@ -306,7 +303,7 @@ public class ColumnGenerationSolver {
                 lastHeuristicPricingResult = pricingSolver.solvePricing(
                         BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED,
                         master.getSolvedVersion(), heuristicArcLimit);
-                heuristicPricingCalls++;
+                pricingAggregate.recordHeuristicPricing(lastHeuristicPricingResult);
                 if (BidirectionalLabelingSolver.auditMismatchCount > heuristicAuditBefore) {
                     status = CGStatus.NUMERICAL_ERROR;
                     terminationDetail = "Reduced-cost audit mismatch occurred during heuristic pricing";
@@ -316,8 +313,8 @@ public class ColumnGenerationSolver {
                 }
                 PricingInsertion heuristicInsertion = insertPricingRoutes(
                         lastHeuristicPricingResult);
-                heuristicGeneratedColumns += heuristicInsertion.inserted();
-                heuristicDuplicateColumns += heuristicInsertion.duplicates();
+                pricingAggregate.recordHeuristicColumns(heuristicInsertion.inserted(),
+                        heuristicInsertion.duplicates());
                 BidirectionalLabelingSolver.PricingStats heuristicStats =
                         lastHeuristicPricingResult.getStats();
                 System.out.printf("  CG Iter %d: phase=II RMP=%.4f, pass=%s strategy=%s "
@@ -501,6 +498,8 @@ public class ColumnGenerationSolver {
                 new ArrayList<>(master.getBranchingRules());
         master.dispose();
 
+        PricingAggregate pricingSnapshot = pricingAggregate.snapshot(
+                ngManager != null, enableCuts, activeCuts.size(), activeRobustRows.size());
         return new CGResult(
                 objective,
                 iterationCount,
@@ -510,7 +509,6 @@ public class ColumnGenerationSolver {
                 duals,
                 cutManager,
                 pricingCallCount,
-                heuristicPricingCalls,
                 status,
                 terminationDetail,
                 lastPricingResult,
@@ -530,10 +528,7 @@ public class ColumnGenerationSolver {
                 activeCuts,
                 activeRobustRows,
                 activeBranchingRules,
-                pricingAggregate.snapshot(ngManager != null, enableCuts,
-                        activeCuts.size(), activeRobustRows.size()),
-                heuristicGeneratedColumns,
-                heuristicDuplicateColumns
+                pricingSnapshot
         );
     }
 
@@ -695,6 +690,13 @@ public class ColumnGenerationSolver {
                 primaryTerminationCounts;
         private final Map<BidirectionalLabelingSolver.PricingTermination, Integer>
                 triggeredLimitCounts;
+        private final long heuristicPricingCalls;
+        private final long heuristicExhaustiveCalls;
+        private final long heuristicLimitedCalls;
+        private final Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                heuristicPrimaryTerminationCounts;
+        private final Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                heuristicTriggeredLimitCounts;
         private final long forwardLabelsCreated;
         private final long backwardLabelsCreated;
         private final long forwardLabelsProcessed;
@@ -717,6 +719,26 @@ public class ColumnGenerationSolver {
         private final long routesReturned;
         private final long generatedColumns;
         private final long duplicateColumns;
+        private final long heuristicForwardLabelsCreated;
+        private final long heuristicBackwardLabelsCreated;
+        private final long heuristicForwardLabelsProcessed;
+        private final long heuristicBackwardLabelsProcessed;
+        private final long heuristicForwardLabelsDominated;
+        private final long heuristicBackwardLabelsDominated;
+        private final long heuristicMergePairsChecked;
+        private final long heuristicForwardTimeMs;
+        private final long heuristicBackwardTimeMs;
+        private final long heuristicMergeTimeMs;
+        private final long heuristicNegativeRoutesFound;
+        private final long heuristicRoutesReturned;
+        private final long heuristicGeneratedColumns;
+        private final long heuristicDuplicateColumns;
+        private final long heuristicForwardCandidateArcs;
+        private final long heuristicForwardRetainedArcs;
+        private final long heuristicBackwardCandidateArcs;
+        private final long heuristicBackwardRetainedArcs;
+        private final long heuristicForwardMaskRejected;
+        private final long heuristicBackwardMaskRejected;
         private final long srRowsAdded;
         private final long rciRowsAdded;
         private final long twoPathRowsAdded;
@@ -741,6 +763,13 @@ public class ColumnGenerationSolver {
                     new EnumMap<>(source.primaryTerminationCounts));
             this.triggeredLimitCounts = Collections.unmodifiableMap(
                     new EnumMap<>(source.triggeredLimitCounts));
+            this.heuristicPricingCalls = source.heuristicPricingCalls;
+            this.heuristicExhaustiveCalls = source.heuristicExhaustiveCalls;
+            this.heuristicLimitedCalls = source.heuristicLimitedCalls;
+            this.heuristicPrimaryTerminationCounts = Collections.unmodifiableMap(
+                    new EnumMap<>(source.heuristicPrimaryTerminationCounts));
+            this.heuristicTriggeredLimitCounts = Collections.unmodifiableMap(
+                    new EnumMap<>(source.heuristicTriggeredLimitCounts));
             this.forwardLabelsCreated = source.forwardLabelsCreated;
             this.backwardLabelsCreated = source.backwardLabelsCreated;
             this.forwardLabelsProcessed = source.forwardLabelsProcessed;
@@ -763,6 +792,26 @@ public class ColumnGenerationSolver {
             this.routesReturned = source.routesReturned;
             this.generatedColumns = source.generatedColumns;
             this.duplicateColumns = source.duplicateColumns;
+            this.heuristicForwardLabelsCreated = source.heuristicForwardLabelsCreated;
+            this.heuristicBackwardLabelsCreated = source.heuristicBackwardLabelsCreated;
+            this.heuristicForwardLabelsProcessed = source.heuristicForwardLabelsProcessed;
+            this.heuristicBackwardLabelsProcessed = source.heuristicBackwardLabelsProcessed;
+            this.heuristicForwardLabelsDominated = source.heuristicForwardLabelsDominated;
+            this.heuristicBackwardLabelsDominated = source.heuristicBackwardLabelsDominated;
+            this.heuristicMergePairsChecked = source.heuristicMergePairsChecked;
+            this.heuristicForwardTimeMs = source.heuristicForwardTimeMs;
+            this.heuristicBackwardTimeMs = source.heuristicBackwardTimeMs;
+            this.heuristicMergeTimeMs = source.heuristicMergeTimeMs;
+            this.heuristicNegativeRoutesFound = source.heuristicNegativeRoutesFound;
+            this.heuristicRoutesReturned = source.heuristicRoutesReturned;
+            this.heuristicGeneratedColumns = source.heuristicGeneratedColumns;
+            this.heuristicDuplicateColumns = source.heuristicDuplicateColumns;
+            this.heuristicForwardCandidateArcs = source.heuristicForwardCandidateArcs;
+            this.heuristicForwardRetainedArcs = source.heuristicForwardRetainedArcs;
+            this.heuristicBackwardCandidateArcs = source.heuristicBackwardCandidateArcs;
+            this.heuristicBackwardRetainedArcs = source.heuristicBackwardRetainedArcs;
+            this.heuristicForwardMaskRejected = source.heuristicForwardMaskRejected;
+            this.heuristicBackwardMaskRejected = source.heuristicBackwardMaskRejected;
             this.srRowsAdded = source.srRowsAdded;
             this.rciRowsAdded = source.rciRowsAdded;
             this.twoPathRowsAdded = source.twoPathRowsAdded;
@@ -800,6 +849,17 @@ public class ColumnGenerationSolver {
                 getPrimaryTerminationCounts() { return primaryTerminationCounts; }
         public Map<BidirectionalLabelingSolver.PricingTermination, Integer>
                 getTriggeredLimitCounts() { return triggeredLimitCounts; }
+        public long getHeuristicPricingCalls() { return heuristicPricingCalls; }
+        public long getHeuristicExhaustiveCalls() { return heuristicExhaustiveCalls; }
+        public long getHeuristicLimitedCalls() { return heuristicLimitedCalls; }
+        public Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                getHeuristicPrimaryTerminationCounts() {
+            return heuristicPrimaryTerminationCounts;
+        }
+        public Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                getHeuristicTriggeredLimitCounts() {
+            return heuristicTriggeredLimitCounts;
+        }
         public long getForwardLabelsCreated() { return forwardLabelsCreated; }
         public long getBackwardLabelsCreated() { return backwardLabelsCreated; }
         public long getLabelsCreated() { return forwardLabelsCreated + backwardLabelsCreated; }
@@ -832,6 +892,73 @@ public class ColumnGenerationSolver {
         public long getRoutesReturned() { return routesReturned; }
         public long getGeneratedColumns() { return generatedColumns; }
         public long getDuplicateColumns() { return duplicateColumns; }
+        public long getHeuristicForwardLabelsCreated() {
+            return heuristicForwardLabelsCreated;
+        }
+        public long getHeuristicBackwardLabelsCreated() {
+            return heuristicBackwardLabelsCreated;
+        }
+        public long getHeuristicLabelsCreated() {
+            return heuristicForwardLabelsCreated + heuristicBackwardLabelsCreated;
+        }
+        public long getHeuristicForwardLabelsProcessed() {
+            return heuristicForwardLabelsProcessed;
+        }
+        public long getHeuristicBackwardLabelsProcessed() {
+            return heuristicBackwardLabelsProcessed;
+        }
+        public long getHeuristicLabelsProcessed() {
+            return heuristicForwardLabelsProcessed + heuristicBackwardLabelsProcessed;
+        }
+        public long getHeuristicForwardLabelsDominated() {
+            return heuristicForwardLabelsDominated;
+        }
+        public long getHeuristicBackwardLabelsDominated() {
+            return heuristicBackwardLabelsDominated;
+        }
+        public long getHeuristicLabelsDominated() {
+            return heuristicForwardLabelsDominated + heuristicBackwardLabelsDominated;
+        }
+        public long getHeuristicMergePairsChecked() { return heuristicMergePairsChecked; }
+        public long getHeuristicForwardTimeMs() { return heuristicForwardTimeMs; }
+        public long getHeuristicBackwardTimeMs() { return heuristicBackwardTimeMs; }
+        public long getHeuristicMergeTimeMs() { return heuristicMergeTimeMs; }
+        public long getHeuristicPricingTimeMs() {
+            return heuristicForwardTimeMs + heuristicBackwardTimeMs + heuristicMergeTimeMs;
+        }
+        public long getHeuristicNegativeRoutesFound() {
+            return heuristicNegativeRoutesFound;
+        }
+        public long getHeuristicRoutesReturned() { return heuristicRoutesReturned; }
+        public long getHeuristicGeneratedColumns() { return heuristicGeneratedColumns; }
+        public long getHeuristicDuplicateColumns() { return heuristicDuplicateColumns; }
+        public long getTotalGeneratedColumns() {
+            return generatedColumns + heuristicGeneratedColumns;
+        }
+        public long getTotalDuplicateColumns() {
+            return duplicateColumns + heuristicDuplicateColumns;
+        }
+        public long getHeuristicForwardCandidateArcs() {
+            return heuristicForwardCandidateArcs;
+        }
+        public long getHeuristicForwardRetainedArcs() {
+            return heuristicForwardRetainedArcs;
+        }
+        public long getHeuristicBackwardCandidateArcs() {
+            return heuristicBackwardCandidateArcs;
+        }
+        public long getHeuristicBackwardRetainedArcs() {
+            return heuristicBackwardRetainedArcs;
+        }
+        public long getHeuristicForwardMaskRejected() {
+            return heuristicForwardMaskRejected;
+        }
+        public long getHeuristicBackwardMaskRejected() {
+            return heuristicBackwardMaskRejected;
+        }
+        public long getHeuristicMaskRejected() {
+            return heuristicForwardMaskRejected + heuristicBackwardMaskRejected;
+        }
         public long getSrRowsAdded() { return srRowsAdded; }
         public long getRciRowsAdded() { return rciRowsAdded; }
         public long getTwoPathRowsAdded() { return twoPathRowsAdded; }
@@ -857,6 +984,15 @@ public class ColumnGenerationSolver {
         final EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer>
                 triggeredLimitCounts = new EnumMap<>(
                         BidirectionalLabelingSolver.PricingTermination.class);
+        long heuristicPricingCalls;
+        long heuristicExhaustiveCalls;
+        long heuristicLimitedCalls;
+        final EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer>
+                heuristicPrimaryTerminationCounts = new EnumMap<>(
+                        BidirectionalLabelingSolver.PricingTermination.class);
+        final EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer>
+                heuristicTriggeredLimitCounts = new EnumMap<>(
+                        BidirectionalLabelingSolver.PricingTermination.class);
         long forwardLabelsCreated;
         long backwardLabelsCreated;
         long forwardLabelsProcessed;
@@ -879,6 +1015,26 @@ public class ColumnGenerationSolver {
         long routesReturned;
         long generatedColumns;
         long duplicateColumns;
+        long heuristicForwardLabelsCreated;
+        long heuristicBackwardLabelsCreated;
+        long heuristicForwardLabelsProcessed;
+        long heuristicBackwardLabelsProcessed;
+        long heuristicForwardLabelsDominated;
+        long heuristicBackwardLabelsDominated;
+        long heuristicMergePairsChecked;
+        long heuristicForwardTimeMs;
+        long heuristicBackwardTimeMs;
+        long heuristicMergeTimeMs;
+        long heuristicNegativeRoutesFound;
+        long heuristicRoutesReturned;
+        long heuristicGeneratedColumns;
+        long heuristicDuplicateColumns;
+        long heuristicForwardCandidateArcs;
+        long heuristicForwardRetainedArcs;
+        long heuristicBackwardCandidateArcs;
+        long heuristicBackwardRetainedArcs;
+        long heuristicForwardMaskRejected;
+        long heuristicBackwardMaskRejected;
         long srRowsAdded;
         long rciRowsAdded;
         long twoPathRowsAdded;
@@ -934,6 +1090,42 @@ public class ColumnGenerationSolver {
             duplicateColumns += Math.max(0, duplicates);
         }
 
+        void recordHeuristicPricing(BidirectionalLabelingSolver.PricingResult result) {
+            if (result == null) return;
+            heuristicPricingCalls++;
+            if (result.isExhaustive()) heuristicExhaustiveCalls++;
+            else heuristicLimitedCalls++;
+            increment(heuristicPrimaryTerminationCounts, result.getTermination(), 1);
+            for (BidirectionalLabelingSolver.PricingTermination limit
+                    : result.getTriggeredLimits()) {
+                increment(heuristicTriggeredLimitCounts, limit, 1);
+            }
+            BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+            heuristicForwardLabelsCreated += stats.getForwardLabelsCreated();
+            heuristicBackwardLabelsCreated += stats.getBackwardLabelsCreated();
+            heuristicForwardLabelsProcessed += stats.getForwardLabelsProcessed();
+            heuristicBackwardLabelsProcessed += stats.getBackwardLabelsProcessed();
+            heuristicForwardLabelsDominated += stats.getForwardLabelsDominated();
+            heuristicBackwardLabelsDominated += stats.getBackwardLabelsDominated();
+            heuristicMergePairsChecked += stats.getMergePairsChecked();
+            heuristicForwardTimeMs += stats.getForwardTimeMs();
+            heuristicBackwardTimeMs += stats.getBackwardTimeMs();
+            heuristicMergeTimeMs += stats.getMergeTimeMs();
+            heuristicNegativeRoutesFound += stats.getRoutesFound();
+            heuristicRoutesReturned += stats.getRoutesReturned();
+            heuristicForwardCandidateArcs += stats.getHeuristicForwardCandidateArcs();
+            heuristicForwardRetainedArcs += stats.getHeuristicForwardRetainedArcs();
+            heuristicBackwardCandidateArcs += stats.getHeuristicBackwardCandidateArcs();
+            heuristicBackwardRetainedArcs += stats.getHeuristicBackwardRetainedArcs();
+            heuristicForwardMaskRejected += stats.getHeuristicForwardMaskRejected();
+            heuristicBackwardMaskRejected += stats.getHeuristicBackwardMaskRejected();
+        }
+
+        void recordHeuristicColumns(int inserted, int duplicates) {
+            heuristicGeneratedColumns += Math.max(0, inserted);
+            heuristicDuplicateColumns += Math.max(0, duplicates);
+        }
+
         void recordSrRows(int count) { srRowsAdded += Math.max(0, count); }
         void recordRciRows(int count) { rciRowsAdded += Math.max(0, count); }
         void recordTwoPathRows(int count) { twoPathRowsAdded += Math.max(0, count); }
@@ -946,6 +1138,13 @@ public class ColumnGenerationSolver {
             limitedCalls += value.limitedCalls;
             addMap(primaryTerminationCounts, value.primaryTerminationCounts);
             addMap(triggeredLimitCounts, value.triggeredLimitCounts);
+            heuristicPricingCalls += value.heuristicPricingCalls;
+            heuristicExhaustiveCalls += value.heuristicExhaustiveCalls;
+            heuristicLimitedCalls += value.heuristicLimitedCalls;
+            addMap(heuristicPrimaryTerminationCounts,
+                    value.heuristicPrimaryTerminationCounts);
+            addMap(heuristicTriggeredLimitCounts,
+                    value.heuristicTriggeredLimitCounts);
             forwardLabelsCreated += value.forwardLabelsCreated;
             backwardLabelsCreated += value.backwardLabelsCreated;
             forwardLabelsProcessed += value.forwardLabelsProcessed;
@@ -968,6 +1167,26 @@ public class ColumnGenerationSolver {
             routesReturned += value.routesReturned;
             generatedColumns += value.generatedColumns;
             duplicateColumns += value.duplicateColumns;
+            heuristicForwardLabelsCreated += value.heuristicForwardLabelsCreated;
+            heuristicBackwardLabelsCreated += value.heuristicBackwardLabelsCreated;
+            heuristicForwardLabelsProcessed += value.heuristicForwardLabelsProcessed;
+            heuristicBackwardLabelsProcessed += value.heuristicBackwardLabelsProcessed;
+            heuristicForwardLabelsDominated += value.heuristicForwardLabelsDominated;
+            heuristicBackwardLabelsDominated += value.heuristicBackwardLabelsDominated;
+            heuristicMergePairsChecked += value.heuristicMergePairsChecked;
+            heuristicForwardTimeMs += value.heuristicForwardTimeMs;
+            heuristicBackwardTimeMs += value.heuristicBackwardTimeMs;
+            heuristicMergeTimeMs += value.heuristicMergeTimeMs;
+            heuristicNegativeRoutesFound += value.heuristicNegativeRoutesFound;
+            heuristicRoutesReturned += value.heuristicRoutesReturned;
+            heuristicGeneratedColumns += value.heuristicGeneratedColumns;
+            heuristicDuplicateColumns += value.heuristicDuplicateColumns;
+            heuristicForwardCandidateArcs += value.heuristicForwardCandidateArcs;
+            heuristicForwardRetainedArcs += value.heuristicForwardRetainedArcs;
+            heuristicBackwardCandidateArcs += value.heuristicBackwardCandidateArcs;
+            heuristicBackwardRetainedArcs += value.heuristicBackwardRetainedArcs;
+            heuristicForwardMaskRejected += value.heuristicForwardMaskRejected;
+            heuristicBackwardMaskRejected += value.heuristicBackwardMaskRejected;
             srRowsAdded += value.srRowsAdded;
             rciRowsAdded += value.rciRowsAdded;
             twoPathRowsAdded += value.twoPathRowsAdded;
@@ -1018,7 +1237,6 @@ public class ColumnGenerationSolver {
         private final double[] dualPrices;
         private final CutManager cutManager;
         private final int pricingCalls;
-        private final int heuristicPricingCalls;
         private final CGStatus status;
         private final String terminationDetail;
         private final BidirectionalLabelingSolver.PricingResult lastPricingResult;
@@ -1039,13 +1257,10 @@ public class ColumnGenerationSolver {
         private final List<CutManager.RobustRow> activeRobustRows;
         private final List<BranchingRule> activeBranchingRules;
         private final PricingAggregate pricingAggregate;
-        private final int heuristicGeneratedColumns;
-        private final int heuristicDuplicateColumns;
 
         public CGResult(double obj, int iter, double time,
                         List<Column> cols, double[] sol,
                         double[] duals, CutManager cm, int pricingCalls,
-                        int heuristicPricingCalls,
                         CGStatus status, String terminationDetail,
                         BidirectionalLabelingSolver.PricingResult lastPricingResult,
                         BidirectionalLabelingSolver.PricingResult lastHeuristicPricingResult,
@@ -1058,8 +1273,7 @@ public class ColumnGenerationSolver {
                         int numConstraints, List<SubsetRowCut> activeCuts,
                         List<CutManager.RobustRow> activeRobustRows,
                         List<BranchingRule> activeBranchingRules,
-                        PricingAggregate pricingAggregate,
-                        int heuristicGeneratedColumns, int heuristicDuplicateColumns) {
+                        PricingAggregate pricingAggregate) {
             this.objectiveValue = obj;
             this.iterations = iter;
             this.solveTime = time;
@@ -1068,7 +1282,6 @@ public class ColumnGenerationSolver {
             this.dualPrices = duals != null ? duals.clone() : new double[0];
             this.cutManager = cm;
             this.pricingCalls = pricingCalls;
-            this.heuristicPricingCalls = heuristicPricingCalls;
             this.status = status;
             this.terminationDetail = terminationDetail;
             this.lastPricingResult = lastPricingResult;
@@ -1093,8 +1306,6 @@ public class ColumnGenerationSolver {
                     new ArrayList<>(activeBranchingRules));
             this.pricingAggregate = pricingAggregate == null
                     ? PricingAggregate.empty() : pricingAggregate;
-            this.heuristicGeneratedColumns = Math.max(0, heuristicGeneratedColumns);
-            this.heuristicDuplicateColumns = Math.max(0, heuristicDuplicateColumns);
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -1105,7 +1316,9 @@ public class ColumnGenerationSolver {
         public double[] getDualPrices() { return dualPrices.clone(); }
         public CutManager getCutManager() { return cutManager; }
         public int getPricingCalls() { return pricingCalls; }
-        public int getHeuristicPricingCalls() { return heuristicPricingCalls; }
+        public int getHeuristicPricingCalls() {
+            return Math.toIntExact(pricingAggregate.getHeuristicPricingCalls());
+        }
         public CGStatus getStatus() { return status; }
         public String getTerminationDetail() { return terminationDetail; }
         public BidirectionalLabelingSolver.PricingResult getLastPricingResult() {
@@ -1142,10 +1355,14 @@ public class ColumnGenerationSolver {
         public PricingAggregate getPricingAggregate() { return pricingAggregate; }
         public long getGeneratedColumns() { return pricingAggregate.getGeneratedColumns(); }
         public long getDuplicateColumns() { return pricingAggregate.getDuplicateColumns(); }
-        public int getHeuristicGeneratedColumns() { return heuristicGeneratedColumns; }
-        public int getHeuristicDuplicateColumns() { return heuristicDuplicateColumns; }
+        public int getHeuristicGeneratedColumns() {
+            return Math.toIntExact(pricingAggregate.getHeuristicGeneratedColumns());
+        }
+        public int getHeuristicDuplicateColumns() {
+            return Math.toIntExact(pricingAggregate.getHeuristicDuplicateColumns());
+        }
         public long getTotalGeneratedColumns() {
-            return pricingAggregate.getGeneratedColumns() + heuristicGeneratedColumns;
+            return pricingAggregate.getTotalGeneratedColumns();
         }
     }
 }

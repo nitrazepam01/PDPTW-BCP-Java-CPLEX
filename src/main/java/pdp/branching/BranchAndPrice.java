@@ -1144,10 +1144,10 @@ public class BranchAndPrice {
         public int getTotalColumns() { return totalColumns; }
         public int getPeakColumnPool() { return totalColumns; }
         public long getCumulativeInsertedColumns() {
-            return pricingAggregate.getGeneratedColumns();
+            return pricingAggregate.getTotalGeneratedColumns();
         }
         public long getDuplicateColumns() {
-            return pricingAggregate.getDuplicateColumns();
+            return pricingAggregate.getTotalDuplicateColumns();
         }
         public double getCurrentRmpObjective() { return currentRmpObjective; }
         public List<BranchEvent> getBranchEvents() { return branchEvents; }

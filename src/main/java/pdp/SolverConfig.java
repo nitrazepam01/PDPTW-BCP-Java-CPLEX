@@ -26,6 +26,8 @@ public final class SolverConfig {
         setDefault("pdp.pricing.mergeTimeLimitMs", "8000");
         setDefault("pdp.pricing.maxMergePairs", "30000000");
         setDefault("pdp.pricing.maxRoutesPerIter", "500");
+        setDefault("pdp.pricing.heuristic.enabled", "false");
+        setDefault("pdp.pricing.heuristic.maxArcsPerNode", "8");
         setDefault("pdp.cg.maxIterations", "500");
     }
 
@@ -40,6 +42,8 @@ public final class SolverConfig {
         setDefault("pdp.pricing.mergeTimeLimitMs", "-1");
         setDefault("pdp.pricing.maxMergePairs", "0");
         setDefault("pdp.pricing.maxRoutesPerIter", "0");
+        setDefault("pdp.pricing.heuristic.enabled", "true");
+        setDefault("pdp.pricing.heuristic.maxArcsPerNode", "8");
         setDefault("pdp.cg.maxIterations", Integer.toString(Integer.MAX_VALUE));
     }
 
@@ -54,6 +58,8 @@ public final class SolverConfig {
         setDefault("pdp.pricing.mergeTimeLimitMs", "8000");
         setDefault("pdp.pricing.maxMergePairs", "30000000");
         setDefault("pdp.pricing.maxRoutesPerIter", "500");
+        setDefault("pdp.pricing.heuristic.enabled", "false");
+        setDefault("pdp.pricing.heuristic.maxArcsPerNode", "8");
         setDefault("pdp.cg.maxIterations", "12");
     }
 
@@ -71,15 +77,24 @@ public final class SolverConfig {
                                            int maxBranchNodes, double timeLimitSeconds) {
         String timeLimit = Double.isInfinite(timeLimitSeconds)
                 ? "INF" : String.format(Locale.ROOT, "%.9g", timeLimitSeconds);
+        boolean heuristicPricing = Boolean.parseBoolean(
+                System.getProperty("pdp.pricing.heuristic.enabled", "false"));
+        String pricingPipeline = heuristicPricing
+                ? "ARC_REDUCED_THEN_EXACT" : "EXACT_ONLY";
         return String.format(Locale.ROOT,
                 "SOLVER_CONFIG,profile=%s,branchAndPrice=%b,cuts=%b,robustCuts=%b,"
-                        + "ngRoutes=%b,ngK=%d,pricingPipeline=EXACT_ONLY,paperHeuristic=false,"
+                        + "ngRoutes=%b,ngK=%d,pricingPipeline=%s,heuristicPricing=%b,"
+                        + "heuristicMaxArcsPerNode=%s,paperArcReduced=%b,"
+                        + "paperIgnoreOpen=false,paperHeuristic=false,"
                         + "pricingStrategy=%s,srDominance=%s,"
                         + "nodeSelection=%s,branchPriority=VEHICLE_THEN_SET_OUTFLOW,"
                         + "cutOrder=RCI_2PATH_SR,pricingTimeLimitMs=%s,maxLabels=%s,"
                         + "mergeTimeLimitMs=%s,maxMergePairs=%s,maxRoutesPerIter=%s,"
                         + "cgMaxIterations=%s,maxBranchNodes=%d,timeLimitSeconds=%s",
                 currentProfile(), branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
+                pricingPipeline, heuristicPricing,
+                System.getProperty("pdp.pricing.heuristic.maxArcsPerNode", "8"),
+                heuristicPricing,
                 System.getProperty("pdp.pricing.strategy", "BIDIRECTIONAL_STATIC"),
                 System.getProperty("pdp.pricing.srDominance", "TAILORED"),
                 System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND"),

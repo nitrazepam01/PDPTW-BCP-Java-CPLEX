@@ -150,7 +150,9 @@ public class Verify {
                 "pdp.pricing.strategy", "pdp.pricing.srDominance",
                 "pdp.pricing.timeLimitMs", "pdp.pricing.maxLabels",
                 "pdp.pricing.mergeTimeLimitMs", "pdp.pricing.maxMergePairs",
-                "pdp.pricing.maxRoutesPerIter", "pdp.cg.maxIterations"
+                "pdp.pricing.maxRoutesPerIter", "pdp.cg.maxIterations",
+                "pdp.pricing.heuristic.enabled",
+                "pdp.pricing.heuristic.maxArcsPerNode"
         };
         Map<String, String> old = new LinkedHashMap<>();
         for (String key : keys) {
@@ -191,15 +193,23 @@ public class Verify {
                     || !"-1".equals(System.getProperty("pdp.pricing.mergeTimeLimitMs"))
                     || !"0".equals(System.getProperty("pdp.pricing.maxMergePairs"))
                     || !"0".equals(System.getProperty("pdp.pricing.maxRoutesPerIter"))
+                    || !"true".equals(System.getProperty(
+                            "pdp.pricing.heuristic.enabled"))
+                    || !"8".equals(System.getProperty(
+                            "pdp.pricing.heuristic.maxArcsPerNode"))
                     || !Integer.toString(Integer.MAX_VALUE).equals(
                             System.getProperty("pdp.cg.maxIterations"))) {
-                violations.add("unrestricted exact pricing limits");
+                violations.add("two-level pricing defaults or exact fallback limits");
             }
             if (!config.contains("profile=PAPER_EXACT_BCP")
                     || !config.contains("branchAndPrice=true")
                     || !config.contains("robustCuts=true")
                     || !config.contains("ngRoutes=false")
-                    || !config.contains("pricingPipeline=EXACT_ONLY")
+                    || !config.contains("pricingPipeline=ARC_REDUCED_THEN_EXACT")
+                    || !config.contains("heuristicPricing=true")
+                    || !config.contains("heuristicMaxArcsPerNode=8")
+                    || !config.contains("paperArcReduced=true")
+                    || !config.contains("paperIgnoreOpen=false")
                     || !config.contains("paperHeuristic=false")
                     || !config.contains("nodeSelection=DEPTH_FIRST")
                     || !config.contains("branchPriority=VEHICLE_THEN_SET_OUTFLOW")
@@ -213,7 +223,7 @@ public class Verify {
 
         if (violations.isEmpty()) {
             System.out.println("[OK] paper exact profile: elementary BCP, SR+robust, "
-                    + "unrestricted pricing, depth-first tree and structured config");
+                    + "arc-reduced/exact pricing, depth-first tree and structured config");
             return 0;
         }
         for (String violation : violations) {
@@ -253,9 +263,12 @@ public class Verify {
                 instance.getName(), result));
         String paperStatsViolation = paperStatsRowsViolation(
                 experimentRows, result.getNodeRuns().size() + 1);
+        String paperHeuristicStatsViolation = paperHeuristicStatsRowsViolation(
+                experimentRows, result.getNodeRuns().size() + 1);
         String treePaperLine = experimentRows.get(
                 experimentRows.size() - 1).toPaperStatsLine();
         boolean paperStatsMatch = paperStatsViolation == null
+                && paperHeuristicStatsViolation == null
                 && samePricingAggregate(
                     experimentRows.get(experimentRows.size() - 1).getPricingAggregate(),
                     treeAggregate)
@@ -340,6 +353,10 @@ public class Verify {
                 if (paperStatsViolation != null) {
                     System.out.printf("[FAIL] B&P PAPER_STATS: %s%n",
                             paperStatsViolation);
+                }
+                if (paperHeuristicStatsViolation != null) {
+                    System.out.printf("[FAIL] B&P PAPER_HEURISTIC_STATS: %s%n",
+                            paperHeuristicStatsViolation);
                 }
             }
             baseTreeFailures = 2;
@@ -974,7 +991,14 @@ public class Verify {
                     9, vehicleDownRows)
                 && exactCgMatches(vehicleUpCg, integerObjective, 9, vehicleUpRows);
 
-        BranchAndPrice bap = new BranchAndPrice(instance, null, 30, 30.0);
+        List<SubsetRowCut> inheritedSrRows = List.of(
+                new SubsetRowCut(1210, Set.of(0, 3, 4), 2),
+                new SubsetRowCut(1211, Set.of(0, 3, 5), 2));
+        CutManager treeManager = new CutManager(instance);
+        for (SubsetRowCut cut : inheritedSrRows) treeManager.addCut(cut);
+        ActiveRowFixture inheritedTreeRows = new ActiveRowFixture(
+                inheritedSrRows, Collections.emptyList(), Collections.emptyList());
+        BranchAndPrice bap = new BranchAndPrice(instance, treeManager, 30, 30.0);
         bap.setEnableCuts(false);
         bap.setEnableRobustCuts(false);
         bap.setUseNGRoutes(false);
@@ -995,17 +1019,41 @@ public class Verify {
                 && Math.abs(events.get(1).activity() - 3.25) <= TINY_TOL
                 && Math.abs(events.get(1).downRhs() - 3.0) <= TINY_TOL
                 && Math.abs(events.get(1).upRhs() - 4.0) <= TINY_TOL;
-        IncumbentAudit incumbent = auditIncumbent(instance, tree, emptyRows);
+        IncumbentAudit incumbent = auditIncumbent(instance, tree, inheritedTreeRows);
+        List<BranchAndPrice.NodeRunStats> nodeRuns = tree.getNodeRuns();
+        int maxDepth = nodeRuns.stream().mapToInt(BranchAndPrice.NodeRunStats::depth)
+                .max().orElse(-1);
+        boolean inheritedRowsAtEveryNode = !nodeRuns.isEmpty()
+                && nodeRuns.stream().allMatch(node -> node.activeSrRows() == 2);
+        boolean depthTwoRowsCertified = nodeRuns.stream()
+                .filter(node -> node.depth() >= 2)
+                .allMatch(node -> node.activeBranchRows() == 2
+                        && Boolean.TRUE.equals(node.finalPricingExhaustive())
+                        && "COMPLETE".equals(node.finalPricingTermination()));
+        boolean allNodePricingExact = !nodeRuns.isEmpty()
+                && nodeRuns.stream().allMatch(node ->
+                    ("PROVEN".equals(node.nodeStatus())
+                        || "INFEASIBLE".equals(node.nodeStatus()))
+                    && Boolean.TRUE.equals(node.finalPricingExhaustive())
+                    && "COMPLETE".equals(node.finalPricingTermination()));
         boolean treeValid = tree.getTreeStatus() == BranchAndPrice.TreeStatus.OPTIMAL
                 && tree.getExploredNodes() >= 5
+                && maxDepth >= 2
                 && tree.getOpenNodes() == 0
                 && tree.getLimitedNodes() == 0
                 && tree.getExactNodes() >= 3
                 && tree.getInfeasibleNodes() >= 2
+                && Math.abs(tree.getObjectiveValue() - 84.199502484484) <= 1e-6
+                && Math.abs(tree.getGlobalLowerBound() - 84.199502484484) <= 1e-5
                 && Math.abs(tree.getObjectiveValue() - integerObjective) <= 1e-6
                 && Math.abs(tree.getGlobalLowerBound() - integerObjective) <= 1e-5
                 && incumbent.valid()
                 && Math.abs(incumbent.cost() - integerObjective) <= 1e-6
+                && treeManager.getNumCuts() == 2
+                && treeManager.getCuts().equals(inheritedSrRows)
+                && inheritedRowsAtEveryNode
+                && depthTwoRowsCertified
+                && allNodePricingExact
                 && treeAggregateViolation == null
                 && treeAggregate.getLimitedCalls() == 0
                 && treeAggregate.getExhaustiveCalls() == treeAggregate.getPricingCalls()
@@ -1015,7 +1063,7 @@ public class Verify {
                     == treeAggregate.getRoutesReturned()
                 && !treeAggregate.isNgEffective()
                 && !treeAggregate.isCutsEnabled()
-                && treeAggregate.getActiveSrRows() == 0
+                && treeAggregate.getActiveSrRows() == 2
                 && treeAggregate.getActiveRobustRows() == 0;
 
         fullRoot.dispose();
@@ -1047,13 +1095,17 @@ public class Verify {
             failures++;
         }
         if (!traceValid || !treeValid) {
-            System.out.printf("[FAIL] SET_OUTFLOW real tree: trace=%b events=%s status=%s "
+            System.out.printf("[FAIL] SET_OUTFLOW active-SR depth-two tree: trace=%b events=%s status=%s "
                             + "explored=%d exact=%d limited=%d infeasible=%d "
-                            + "objective=%.9f globalLB=%.9f incumbent=%b/%.9f%n",
+                            + "objective=%.9f globalLB=%.9f incumbent=%b/%.9f "
+                            + "depth=%d rows=%s inherited=%b depthTwo=%b exactPricing=%b%n",
                     traceValid, events, tree.getTreeStatus(), tree.getExploredNodes(),
                     tree.getExactNodes(), tree.getLimitedNodes(), tree.getInfeasibleNodes(),
                     tree.getObjectiveValue(), tree.getGlobalLowerBound(),
-                    incumbent.valid(), incumbent.cost());
+                    incumbent.valid(), incumbent.cost(), maxDepth,
+                    nodeRuns.stream().map(node -> node.depth() + ":"
+                            + node.activeSrRows() + "/" + node.activeBranchRows()).toList(),
+                    inheritedRowsAtEveryNode, depthTwoRowsCertified, allNodePricingExact);
             if (treeAggregateViolation != null) {
                 System.out.printf("[FAIL] SET_OUTFLOW tree aggregate: %s%n",
                         treeAggregateViolation);
@@ -1061,12 +1113,13 @@ public class Verify {
             failures++;
         }
         if (failures == 0) {
-            System.out.printf("[OK] SET_OUTFLOW fractional tree: routes=%d root=%.9f "
+            System.out.printf("[OK] SET_OUTFLOW active-SR depth-two tree: routes=%d root=%.9f "
                             + "fleet=%.2f outflow=%.2f up=%.9f/fleet=%.2f "
-                            + "integer=%.9f nodes=%d exact=%d infeasible=%d events=%s%n",
+                            + "integer=%.9f nodes=%d depth=%d SR=%d exact=%d infeasible=%d events=%s%n",
                     routes.size(), rootObjective, rootActivity.fleet(), rootOutflow,
                     upObjective, upActivity.fleet(), integerObjective,
-                    tree.getExploredNodes(), tree.getExactNodes(),
+                    tree.getExploredNodes(), maxDepth, treeAggregate.getActiveSrRows(),
+                    tree.getExactNodes(),
                     tree.getInfeasibleNodes(), events);
         }
         return failures;
@@ -2992,8 +3045,10 @@ public class Verify {
         pdp.colgen.ColumnGenerationSolver.CGResult cg = solver.getLastCGResult();
         List<Solution.ExperimentStatsRow> rows = solution.getExperimentStats();
         String violation = paperStatsRowsViolation(rows, 2);
+        String heuristicViolation = paperHeuristicStatsRowsViolation(rows, 2);
         boolean ok = cg != null
                 && violation == null
+                && heuristicViolation == null
                 && "node".equals(rows.get(0).getScope())
                 && Integer.valueOf(0).equals(rows.get(0).getNodeId())
                 && "tree".equals(rows.get(1).getScope())
@@ -3007,11 +3062,15 @@ public class Verify {
         String rendered = solution.toString();
         for (Solution.ExperimentStatsRow row : rows) {
             ok &= rendered.contains(row.toPaperStatsLine());
+            ok &= rendered.contains(row.toPaperHeuristicStatsLine());
         }
         ok &= rows.get(1).toPaperStatsLine().contains(",exhaustive=true,");
         String quotedInstanceLine = Solution.ExperimentStatsRow.fromCgNode(
                 "tiny,quoted", cg).toPaperStatsLine();
+        String quotedHeuristicLine = Solution.ExperimentStatsRow.fromCgNode(
+                "tiny,quoted", cg).toPaperHeuristicStatsLine();
         ok &= quotedInstanceLine.contains(",\"instance=tiny,quoted\"");
+        ok &= quotedHeuristicLine.contains(",\"instance=tiny,quoted\"");
         String oldMaxLabels = System.getProperty("pdp.pricing.maxLabels");
         boolean incompleteIncumbentSuppressed;
         try {
@@ -3038,13 +3097,15 @@ public class Verify {
         }
         ok &= incompleteIncumbentSuppressed;
         if (!ok) {
-            System.out.printf("[FAIL] PAPER_STATS LP contract: rows=%d violation=%s%n",
-                    rows.size(), violation);
+            System.out.printf("[FAIL] paper stats LP contract: rows=%d "
+                            + "exactViolation=%s heuristicViolation=%s%n",
+                    rows.size(), violation, heuristicViolation);
             return 1;
         }
-        System.out.printf("[OK] PAPER_STATS LP contract: %d fixed-schema rows, "
-                        + "pricingCalls=%d generated=%d peakPool=%d%n",
+        System.out.printf("[OK] paper stats LP contract: %d paired fixed-schema rows, "
+                        + "exactCalls=%d heuristicCalls=%d generated=%d peakPool=%d%n",
                 rows.size(), cg.getPricingAggregate().getPricingCalls(),
+                cg.getPricingAggregate().getHeuristicPricingCalls(),
                 cg.getGeneratedColumns(), cg.getColumns().size());
         return 0;
     }
@@ -3088,6 +3149,9 @@ public class Verify {
                     || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
                 return "invalid line prefix or embedded newline";
             }
+            if (countCsvFields(line) != keys.length + 1) {
+                return "PAPER_STATS field count changed from " + keys.length;
+            }
             int cursor = "PAPER_STATS".length();
             for (String key : keys) {
                 String marker = "," + key + "=";
@@ -3107,6 +3171,79 @@ public class Verify {
             return "final row is not a tree aggregate";
         }
         return null;
+    }
+
+    private static String paperHeuristicStatsRowsViolation(
+            List<Solution.ExperimentStatsRow> rows, int expectedRows) {
+        if (rows == null || rows.size() != expectedRows) {
+            return "row count";
+        }
+        String[] keys = {
+                "schemaVersion", "scope", "instance", "nodeId", "depth",
+                "enabled", "arcLimit", "pricingCalls", "exhaustiveCalls",
+                "nonExhaustiveCalls", "primaryTerminationCounts",
+                "triggeredLimitCounts", "generatedColumns", "duplicateColumns",
+                "negativeRoutes", "routesReturned", "labelsCreated",
+                "forwardLabelsCreated", "backwardLabelsCreated",
+                "labelsProcessed", "forwardLabelsProcessed",
+                "backwardLabelsProcessed", "labelsDominated",
+                "forwardLabelsDominated", "backwardLabelsDominated",
+                "mergePairsChecked", "forwardTimeMs", "backwardTimeMs",
+                "mergeTimeMs", "pricingTimeMs", "forwardCandidateArcs",
+                "forwardRetainedArcs", "backwardCandidateArcs",
+                "backwardRetainedArcs", "forwardMaskRejected",
+                "backwardMaskRejected"
+        };
+        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            Solution.ExperimentStatsRow row = rows.get(rowIndex);
+            if (row == null || row.getPricingAggregate() == null) {
+                return "null row or aggregate";
+            }
+            String line = row.toPaperHeuristicStatsLine();
+            if (!line.startsWith("PAPER_HEURISTIC_STATS,")
+                    || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
+                return "invalid line prefix or embedded newline";
+            }
+            if (countCsvFields(line) != keys.length + 1) {
+                return "PAPER_HEURISTIC_STATS field count changed from " + keys.length;
+            }
+            int cursor = "PAPER_HEURISTIC_STATS".length();
+            for (String key : keys) {
+                String marker = "," + key + "=";
+                int index = line.indexOf(marker, cursor);
+                if (index < cursor || line.indexOf(marker, index + 1) >= 0) {
+                    return "missing, duplicated or reordered key " + key;
+                }
+                cursor = index + marker.length();
+            }
+            if (rowIndex < rows.size() - 1 && !"node".equals(row.getScope())) {
+                return "non-final row is not node scope";
+            }
+        }
+        Solution.ExperimentStatsRow last = rows.get(rows.size() - 1);
+        if (!"tree".equals(last.getScope())
+                || last.getNodeId() != null || last.getDepth() != null) {
+            return "final row is not a tree aggregate";
+        }
+        return null;
+    }
+
+    private static int countCsvFields(String line) {
+        int fields = 1;
+        boolean quoted = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (ch == '"') {
+                if (quoted && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                    i++;
+                } else {
+                    quoted = !quoted;
+                }
+            } else if (ch == ',' && !quoted) {
+                fields++;
+            }
+        }
+        return quoted ? -1 : fields;
     }
 
     /**
@@ -3202,6 +3339,69 @@ public class Verify {
                 return "invalid triggered-limit bucket";
             }
         }
+        return heuristicPricingAggregateViolation(a);
+    }
+
+    private static String heuristicPricingAggregateViolation(
+            pdp.colgen.ColumnGenerationSolver.PricingAggregate a) {
+        long[] counters = {
+                a.getHeuristicPricingCalls(), a.getHeuristicExhaustiveCalls(),
+                a.getHeuristicLimitedCalls(), a.getHeuristicLabelsCreated(),
+                a.getHeuristicLabelsProcessed(), a.getHeuristicLabelsDominated(),
+                a.getHeuristicMergePairsChecked(), a.getHeuristicForwardTimeMs(),
+                a.getHeuristicBackwardTimeMs(), a.getHeuristicMergeTimeMs(),
+                a.getHeuristicNegativeRoutesFound(), a.getHeuristicRoutesReturned(),
+                a.getHeuristicGeneratedColumns(), a.getHeuristicDuplicateColumns(),
+                a.getHeuristicForwardCandidateArcs(),
+                a.getHeuristicForwardRetainedArcs(),
+                a.getHeuristicBackwardCandidateArcs(),
+                a.getHeuristicBackwardRetainedArcs(),
+                a.getHeuristicForwardMaskRejected(),
+                a.getHeuristicBackwardMaskRejected()
+        };
+        for (long counter : counters) {
+            if (counter < 0) return "negative heuristic pricing counter";
+        }
+        if (a.getHeuristicExhaustiveCalls() + a.getHeuristicLimitedCalls()
+                != a.getHeuristicPricingCalls()) {
+            return "heuristic exhaustive/non-exhaustive calls do not sum to calls";
+        }
+        if (a.getHeuristicExhaustiveCalls() != 0) {
+            return "heuristic pricing was recorded as exhaustive";
+        }
+        long primaryTotal = 0;
+        for (Map.Entry<BidirectionalLabelingSolver.PricingTermination, Integer> e
+                : a.getHeuristicPrimaryTerminationCounts().entrySet()) {
+            if (e.getValue() == null || e.getValue() < 0) {
+                return "negative heuristic primary termination bucket";
+            }
+            primaryTotal += e.getValue();
+        }
+        if (primaryTotal != a.getHeuristicPricingCalls()) {
+            return String.format(Locale.ROOT,
+                    "heuristic termination buckets=%d/%d",
+                    primaryTotal, a.getHeuristicPricingCalls());
+        }
+        for (Map.Entry<BidirectionalLabelingSolver.PricingTermination, Integer> e
+                : a.getHeuristicTriggeredLimitCounts().entrySet()) {
+            if (e.getValue() == null || e.getValue() < 0
+                    || e.getValue() > a.getHeuristicPricingCalls()) {
+                return "invalid heuristic triggered-limit bucket";
+            }
+        }
+        if (a.getHeuristicRoutesReturned() > a.getHeuristicNegativeRoutesFound()) {
+            return "heuristic returned routes exceed found routes";
+        }
+        if (a.getHeuristicGeneratedColumns() + a.getHeuristicDuplicateColumns()
+                > a.getHeuristicRoutesReturned()) {
+            return "heuristic generated/duplicate columns exceed returned routes";
+        }
+        if (a.getHeuristicForwardRetainedArcs()
+                    > a.getHeuristicForwardCandidateArcs()
+                || a.getHeuristicBackwardRetainedArcs()
+                    > a.getHeuristicBackwardCandidateArcs()) {
+            return "heuristic retained arcs exceed candidate arcs";
+        }
         return null;
     }
 
@@ -3266,6 +3466,8 @@ public class Verify {
         long[] left = {
                 a.getPricingCalls(), a.getPhaseOneCalls(), a.getPhaseTwoCalls(),
                 a.getExhaustiveCalls(), a.getLimitedCalls(),
+                a.getHeuristicPricingCalls(), a.getHeuristicExhaustiveCalls(),
+                a.getHeuristicLimitedCalls(),
                 a.getForwardLabelsCreated(), a.getBackwardLabelsCreated(),
                 a.getForwardLabelsProcessed(), a.getBackwardLabelsProcessed(),
                 a.getForwardLabelsDominated(), a.getBackwardLabelsDominated(),
@@ -3278,12 +3480,31 @@ public class Verify {
                 a.getBackwardTimeMs(), a.getMergeTimeMs(),
                 a.getNegativeRoutesFound(), a.getRoutesReturned(),
                 a.getGeneratedColumns(), a.getDuplicateColumns(),
+                a.getHeuristicForwardLabelsCreated(),
+                a.getHeuristicBackwardLabelsCreated(),
+                a.getHeuristicForwardLabelsProcessed(),
+                a.getHeuristicBackwardLabelsProcessed(),
+                a.getHeuristicForwardLabelsDominated(),
+                a.getHeuristicBackwardLabelsDominated(),
+                a.getHeuristicMergePairsChecked(),
+                a.getHeuristicForwardTimeMs(), a.getHeuristicBackwardTimeMs(),
+                a.getHeuristicMergeTimeMs(), a.getHeuristicNegativeRoutesFound(),
+                a.getHeuristicRoutesReturned(), a.getHeuristicGeneratedColumns(),
+                a.getHeuristicDuplicateColumns(),
+                a.getHeuristicForwardCandidateArcs(),
+                a.getHeuristicForwardRetainedArcs(),
+                a.getHeuristicBackwardCandidateArcs(),
+                a.getHeuristicBackwardRetainedArcs(),
+                a.getHeuristicForwardMaskRejected(),
+                a.getHeuristicBackwardMaskRejected(),
                 a.getSrRowsAdded(), a.getRciRowsAdded(), a.getTwoPathRowsAdded(),
                 a.getActiveSrRows(), a.getActiveRobustRows()
         };
         long[] right = {
                 b.getPricingCalls(), b.getPhaseOneCalls(), b.getPhaseTwoCalls(),
                 b.getExhaustiveCalls(), b.getLimitedCalls(),
+                b.getHeuristicPricingCalls(), b.getHeuristicExhaustiveCalls(),
+                b.getHeuristicLimitedCalls(),
                 b.getForwardLabelsCreated(), b.getBackwardLabelsCreated(),
                 b.getForwardLabelsProcessed(), b.getBackwardLabelsProcessed(),
                 b.getForwardLabelsDominated(), b.getBackwardLabelsDominated(),
@@ -3296,6 +3517,23 @@ public class Verify {
                 b.getBackwardTimeMs(), b.getMergeTimeMs(),
                 b.getNegativeRoutesFound(), b.getRoutesReturned(),
                 b.getGeneratedColumns(), b.getDuplicateColumns(),
+                b.getHeuristicForwardLabelsCreated(),
+                b.getHeuristicBackwardLabelsCreated(),
+                b.getHeuristicForwardLabelsProcessed(),
+                b.getHeuristicBackwardLabelsProcessed(),
+                b.getHeuristicForwardLabelsDominated(),
+                b.getHeuristicBackwardLabelsDominated(),
+                b.getHeuristicMergePairsChecked(),
+                b.getHeuristicForwardTimeMs(), b.getHeuristicBackwardTimeMs(),
+                b.getHeuristicMergeTimeMs(), b.getHeuristicNegativeRoutesFound(),
+                b.getHeuristicRoutesReturned(), b.getHeuristicGeneratedColumns(),
+                b.getHeuristicDuplicateColumns(),
+                b.getHeuristicForwardCandidateArcs(),
+                b.getHeuristicForwardRetainedArcs(),
+                b.getHeuristicBackwardCandidateArcs(),
+                b.getHeuristicBackwardRetainedArcs(),
+                b.getHeuristicForwardMaskRejected(),
+                b.getHeuristicBackwardMaskRejected(),
                 b.getSrRowsAdded(), b.getRciRowsAdded(), b.getTwoPathRowsAdded(),
                 b.getActiveSrRows(), b.getActiveRobustRows()
         };
@@ -3303,6 +3541,10 @@ public class Verify {
                 && a.getPrimaryTerminationCounts().equals(
                     b.getPrimaryTerminationCounts())
                 && a.getTriggeredLimitCounts().equals(b.getTriggeredLimitCounts())
+                && a.getHeuristicPrimaryTerminationCounts().equals(
+                    b.getHeuristicPrimaryTerminationCounts())
+                && a.getHeuristicTriggeredLimitCounts().equals(
+                    b.getHeuristicTriggeredLimitCounts())
                 && Objects.equals(a.getPricingStrategy(), b.getPricingStrategy())
                 && Objects.equals(a.getForwardDominanceMode(),
                     b.getForwardDominanceMode())

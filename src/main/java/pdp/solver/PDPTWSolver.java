@@ -91,6 +91,14 @@ public class PDPTWSolver {
         System.out.println("  - Rounded-capacity robust cuts: "
                 + (enableCuts && enableRobustCuts ? "YES" : "NO"));
         System.out.println("  - Branch-and-Price: " + (enableBranchAndPrice ? "YES" : "NO (LP only)"));
+        boolean heuristicPricing = Boolean.parseBoolean(
+                System.getProperty("pdp.pricing.heuristic.enabled", "false"));
+        System.out.println("  - Arc-reduced heuristic pricing: "
+                + (heuristicPricing
+                    ? "YES (K=" + System.getProperty(
+                            "pdp.pricing.heuristic.maxArcsPerNode", "8")
+                        + "; unrestricted exact fallback)"
+                    : "NO"));
         System.out.println("  - Tree node selection: "
                 + System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND"));
         System.out.println(SolverConfig.configurationLine(
@@ -154,7 +162,9 @@ public class PDPTWSolver {
                     cgResult.getPositiveBranchArtificialRows(),
                     cgResult.getPositiveBranchArtificialMass());
             System.out.printf("  Iterations: %d%n", cgResult.getIterations());
-            System.out.printf("  Pricing Calls: %d%n", cgResult.getPricingCalls());
+            System.out.printf("  Exact Pricing Calls: %d%n", cgResult.getPricingCalls());
+            System.out.printf("  Heuristic Pricing Calls: %d%n",
+                    cgResult.getHeuristicPricingCalls());
             System.out.printf("  Total Columns: %d%n", cgResult.getColumns().size());
             System.out.printf("  SR Cuts Generated: %d%n",
                     cutManager != null ? cutManager.getNumCuts() : 0);

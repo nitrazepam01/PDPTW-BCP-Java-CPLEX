@@ -212,6 +212,10 @@ public class Main {
 
             String outputPath = filePath + ".solution.txt";
             try (PrintWriter out = new PrintWriter(outputPath)) {
+                out.println(SolverConfig.configurationLine(
+                        solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
+                        solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(),
+                        ngK, solver.getMaxBranchNodes(), solver.getTimeLimit()));
                 out.println(solution);
             }
             System.out.println("\nSolution saved to: " + outputPath);

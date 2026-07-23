@@ -257,6 +257,7 @@ public class Solution {
             sb.append("\n");
             for (ExperimentStatsRow row : experimentStats) {
                 sb.append(row.toPaperStatsLine()).append("\n");
+                sb.append(row.toPaperHeuristicStatsLine()).append("\n");
             }
         }
         sb.append("\nRoutes:\n");
@@ -512,6 +513,64 @@ public class Solution {
             append(sb, "incumbentObjective", incumbentObjective);
             append(sb, "lowerBound", lowerBound);
             append(sb, "elapsedSeconds", elapsedSeconds);
+            return sb.toString();
+        }
+
+        /** Independent fixed-schema counters for heuristic arc-reduced pricing. */
+        public String toPaperHeuristicStatsLine() {
+            StringBuilder sb = new StringBuilder("PAPER_HEURISTIC_STATS");
+            append(sb, "schemaVersion", "1");
+            append(sb, "scope", scope);
+            append(sb, "instance", instanceName);
+            append(sb, "nodeId", nodeId);
+            append(sb, "depth", depth);
+            append(sb, "enabled", Boolean.parseBoolean(
+                    System.getProperty("pdp.pricing.heuristic.enabled", "false")));
+            append(sb, "arcLimit", Integer.getInteger(
+                    "pdp.pricing.heuristic.maxArcsPerNode", 8));
+            append(sb, "pricingCalls", aggregate.getHeuristicPricingCalls());
+            append(sb, "exhaustiveCalls", aggregate.getHeuristicExhaustiveCalls());
+            append(sb, "nonExhaustiveCalls", aggregate.getHeuristicLimitedCalls());
+            append(sb, "primaryTerminationCounts",
+                    formatBuckets(aggregate.getHeuristicPrimaryTerminationCounts()));
+            append(sb, "triggeredLimitCounts",
+                    formatBuckets(aggregate.getHeuristicTriggeredLimitCounts()));
+            append(sb, "generatedColumns", aggregate.getHeuristicGeneratedColumns());
+            append(sb, "duplicateColumns", aggregate.getHeuristicDuplicateColumns());
+            append(sb, "negativeRoutes", aggregate.getHeuristicNegativeRoutesFound());
+            append(sb, "routesReturned", aggregate.getHeuristicRoutesReturned());
+            append(sb, "labelsCreated", aggregate.getHeuristicLabelsCreated());
+            append(sb, "forwardLabelsCreated",
+                    aggregate.getHeuristicForwardLabelsCreated());
+            append(sb, "backwardLabelsCreated",
+                    aggregate.getHeuristicBackwardLabelsCreated());
+            append(sb, "labelsProcessed", aggregate.getHeuristicLabelsProcessed());
+            append(sb, "forwardLabelsProcessed",
+                    aggregate.getHeuristicForwardLabelsProcessed());
+            append(sb, "backwardLabelsProcessed",
+                    aggregate.getHeuristicBackwardLabelsProcessed());
+            append(sb, "labelsDominated", aggregate.getHeuristicLabelsDominated());
+            append(sb, "forwardLabelsDominated",
+                    aggregate.getHeuristicForwardLabelsDominated());
+            append(sb, "backwardLabelsDominated",
+                    aggregate.getHeuristicBackwardLabelsDominated());
+            append(sb, "mergePairsChecked", aggregate.getHeuristicMergePairsChecked());
+            append(sb, "forwardTimeMs", aggregate.getHeuristicForwardTimeMs());
+            append(sb, "backwardTimeMs", aggregate.getHeuristicBackwardTimeMs());
+            append(sb, "mergeTimeMs", aggregate.getHeuristicMergeTimeMs());
+            append(sb, "pricingTimeMs", aggregate.getHeuristicPricingTimeMs());
+            append(sb, "forwardCandidateArcs",
+                    aggregate.getHeuristicForwardCandidateArcs());
+            append(sb, "forwardRetainedArcs",
+                    aggregate.getHeuristicForwardRetainedArcs());
+            append(sb, "backwardCandidateArcs",
+                    aggregate.getHeuristicBackwardCandidateArcs());
+            append(sb, "backwardRetainedArcs",
+                    aggregate.getHeuristicBackwardRetainedArcs());
+            append(sb, "forwardMaskRejected",
+                    aggregate.getHeuristicForwardMaskRejected());
+            append(sb, "backwardMaskRejected",
+                    aggregate.getHeuristicBackwardMaskRejected());
             return sb.toString();
         }
 
