@@ -2156,7 +2156,7 @@ solver、平行 master 或第二套测试框架。
 当前分支和基线提交：
 
     branch: codex/pdptw-paper-reproduction
-    baseline: 646613a feat: add deterministic rounded-capacity separation
+    baseline: ed45919 feat: add deterministic two-path separation
 
 本节末尾的优化空间只讨论正确性闭环之后的性能工作，不能用优化替代论文合同或
 测试证据。
@@ -2321,19 +2321,20 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | 2-path | deterministic seed expansion + ordered feasibility | 2-path time-window contract | 大规模 separation 完整实验 |
 | n=12 | AA30_12 exact elementary no cuts/NG baseline 421.69942981 | existing README run record | 带 cuts/NG 的 proven bound |
 | n=14 | t_AA40_14 dynamic, robust/no-robust 在 2-path 接入后均为 498.4906 | run output and route audit | 完整 BCP integer optimum |
-| branching | experimental vehicle/arc/precedence paths | source inspection only | 论文 set-outflow branching |
+| branching | vehicle-count + deterministic SET_OUTFLOW rows；branch dual 已进入 pricing 并有合同测试 | `Verify` branching row contract、tiny oracle | 完整树级 exact BCP 和论文全部候选启发式 |
 | BCP tree | root/limited states propagated | source status guards | full-tree optimality |
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
-按功能覆盖估计，核心程序约 60%-65% 已有可运行实现；按严格的完整论文
-Branch-Cut-and-Price 复现估计约 35%-40%。这个数字不应替代逐项验收表，尤其不能
+按功能覆盖估计，核心程序约 65%-70% 已有可运行实现；按严格的完整论文
+Branch-Cut-and-Price 复现估计约 45%-50%。这个数字不应替代逐项验收表，尤其不能
 把一个 n=14 可行解当作整数最优证明。
 
 ### 17.4 当前未实现项和推荐顺序
 
 #### 1. 论文 branching
 
-Gschwind 2018 和 Ropke 2009 的 exact branching 不是单弧 forbid/force。顺序应是：
+Gschwind 2018 §2.4 和 Ropke 2009 §6.3 的 exact branching 不是单弧 forbid/force。当前
+实现已完成这两类 branch row 的最小数学闭环，顺序是：
 
 1. 先对车辆数 z = x(delta+(0)) 做 floor/ceil 分支；
 2. 如果车辆数已经整数，再用 greedy 找 fractional vertex subset S；
@@ -2342,10 +2343,10 @@ Gschwind 2018 和 Ropke 2009 的 exact branching 不是单弧 forbid/force。顺
 5. branch dual 沿同一 RobustRow/DTI/PTI 管线进入 pricing；
 6. 证明两个 child 覆盖父节点整数可行解且不重叠。
 
-当前 BranchingRule/BranchAndPrice 仍含 ARC_FORBID、ARC_FORCE、PRECEDENCE 路径，
-MasterProblem 也没有通用 set-outflow branch row。下一提交不应继续扩展旧 arc branch；
-应在已有 BranchingRule、MasterProblem、BranchAndPrice 中添加最小 SET_OUTFLOW 类型，
-先完成 vehicle-count 单元合同，再完成 subset row 合同。
+当前 `ARC_FORBID`、`ARC_FORCE`、`PRECEDENCE` 值仅保留兼容旧实验；论文兼容选择器不再
+选择它们。`SET_OUTFLOW` 已在已有 `BranchingRule`、`MasterProblem`、`BranchAndPrice`
+中实现，先完成 vehicle-count，再按 fractional outflow 选择集合并生成两个 floor/ceil child。
+仍未完成的是所有节点的 exact BCP 生命周期，而不是 branch row 本身的弧系数接线。
 
 #### 2. 节点级 exact CG 和 BCP 状态
 
@@ -2485,7 +2486,97 @@ reference 或其他 untracked 目录，只保留在工作区，不要清理或�
 - 只提交明确文件；
 - 在 README 的差距矩阵和本节状态中同步更新。
 
-### 17.8 Codenote/优化空间（必须在 correctness 之后）
+### 17.8 当前 branching 实现合同（2026-07-23）
+
+这一小节是下一位 Agent 继续实现时必须先读的 branch-row 合同。它只描述当前已有
+代码和证据，不把尚未完成的树级 BCP 说成已经完成。
+
+#### 17.8.1 论文来源边界
+
+目标论文的 branching 小节是 §2.4（印刷页 526）。它明确给出层次：先对车辆数分支，
+车辆数整数后再对顶点集合出流分支，并且两者都以
+
+    x(delta+(S)) <= rhs  或  x(delta+(S)) >= rhs
+
+的 master inequality 实现。`floor/ceil` 的完整子节点合同和“选择最远离整数的
+fractional outflow 集合”可与 Ropke and Cordeau (2009) §6.3 对照。这里的 `b^r_ij`
+是路线 r 穿越弧 `(i,j)` 的次数，因此 route coefficient 必须逐弧累加，不能用“是否
+出现过该弧”的布尔值替代。
+
+#### 17.8.2 现有类的责任边界
+
+| 类 | 当前 branch 责任 |
+|---|---|
+| `BranchingRule` | `VEHICLE_COUNT`、`SET_OUTFLOW` 的不可变数据、side、floor/ceil RHS、弧/路线系数；旧 ARC/PRECEDENCE 只兼容读取 |
+| `BranchAndPrice` | 先计算 `sum fleetCoefficient * theta`；若整数，按 deterministic minimum-outflow growth 搜索 fractional `S`，创建两个 child |
+| `MasterProblem` | branch rows 仍位于原有 rows 末端；按 route coefficient 建列，按 side 设置 LE/GE，并暴露 branch dual |
+| `ColumnGenerationSolver` | 每次 RMP solve 后把 branch dual 和 branch rule 顺序传给 pricing；有 additive dual 的 branch rows 才允许 lower-bound gate |
+| `ResourceExtensionFunction` | 对车辆行把 dual 放在 start-depot departure arc；对集合行把 dual 放在 `i in S, j not in S` 的每条弧；统一做 DTI/PTI repair |
+| `BidirectionalLabelingSolver` | 转发 branch rules/duals，merge 后 direct RC audit 扣除 branch row contribution；SET_OUTFLOW 不作为单路线过滤条件 |
+| `Verify` | 检查 floor/ceil、集合不可变性、`delta+(S)` route coefficient、Master 行数、branch dual 弧贡献和 DTI repair |
+
+#### 17.8.3 数学和对偶合同
+
+车辆数分支的列系数是：
+
+    a^vehicle_r = 1  (real route), 0 (empty/artificial column)
+
+集合出流分支的列系数是：
+
+    a^S_r = sum_{(i,j): i in S, j not in S} b^r_ij
+
+若 branch row dual 为 `eta_b`，pricing 的每条弧贡献是：
+
+    reducedCostArc(i,j) += -eta_b * a^b_ij
+
+其中 vehicle row 的 `a^b_ij` 通过真实路线的首条 start-depot departure arc 分摊为 1，
+从而整条路线恰好只贡献一次。这个分摊不改变完整路线 reduced cost，只是为了让
+双向 label 的弧扩展保持 additive。
+
+branch dual 也可能破坏原始 DTI/PTI；因此 `ResourceExtensionFunction.rebuildArcCosts`
+把 robust row 和 branch row 一起纳入 potential repair。完整路线必须满足：
+
+    sum(repaired arc costs) - repairedRouteDelta = direct route reduced cost
+
+`Verify` 的 branching contract 已覆盖这个不变量，并确认 forward DTI violation 为零。
+
+#### 17.8.4 当前 deterministic 集合选择
+
+当前选择器从每个 customer node 作为 seed，每次加入使 fractional outflow 最小的未加入
+节点，收集 cardinality 至少 2 且不包含全部 customer nodes 的候选。候选评分是：
+
+    distance(f) = abs(f - round(f))
+
+选 distance 最大者，之后按 BitSet 字符串稳定 tie-break。它是可重复工程化 heuristic，
+不是论文未完全公开的随机参数的声称复现。单车服务性识别在论文中是 NP-complete；当前
+实现采用保守的“至少两个 customer node”筛选，后续如要提升论文 fidelity，应在现有
+`BranchAndPrice` 内补一个有限 label-setting/route-feasibility 检查，而不是新建第二个
+branching 框架。
+
+#### 17.8.5 已有证据与边界
+
+- `build.bat`：通过。
+- `verify.bat --tiny-oracle`：`48 dual cases x 7 strategies = 336 pricing runs, 0 failure(s)`。
+- branching row contract：floor/ceil、directed coefficient、Master 行布局、pricing dual、DTI repair 全部通过。
+- `AA30_12` 和 `t_AA40_14.ll` 的根节点 CG 结果已有记录。
+- `AA30_12.ll --bp --nocuts --nong --pricing=dynamic`：root CG 6 iterations、610 columns、
+  RMP `421.699429814`，root LP 已整数，报告 `BRANCH_AND_PRICE_OPTIMAL`，2 辆车。
+- `t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic`：root CG 7 iterations、716 columns、
+  RMP `498.4906`，root LP 已整数，报告 `BRANCH_AND_PRICE_OPTIMAL`，3 辆车。
+  这两个实例都没有创建 child，因此它们验证的是 root-integral B&P 收口，不是
+  `SET_OUTFLOW` 子节点搜索；后续若要证明非根节点行为，应加入一个 root fractional 的
+  tiny instance 或在 Verify 中直接构造带 branch rule 的 CG 节点。
+
+当前 lower-bound gate 只把“无 cuts、无 NG、且 branch rows 都能 additive pricing”的节点升级为
+`LP_OPTIMAL`。带 SR/robust cuts 的 branch node 仍然不能自动获得论文级 node certificate；
+因此 `--bp` 的现有输出不能直接称为完整整数最优。剩余树级工作是：
+
+1. 为带 cuts 的 node 建立完整 exact pricing certificate；
+2. 记录 `openNodes`、`globalLowerBound`、exact/limited node 数和停止原因；
+3. 只有所有节点合法处理或 bound prune 后才返回 `BCP_OPTIMAL`；
+4. 对 incumbent 做独立路线、覆盖、容量、时间窗和 branch row 复核。
+
+### 17.9 Codenote/优化空间（必须在 correctness 之后）
 
 当前工作区没有发现独立命名为 Codenote 的 tracked 文件，因此这里把源码注释、
 Diag.java、Verify.java 和论文实验口径中的优化线索集中记录。优化优先级如下：

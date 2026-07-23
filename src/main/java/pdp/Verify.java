@@ -100,6 +100,7 @@ public class Verify {
             failures += checkSubsetRowCutContract();
             failures += checkRobustRowContract();
             failures += checkRobustSeparationContract();
+            failures += checkBranchingRowContract();
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkDynamicHalfwayCases();
@@ -490,6 +491,71 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] robust separation contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkBranchingRowContract() {
+        PDPTWInstance instance = buildTightFourRequestInstance();
+        List<String> violations = new ArrayList<>();
+        BitSet set = bitSet(instance.getPickupIndex(0), instance.getDeliveryIndex(0));
+        pdp.branching.BranchingRule down =
+                pdp.branching.BranchingRule.createSetOutflowDown(7, set, 2.4, 1, null);
+        pdp.branching.BranchingRule up =
+                pdp.branching.BranchingRule.createSetOutflowUp(8, set, 2.4, 1, null);
+
+        if (down.getType() != pdp.branching.BranchingRule.BranchType.SET_OUTFLOW
+                || !down.isLeftBranch() || down.getRowRhs() != 2.0
+                || up.isLeftBranch() || up.getRowRhs() != 3.0
+                || !down.supportsPricingDual()) {
+            violations.add("set-outflow branch type, side or floor/ceil RHS");
+        }
+
+        BitSet copy = down.getVertexSet();
+        copy.clear();
+        if (down.getVertexSet().isEmpty()) {
+            violations.add("branch vertex set is not immutable");
+        }
+
+        int[] route = {instance.getStartDepotIndex(), instance.getPickupIndex(0),
+                instance.getDeliveryIndex(0), instance.getEndDepotIndex()};
+        if (Math.abs(down.getRouteCoefficient(route, instance) - 1.0) > TINY_TOL) {
+            violations.add("directed delta+(S) route coefficient");
+        }
+
+        pdp.labeling.ResourceExtensionFunction ref =
+                new pdp.labeling.ResourceExtensionFunction(instance, null);
+        ref.setBranchingRules(List.of(up));
+        ref.setBranchingDuals(new double[]{2.0});
+        double repairedRouteCost = 0.0;
+        for (int i = 1; i < route.length; i++) {
+            repairedRouteCost += ref.getForwardArcReducedCost(route[i - 1], route[i]);
+        }
+        double rawRouteCost = 0.0;
+        for (int i = 1; i < route.length; i++) {
+            rawRouteCost += instance.getTravelTime(route[i - 1], route[i]);
+        }
+        double expectedRouteCost = rawRouteCost
+                - 2.0 * up.getRouteCoefficient(route, instance);
+        if (Math.abs(repairedRouteCost - ref.repairedRouteDelta(route, true)
+                - expectedRouteCost) > TINY_TOL
+                || ref.countForwardDtiViolations(TINY_TOL) != 0) {
+            violations.add("branch dual arc reduced-cost contribution or DTI repair");
+        }
+
+        MasterProblem master = new MasterProblem(instance);
+        master.setBranchingRules(List.of(up));
+        if (master.getNumConstraints() != instance.getNumRequests() + 2) {
+            violations.add("branch row was not added to master layout");
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] branching row contract: SET_OUTFLOW floor/ceil, "
+                    + "directed route coefficient, master row and pricing dual");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] branching row contract: " + violation);
         }
         return violations.size();
     }

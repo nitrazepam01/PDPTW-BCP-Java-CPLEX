@@ -191,7 +191,7 @@ public class MasterProblem {
         this.branchingRules = newRules;
         this.branchConstraints.clear();
         for (BranchingRule rule : this.branchingRules) {
-            branchConstraints.add(new BranchConstraint(rule));
+            branchConstraints.add(new BranchConstraint(rule, instance));
         }
         rebuildCoefficients();
         markModelChanged();
@@ -309,6 +309,9 @@ public class MasterProblem {
                 case VEHICLE_COUNT:
                     constraintTypes[idx] = bc.getRule().isLeftBranch() ? ConType.LE : ConType.GE;
                     break;
+                case SET_OUTFLOW:
+                    constraintTypes[idx] = bc.getRule().isLeftBranch() ? ConType.LE : ConType.GE;
+                    break;
                 case ARC_FORBID:
                     constraintTypes[idx] = ConType.EQ;
                     constraintRHS[idx] = 0.0;
@@ -376,6 +379,17 @@ public class MasterProblem {
             rd[q] = dualPrices[numBaseConstraints + q];
         }
         return rd;
+    }
+
+    /** Branch-row duals, ordered exactly like getBranchingRules(). */
+    public double[] getBranchDuals() {
+        requireCurrentSolution();
+        double[] bd = new double[branchConstraints.size()];
+        int offset = numBaseConstraints + activeRobustRows.size() + activeCuts.size();
+        for (int b = 0; b < branchConstraints.size(); b++) {
+            bd[b] = dualPrices[offset + b];
+        }
+        return bd;
     }
 
     public double[] getSolution() {
@@ -482,11 +496,12 @@ public class MasterProblem {
             BranchingRule b = right.get(i);
             if (a.getType() != b.getType()
                     || a.isLeftBranch() != b.isLeftBranch()
-                    || Double.compare(a.getVehicleThreshold(), b.getVehicleThreshold()) != 0
+                    || Double.compare(a.getRowRhs(), b.getRowRhs()) != 0
                     || a.getNodeA() != b.getNodeA()
                     || a.getNodeB() != b.getNodeB()
                     || a.getRequestA() != b.getRequestA()
-                    || a.getRequestB() != b.getRequestB()) {
+                    || a.getRequestB() != b.getRequestB()
+                    || !Objects.equals(a.getVertexSet(), b.getVertexSet())) {
                 return false;
             }
         }
@@ -501,9 +516,12 @@ public class MasterProblem {
         final BranchingRule rule;
         final BranchingRule.BranchType type;
 
-        BranchConstraint(BranchingRule rule) {
+        private final PDPTWInstance instance;
+
+        BranchConstraint(BranchingRule rule, PDPTWInstance instance) {
             this.rule = rule;
             this.type = rule.getType();
+            this.instance = instance;
         }
 
         BranchingRule getRule() {
@@ -517,7 +535,10 @@ public class MasterProblem {
         double getCoefficient(Column column) {
             switch (type) {
                 case VEHICLE_COUNT:
-                    return column.getNodeSequence().length > 2 ? 1.0 : 0.0;
+                    return column.getFleetCoefficient();
+                case SET_OUTFLOW:
+                    return column.isArtificial() ? 0.0
+                            : rule.getRouteCoefficient(column.getNodeSequence(), instance);
                 case ARC_FORBID:
                 case ARC_FORCE:
                     int[] seq = column.getNodeSequence();
@@ -537,7 +558,9 @@ public class MasterProblem {
         double getRHS() {
             switch (type) {
                 case VEHICLE_COUNT:
-                    return rule.getVehicleThreshold();
+                    return rule.getRowRhs();
+                case SET_OUTFLOW:
+                    return rule.getRowRhs();
                 case ARC_FORBID:
                     return 0.0;
                 case ARC_FORCE:

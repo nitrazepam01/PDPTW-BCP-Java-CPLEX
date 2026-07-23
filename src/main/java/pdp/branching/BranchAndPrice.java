@@ -10,9 +10,10 @@ import java.util.*;
  * Branch-and-Price framework for PDPTW.
  * Combines column generation (pricing) with branch-and-bound for integer solutions.
  *
- * Implements the branching strategies from Section 5 of Gschwind et al. (2018):
+ * Implements the hierarchical branching strategy from Section 2.4 of
+ * Gschwind et al. (2018):
  * - Branching on the number of vehicles (forced integrality of Σ θ_k)
- * - Branching on arc usage / pairwise precedence (Ryan-Foster branching)
+ * - Branching on the outflow of a vertex subset once vehicle count is integer
  *
  * The tree is explored using best-bound-first search.
  */
@@ -102,7 +103,8 @@ public class BranchAndPrice {
             System.out.println("Root LP solution is integer feasible!");
             bestIntegerObjective = integerSolutionObjective(rootNode);
             bestIntegerColumns = extractIntegerColumns(rootNode);
-            boolean rootOptimal = bestIntegerObjective <= rootNode.getLpObjective() + 1e-9;
+            boolean rootOptimal = bestIntegerObjective
+                    <= rootNode.getLpObjective() + boundTolerance();
             if (!rootOptimal) {
                 System.out.printf("Root incumbent %.9f exceeds the certified lower bound %.9f; "
                                 + "returning without an exact optimality claim.%n",
@@ -128,7 +130,7 @@ public class BranchAndPrice {
             if (node == null) break;
 
             // Prune by bound
-            if (node.getLpObjective() >= bestIntegerObjective - 1e-6) {
+            if (node.getLpObjective() >= bestIntegerObjective - boundTolerance()) {
                 node.setPrunedByBound(true);
                 continue;
             }
@@ -145,7 +147,7 @@ public class BranchAndPrice {
                 break;
             } else if (nodeStatus == NodeProcessStatus.INFEASIBLE) {
                 node.setPrunedByInfeasibility(true);
-            } else if (node.getLpObjective() >= bestIntegerObjective - 1e-6) {
+            } else if (node.getLpObjective() >= bestIntegerObjective - boundTolerance()) {
                 node.setPrunedByBound(true);
             } else if (isIntegerFeasible(node.getSolution())) {
                 node.setExplored(true);
@@ -250,9 +252,7 @@ public class BranchAndPrice {
         // === Strategy 1: Branch on vehicle count ===
         double totalVehicles = 0.0;
         for (int k = 0; k < sol.length && k < cols.size(); k++) {
-            if (cols.get(k).getNodeSequence().length > 2) { // non-empty route
-                totalVehicles += sol[k];
-            }
+            totalVehicles += cols.get(k).getFleetCoefficient() * sol[k];
         }
 
         double frac = totalVehicles - Math.floor(totalVehicles);
@@ -266,83 +266,88 @@ public class BranchAndPrice {
             return candidates; // Prioritize vehicle count branching
         }
 
-        // === Strategy 2: Branch on arc usage (Ryan-Foster) ===
-        // Find the most fractional arc
-        Map<String, Double> arcValues = new HashMap<>();
-        Map<String, Integer> arcCounts = new HashMap<>();
-
-        for (int k = 0; k < sol.length && k < cols.size(); k++) {
-            if (sol[k] < 1e-6) continue;
-            int[] seq = cols.get(k).getNodeSequence();
-            for (int i = 1; i < seq.length; i++) {
-                String key = seq[i - 1] + "->" + seq[i];
-                arcValues.merge(key, sol[k], Double::sum);
-                arcCounts.merge(key, 1, Integer::sum);
-            }
-        }
-
-        // Find the arc with most fractional value (closest to 0.5)
-        String bestArc = null;
-        double bestFrac = Double.MAX_VALUE;
-        int bestCount = 0;
-
-        for (Map.Entry<String, Double> entry : arcValues.entrySet()) {
-            double val = entry.getValue();
-            double fracDist = Math.abs(val - 0.5);
-            int count = arcCounts.get(entry.getKey());
-            if (fracDist < bestFrac - 1e-6
-                    || (Math.abs(fracDist - bestFrac) < 1e-6 && count > bestCount)) {
-                bestFrac = fracDist;
-                bestArc = entry.getKey();
-                bestCount = count;
-            }
-        }
-
-        if (bestArc != null && bestFrac < 0.5 - 1e-6) {
-            String[] parts = bestArc.split("->");
-            int a = Integer.parseInt(parts[0]);
-            int b = Integer.parseInt(parts[1]);
-
-            // The two child nodes: forbid arc (a,b) and force arc (a,b)
-            BranchingRule parentRule2 = node.getBranchingRules().isEmpty() ? null :
+        // === Strategy 2: Branch on a fractional vertex-subset outflow ===
+        SetOutflowCandidate best = findBestSetOutflow(node);
+        if (best != null) {
+            BranchingRule parentRule = node.getBranchingRules().isEmpty() ? null :
                     node.getBranchingRules().get(node.getBranchingRules().size() - 1);
-            candidates.add(BranchingRule.createArcForbid(nextNodeId++, a, b, node.getDepth() + 1, parentRule2));
-            candidates.add(BranchingRule.createArcForce(nextNodeId++, a, b, node.getDepth() + 1, parentRule2));
-            return candidates;
+            candidates.add(BranchingRule.createSetOutflowDown(
+                    nextNodeId++, best.vertexSet(), best.value(), node.getDepth() + 1, parentRule));
+            candidates.add(BranchingRule.createSetOutflowUp(
+                    nextNodeId++, best.vertexSet(), best.value(), node.getDepth() + 1, parentRule));
         }
-
-        // === Strategy 3: Precedence branching (Ryan-Foster fallback) ===
-        int numReq = instance.getNumRequests();
-        int bestA = -1, bestB = -1;
-        double bestPrecDist = 0.5;
-        for (int rA = 0; rA < numReq; rA++) {
-            for (int rB = rA + 1; rB < numReq; rB++) {
-                double before = 0.0;
-                for (int k = 0; k < sol.length && k < cols.size(); k++) {
-                    if (sol[k] < 1e-6) continue;
-                    int[] seq = cols.get(k).getNodeSequence();
-                    if (requestPickupBefore(seq, rA, rB)) before += sol[k];
-                }
-                double dist = Math.abs(before - 0.5);
-                if (dist < bestPrecDist - 1e-6) {
-                    bestPrecDist = dist;
-                    bestA = rA;
-                    bestB = rB;
-                }
-            }
-        }
-        if (bestA >= 0 && bestPrecDist < 0.5 - 1e-6) {
-            BranchingRule parentRule3 = node.getBranchingRules().isEmpty() ? null :
-                    node.getBranchingRules().get(node.getBranchingRules().size() - 1);
-            candidates.add(BranchingRule.createPrecedence(
-                    nextNodeId++, bestA, bestB, true, node.getDepth() + 1, parentRule3));
-            candidates.add(BranchingRule.createPrecedence(
-                    nextNodeId++, bestA, bestB, false, node.getDepth() + 1, parentRule3));
-            return candidates;
-        }
-
         return candidates;
     }
+
+    /**
+     * Deterministic greedy set-outflow separation. The paper leaves the
+     * single-vehicle-serviceability test as an NP-complete subproblem and uses
+     * a heuristic; this implementation chooses the most fractional set found
+     * by minimum-outflow growth, while requiring at least two customer nodes.
+     */
+    private SetOutflowCandidate findBestSetOutflow(BranchNode node) {
+        double[] sol = node.getSolution();
+        List<Column> cols = node.getColumns();
+        int firstCustomer = instance.getStartDepotIndex() + 1;
+        int lastCustomer = instance.getEndDepotIndex();
+        SetOutflowCandidate best = null;
+        Set<String> seen = new HashSet<>();
+
+        for (int seed = firstCustomer; seed < lastCustomer; seed++) {
+            BitSet current = new BitSet(instance.getNumNodes());
+            current.set(seed);
+            for (int step = 0; step < instance.getNumNodes() - 2; step++) {
+                if (current.cardinality() >= 2 && current.cardinality() < instance.getNumNodes() - 2) {
+                    double value = setOutflow(current, cols, sol);
+                    double distance = distanceToInteger(value);
+                    String key = current.toString();
+                    if (distance > 1e-6 && seen.add(key)
+                            && (best == null || distance > best.distance() + 1e-9
+                            || (Math.abs(distance - best.distance()) <= 1e-9
+                            && key.compareTo(best.key()) < 0))) {
+                        best = new SetOutflowCandidate((BitSet) current.clone(), value, distance, key);
+                    }
+                }
+
+                int bestNode = -1;
+                double bestFlow = Double.POSITIVE_INFINITY;
+                for (int candidate = firstCustomer; candidate < lastCustomer; candidate++) {
+                    if (current.get(candidate)) continue;
+                    BitSet expanded = (BitSet) current.clone();
+                    expanded.set(candidate);
+                    double flow = setOutflow(expanded, cols, sol);
+                    if (flow < bestFlow - 1e-9
+                            || (Math.abs(flow - bestFlow) <= 1e-9
+                            && (bestNode < 0 || candidate < bestNode))) {
+                        bestFlow = flow;
+                        bestNode = candidate;
+                    }
+                }
+                if (bestNode < 0) break;
+                current.set(bestNode);
+            }
+        }
+        return best;
+    }
+
+    private double setOutflow(BitSet set, List<Column> cols, double[] sol) {
+        double value = 0.0;
+        for (int k = 0; k < cols.size() && k < sol.length; k++) {
+            if (sol[k] <= 1e-9 || cols.get(k).isArtificial()) continue;
+            int[] seq = cols.get(k).getNodeSequence();
+            for (int i = 1; i < seq.length; i++) {
+                if (set.get(seq[i - 1]) && !set.get(seq[i])) value += sol[k];
+            }
+        }
+        return value;
+    }
+
+    private static double distanceToInteger(double value) {
+        return Math.abs(value - Math.rint(value));
+    }
+
+    private record SetOutflowCandidate(BitSet vertexSet, double value,
+                                       double distance, String key) {}
 
     /** True if pickup of request a appears before pickup of request b in the sequence. */
     private static boolean requestPickupBefore(int[] seq, int reqA, int reqB) {
@@ -423,6 +428,13 @@ public class BranchAndPrice {
     }
 
     public int getExploredNodes() { return exploredNodes; }
+
+    private double boundTolerance() {
+        return Math.max(1e-6,
+                instance.getNumVehicles()
+                        * pdp.labeling.BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE
+                        + 1e-9);
+    }
 
     /**
      * Result of the Branch-and-Price algorithm.

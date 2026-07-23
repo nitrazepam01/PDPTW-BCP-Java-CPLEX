@@ -1,6 +1,7 @@
 package pdp.labeling;
 
 import pdp.data.*;
+import pdp.branching.BranchingRule;
 import pdp.cuts.CutManager;
 import pdp.cuts.SubsetRowCut;
 
@@ -32,6 +33,8 @@ public class ResourceExtensionFunction {
     private double fleetDual;        // mu
     private List<SubsetRowCut> cuts = new ArrayList<>();
     private List<CutManager.RobustRow> robustRows = new ArrayList<>();
+    private List<BranchingRule> branchingRules = new ArrayList<>();
+    private double[] branchingDuals = new double[0];
     private double[][] forwardArcCosts;
     private double[][] backwardArcCosts;
     private double[][] forwardRepairDelta;
@@ -61,6 +64,20 @@ public class ResourceExtensionFunction {
         rebuildArcCosts();
     }
 
+    public void setBranchingRules(List<BranchingRule> rules) {
+        this.branchingRules = rules == null
+                ? new ArrayList<>() : new ArrayList<>(rules);
+        if (branchingDuals.length != branchingRules.size()) {
+            branchingDuals = new double[branchingRules.size()];
+        }
+        rebuildArcCosts();
+    }
+
+    public void setBranchingDuals(double[] duals) {
+        this.branchingDuals = duals == null ? new double[0] : duals.clone();
+        rebuildArcCosts();
+    }
+
     // =====================================================================
     // Split vertex dual
     // =====================================================================
@@ -84,6 +101,12 @@ public class ResourceExtensionFunction {
                 - 0.5 * splitVertexDual(to, alpha);
         for (CutManager.RobustRow row : robustRows) {
             value += row.getReducedCostContribution(from, to);
+        }
+        for (int b = 0; b < branchingRules.size(); b++) {
+            if (b < branchingDuals.length) {
+                value -= branchingDuals[b]
+                        * branchingRules.get(b).getArcCoefficient(from, to, instance);
+            }
         }
         return value;
     }
@@ -110,7 +133,7 @@ public class ResourceExtensionFunction {
 
         double[] forwardPotential = new double[n];
         double[] backwardPotential = new double[n];
-        if (!robustRows.isEmpty()) {
+        if (hasAdditionalArcDuals()) {
             for (int r = 0; r < instance.getNumRequests(); r++) {
                 int pickup = instance.getPickupIndex(r);
                 int delivery = instance.getDeliveryIndex(r);
@@ -132,6 +155,15 @@ public class ResourceExtensionFunction {
                 backwardArcCosts[i][j] = rawBackward[i][j] + backwardRepairDelta[i][j];
             }
         }
+    }
+
+    private boolean hasAdditionalArcDuals() {
+        if (!robustRows.isEmpty()) return true;
+        for (int b = 0; b < branchingRules.size() && b < branchingDuals.length; b++) {
+            if (branchingRules.get(b).supportsPricingDual()
+                    && Math.abs(branchingDuals[b]) > EPS) return true;
+        }
+        return false;
     }
 
     private static double maxTriangleViolation(double[][] costs, int detourVertex) {
@@ -176,6 +208,16 @@ public class ResourceExtensionFunction {
             if (maxTriangleViolation(backwardArcCosts, pickup) > tolerance) violations++;
         }
         return violations;
+    }
+
+    /** Verification view of the repaired forward arc cost. */
+    public double getForwardArcReducedCost(int from, int to) {
+        return forwardArcCosts[from][to];
+    }
+
+    /** Verification view of the repaired backward arc cost. */
+    public double getBackwardArcReducedCost(int from, int to) {
+        return backwardArcCosts[from][to];
     }
 
     public double repairedRouteDelta(int[] route, boolean forward) {

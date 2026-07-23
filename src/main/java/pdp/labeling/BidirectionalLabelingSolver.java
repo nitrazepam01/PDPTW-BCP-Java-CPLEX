@@ -42,6 +42,7 @@ public class BidirectionalLabelingSolver {
     private List<SubsetRowCut> cuts = new ArrayList<>();
     private List<CutManager.RobustRow> robustRows = new ArrayList<>();
     private List<BranchingRule> branchingRules = new ArrayList<>();
+    private double[] branchingDuals = new double[0];
     private PricingStrategy pricingStrategy;
 
     public static final double REDUCED_COST_TOLERANCE = 1e-6;
@@ -94,6 +95,8 @@ public class BidirectionalLabelingSolver {
         this.ref.setDuals(requestDuals, fleetDual);
         this.ref.setCuts(cuts);
         this.ref.setRobustRows(robustRows);
+        this.ref.setBranchingRules(branchingRules);
+        this.ref.setBranchingDuals(branchingDuals);
     }
 
     public void setDualPrices(double[] requestDuals, double fleetDual) {
@@ -115,6 +118,12 @@ public class BidirectionalLabelingSolver {
 
     public void setBranchingRules(List<BranchingRule> rules) {
         this.branchingRules = (rules == null) ? new ArrayList<>() : new ArrayList<>(rules);
+        this.ref.setBranchingRules(this.branchingRules);
+    }
+
+    public void setBranchingDuals(double[] duals) {
+        this.branchingDuals = duals == null ? new double[0] : duals.clone();
+        this.ref.setBranchingDuals(this.branchingDuals);
     }
 
     // =====================================================================
@@ -1063,6 +1072,10 @@ public class BidirectionalLabelingSolver {
         }
         for (CutManager.RobustRow row : robustRows) {
             direct += row.getReducedCostContribution(route);
+        }
+        for (int b = 0; b < branchingRules.size() && b < branchingDuals.length; b++) {
+            direct -= branchingDuals[b]
+                    * branchingRules.get(b).getRouteCoefficient(route, instance);
         }
         if (Math.abs(direct - mergedRc) > AUDIT_TOL) {
             auditMismatchCount++;

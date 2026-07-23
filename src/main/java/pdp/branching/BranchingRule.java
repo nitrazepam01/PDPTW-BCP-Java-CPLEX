@@ -7,21 +7,17 @@ import java.util.*;
 /**
  * Represents a branching decision in the Branch-and-Price tree.
  *
- * Two types of branching are used (Section 5 of Gschwind et al. 2018):
- * 1. Branching on the number of vehicles: sum of θ_k ≷ threshold
- * 2. Branching on an arc (a,b): force or forbid arc (a,b) in the solution
- *
- * Ryan-Foster branching for PDPTW:
- * Instead of branching on individual arcs (which can be problematic for
- * multiple depots/compatibility), we branch on pairwise precedence:
- * given two requests r and s, we branch on whether r is served before s
- * or s before r. This is equivalent to branching on the arc ordering.
+ * The paper-compatible path uses vehicle-count and vertex-subset outflow rows.
+ * Legacy arc/precedence values remain readable for old experiments, but are not
+ * selected by the paper-compatible branch selector.
  */
 public class BranchingRule {
 
     public enum BranchType {
         /** Branch on total vehicle count: Σ θ_k ≤ floor(val) or ≥ ceil(val) */
         VEHICLE_COUNT,
+        /** Branch on x(delta+(S)) for a vertex subset S. */
+        SET_OUTFLOW,
         /** Branch on arc / pairwise precedence */
         ARC_FORBID,
         /** Branch on arc / pairwise precedence - force arc */
@@ -42,6 +38,11 @@ public class BranchingRule {
     private final int requestA;
     private final int requestB;
 
+    // For SET_OUTFLOW. The value is copied on construction and never exposed
+    // as a mutable internal object.
+    private final BitSet vertexSet;
+    private final double rowRhs;
+
     // Whether this is the "left" (down) or "right" (up) branch
     private final boolean isLeftBranch;
 
@@ -54,6 +55,14 @@ public class BranchingRule {
     public BranchingRule(int branchNodeId, BranchType type, boolean isLeftBranch, int depth,
                          double vehicleThreshold, int nodeA, int nodeB,
                          int requestA, int requestB, BranchingRule parent) {
+        this(branchNodeId, type, isLeftBranch, depth, vehicleThreshold,
+                nodeA, nodeB, requestA, requestB, null, vehicleThreshold, parent);
+    }
+
+    private BranchingRule(int branchNodeId, BranchType type, boolean isLeftBranch, int depth,
+                          double vehicleThreshold, int nodeA, int nodeB,
+                          int requestA, int requestB, BitSet vertexSet,
+                          double rowRhs, BranchingRule parent) {
         this.branchNodeId = branchNodeId;
         this.type = type;
         this.isLeftBranch = isLeftBranch;
@@ -63,19 +72,39 @@ public class BranchingRule {
         this.nodeB = nodeB;
         this.requestA = requestA;
         this.requestB = requestB;
+        this.vertexSet = vertexSet == null ? null : (BitSet) vertexSet.clone();
+        this.rowRhs = rowRhs;
         this.parent = parent;
     }
 
     // === Factory methods ===
 
     public static BranchingRule createVehicleCountDown(int nodeId, double threshold, int depth, BranchingRule parent) {
+        double rhs = Math.floor(threshold);
         return new BranchingRule(nodeId, BranchType.VEHICLE_COUNT, true, depth,
-                Math.floor(threshold), -1, -1, -1, -1, parent);
+                rhs, -1, -1, -1, -1, null, rhs, parent);
     }
 
     public static BranchingRule createVehicleCountUp(int nodeId, double threshold, int depth, BranchingRule parent) {
+        double rhs = Math.ceil(threshold);
         return new BranchingRule(nodeId, BranchType.VEHICLE_COUNT, false, depth,
-                Math.ceil(threshold), -1, -1, -1, -1, parent);
+                rhs, -1, -1, -1, -1, null, rhs, parent);
+    }
+
+    public static BranchingRule createSetOutflowDown(int nodeId, BitSet set,
+                                                      double value, int depth,
+                                                      BranchingRule parent) {
+        Objects.requireNonNull(set, "set");
+        return new BranchingRule(nodeId, BranchType.SET_OUTFLOW, true, depth,
+                -1.0, -1, -1, -1, -1, set, Math.floor(value), parent);
+    }
+
+    public static BranchingRule createSetOutflowUp(int nodeId, BitSet set,
+                                                    double value, int depth,
+                                                    BranchingRule parent) {
+        Objects.requireNonNull(set, "set");
+        return new BranchingRule(nodeId, BranchType.SET_OUTFLOW, false, depth,
+                -1.0, -1, -1, -1, -1, set, Math.ceil(value), parent);
     }
 
     public static BranchingRule createArcForbid(int nodeId, int nodeA, int nodeB, int depth, BranchingRule parent) {
@@ -105,8 +134,50 @@ public class BranchingRule {
     public int getNodeB() { return nodeB; }
     public int getRequestA() { return requestA; }
     public int getRequestB() { return requestB; }
+    public BitSet getVertexSet() {
+        return vertexSet == null ? null : (BitSet) vertexSet.clone();
+    }
+    public double getRowRhs() { return rowRhs; }
     public boolean hasParent() { return parent != null; }
     public BranchingRule getParent() { return parent; }
+
+    /** True when the branch row can be represented as additive arc costs. */
+    public boolean supportsPricingDual() {
+        return type == BranchType.VEHICLE_COUNT
+                || type == BranchType.SET_OUTFLOW
+                || type == BranchType.ARC_FORBID
+                || type == BranchType.ARC_FORCE;
+    }
+
+    /** Coefficient of a directed arc in this branch row. */
+    public double getArcCoefficient(int from, int to, PDPTWInstance instance) {
+        switch (type) {
+            case VEHICLE_COUNT:
+                return from == instance.getStartDepotIndex()
+                        ? 1.0 : 0.0;
+            case SET_OUTFLOW:
+                return vertexSet != null && vertexSet.get(from) && !vertexSet.get(to)
+                        ? 1.0 : 0.0;
+            case ARC_FORBID:
+            case ARC_FORCE:
+                return from == nodeA && to == nodeB ? 1.0 : 0.0;
+            default:
+                return 0.0;
+        }
+    }
+
+    /** Coefficient of a complete route in this branch row. */
+    public double getRouteCoefficient(int[] nodeSequence, PDPTWInstance instance) {
+        if (nodeSequence == null) return 0.0;
+        if (type == BranchType.VEHICLE_COUNT) {
+            return nodeSequence.length >= 2 ? 1.0 : 0.0;
+        }
+        double value = 0.0;
+        for (int i = 1; i < nodeSequence.length; i++) {
+            value += getArcCoefficient(nodeSequence[i - 1], nodeSequence[i], instance);
+        }
+        return value;
+    }
 
     /**
      * Check if a given route (column) satisfies this branching rule.
@@ -115,6 +186,8 @@ public class BranchingRule {
         switch (type) {
             case VEHICLE_COUNT:
                 return true; // checked at master problem level
+            case SET_OUTFLOW:
+                return true; // global row, not a per-route filter
             case ARC_FORBID:
                 for (int i = 1; i < nodeSequence.length; i++) {
                     if (nodeSequence[i - 1] == nodeA && nodeSequence[i] == nodeB) {
@@ -156,7 +229,13 @@ public class BranchingRule {
             case VEHICLE_COUNT:
                 sb.append("Vehicles ")
                         .append(isLeftBranch ? "≤" : "≥")
-                        .append(" ").append((int) vehicleThreshold);
+                        .append(" ").append(formatRhs(rowRhs));
+                break;
+            case SET_OUTFLOW:
+                sb.append("x(delta+(S)) ")
+                        .append(isLeftBranch ? "≤" : "≥")
+                        .append(" ").append(formatRhs(rowRhs))
+                        .append(" S=").append(vertexSet);
                 break;
             case ARC_FORBID:
                 sb.append("Forbid arc ").append(nodeA).append("->").append(nodeB);
@@ -172,6 +251,12 @@ public class BranchingRule {
         }
         sb.append("]");
         return sb.toString();
+    }
+
+    private static String formatRhs(double value) {
+        return Math.rint(value) == value
+                ? Integer.toString((int) value)
+                : String.format(Locale.ROOT, "%.6f", value);
     }
 
     @Override

@@ -266,6 +266,8 @@ public class ColumnGenerationSolver {
             double[] requestDuals = master.getRequestDuals();
             double fleetDual = master.getFleetDual();
             pricingSolver.setDualPrices(requestDuals, fleetDual);
+            pricingSolver.setBranchingRules(branchingRules);
+            pricingSolver.setBranchingDuals(master.getBranchDuals());
             pricingSolver.setCuts(master.getActiveCuts());
 
             // === Step 4: Solve pricing subproblem ===
@@ -383,7 +385,7 @@ public class ColumnGenerationSolver {
                 && status == CGStatus.PRICING_COMPLETE
                 && positiveArtificialMass <= ARTIFICIAL_TOL
                 && positiveRobustArtificialMass <= ARTIFICIAL_TOL
-                && branchingRules.isEmpty()
+                && branchingRules.stream().allMatch(BranchingRule::supportsPricingDual)
                 && ngManager == null
                 && master.getActiveRobustRows().isEmpty()
                 && master.getActiveCuts().isEmpty();
