@@ -2818,3 +2818,283 @@ git commit -m "test: certify root-fractional branch-and-price tree"
 在这些条件满足之前，最准确的表述是：**论文算法的核心实现和小规模数学合同已复现，
 当前 n=12/n=14 已验证 root-integral B&P，但完整 cut-aware、root-fractional、树级
 Branch-Cut-and-Price 复现仍在推进。**
+
+## 18. 当前 HEAD 权威继续复现手册（2026-07-23）
+
+本节是从当前工作树重新审计后写下的继续复现文档。它优先于前面带有历史
+提交号、旧实验值或阶段性判断的文字。后续 Agent 如果只读一处，应读本节；
+需要追溯细节时再回看第 17 节和对应源码。
+
+当前 authoritative state：
+
+```text
+project: G:\optbp\PDPTW20260528\PDPTW20260528
+branch: codex/pdptw-paper-reproduction
+HEAD: 1436cfa fix: gate branch-and-price tree certificates
+paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
+forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
+paper scope: main paper PDF and papers already supplied in paper_required/ only
+```
+
+老师的约束是继续在当前项目结构中复现，不能随意新增目录、平行 solver、
+平行 master 或第二套测试框架。因此本节所有工作都映射到现有文件：
+
+```text
+src/main/java/pdp/labeling/BidirectionalLabelingSolver.java
+src/main/java/pdp/labeling/ResourceExtensionFunction.java
+src/main/java/pdp/labeling/Label.java
+src/main/java/pdp/colgen/ColumnGenerationSolver.java
+src/main/java/pdp/colgen/MasterProblem.java
+src/main/java/pdp/cuts/CutManager.java
+src/main/java/pdp/cuts/SubsetRowCut.java
+src/main/java/pdp/branching/BranchAndPrice.java
+src/main/java/pdp/branching/BranchingRule.java
+src/main/java/pdp/solver/PDPTWSolver.java
+src/main/java/pdp/solver/Solution.java
+src/main/java/pdp/Verify.java
+README.md
+```
+
+### 18.1 论文核心合同
+
+目标论文的真正核心不是“能跑出一组路线”，而是：
+
+1. set-covering / set-partitioning master 的 request rows 和 fleet row 给出 pricing dual；
+2. pricing 是 PDPTW 的 elementary shortest path with resource constraints；
+3. forward labeling 用 alpha=1，把 request dual 放在 pickup 侧，使 DTI 成立；
+4. backward labeling 用 alpha=0，把 request dual 放在 delivery 侧，使 PTI 成立；
+5. forward/backward 都能使用 strong dominance；
+6. merge 时必须满足 completed disjoint、time compatible、open request compatible；
+7. merge reduced cost 不能简单相加，必须加 open-request correction；
+8. robust row dual 破坏 DTI/PTI 时，需要 Ropke-style potential repair；
+9. SR cuts 是 non-robust cuts，必须以额外 parity/visit resource 进入 pricing；
+10. branching 不能用普通 arc branch 作为论文主线，必须先 vehicle-count，
+    再 vertex-subset outflow；
+11. BCP 只有在每个用于 bound/prune 的节点都有 exact lower-bound certificate
+    时，才能声称 integer optimal；
+12. 实验统计比较的是 labeling strategies，而不是只比较最终路线可行性。
+
+当前项目已经实现了 1-10 的主体接线，但 11 和 12 还没有论文级闭合。
+最危险的剩余缺口是 cut-aware node lower-bound certificate：带 SR/robust rows 的
+pricing 算术已经通过小规模固定 dual 测试，但还没有足够证据把所有 active cut
+组合升级为节点 exact lower bound。
+
+### 18.2 当前可声称事实
+
+以下事实来自当前 HEAD 附近的实时 PowerShell 回归，不要用历史日志替代：
+
+```powershell
+Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
+cmd /c .\build.bat
+cmd /c .\verify.bat --tiny-oracle
+cmd /c .\verify.bat --tiny-bp
+cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nocuts --nong --pricing=dynamic
+cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic
+cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
+```
+
+当前结果：
+
+| 命令/场景 | 当前结果 | 说明 |
+|---|---|---|
+| build | `Build done.` | 编译通过 |
+| `--tiny-oracle` | 48 dual cases x 7 strategies = 336 pricing runs, 0 failures | 基础 pricing、SR、robust、branch、DTI/PTI、merge 小规模合同通过 |
+| cut-aware fixed dual | 4 combined cases x 7 strategies, 0 failures | SR + GE robust + LE robust + SET_OUTFLOW 组合 arithmetic contract |
+| `--tiny-bp` | 15 nodes, open=0, `TreeStatus=OPTIMAL`, value `42.099751242` | root-fractional 小树真实闭合；不含 cuts |
+| n=12 no cuts/no NG | value `421.699417814`, 2 vehicles, 610 columns, 6 CG iterations, root LP integer | elementary baseline 的小实例 root 收口 |
+| n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 716 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
+| n=12 with SR cuts/no NG | 60 SR cuts, 882 columns, `TreeStatus=PRICING_LIMITED`, global LB unavailable | 当前正确拒绝 cut-aware optimality claim |
+
+因此，最准确的进度表述是：
+
+```text
+工程可运行核心: 约 65%-70%
+严格论文级完整 BCP: 约 45%-50%
+```
+
+这个比例只是管理口径，不能替代下面的逐项验收。
+
+### 18.3 论文条款到源码的差距矩阵
+
+| 论文条款 | 当前源码位置 | 当前实现 | 证据强度 | 继续工作 |
+|---|---|---|---|---|
+| PDPTW node/request model | `PDPTWInstance`, `Node`, `Request` | 内部编号固定为 depot, pickup, delivery, end depot | 强：route checker + tiny instances | 不要用原始文件编号直接推断 pickup/delivery |
+| Master rows | `MasterProblem` | request GE, fleet LE, robust rows, SR rows, branch rows | 中强：dual/order contracts | 增加每类 row 的统计输出 |
+| Artificial columns | `ColumnGenerationSolver`, `MasterProblem` | base artificial per request；robust Phase-I artificial per robust row | 中强 | active cuts 下的 Phase-I tree-level 统计 |
+| Forward alpha=1 | `ResourceExtensionFunction` | pickup-side dual split | 强：tiny direct RC audit | 扩展到更多 cut combinations |
+| Backward alpha=0 | `ResourceExtensionFunction` | delivery-side dual split | 强：tiny direct RC audit | 补 backward load 口径专门合同 |
+| DTI/PTI repair | `ResourceExtensionFunction.rebuildArcCosts` | robust/branch arc dual 后做 potential repair | 中强：fixed dual + robust contract | 多 robust rows、多 branch rows oracle |
+| Weak/strong dominance | `Label.dominates` | strong: completed subset + open subset；weak: open equality | 强：基础 oracle | SR tailored dominance 未做 |
+| SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、merge correction | 中强：SR contract | 多 SR overlapping rows + route-set oracle |
+| Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation | 中强 | separation 是 deterministic variant |
+| Static half-way | `BidirectionalLabelingSolver` | time midpoint and merge candidate filter | 中强：tiny boundary cases | paper Table 1/2 统计 |
+| Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向并更新边界 | 中：tiny contract | 审计 final merge candidate test |
+| Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
+| Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits | 强 | cut-aware exact 证书 |
+| CG lower-bound gate | `ColumnGenerationSolver.solve` | 只允许 no cuts/no NG/additive branch rows | 强且保守 | P0：扩大 oracle 后再改 gate |
+| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil | 中强 | 论文 >= branch priority/depth-first 不同 |
+| B&P incumbent | `BranchAndPrice` | 目前只粗查 theta integrality | 弱 | P0：binary theta + route/coverage/branch/objective audit |
+| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason | 中强 | exact/limited node counters |
+| Experiment tables | `PricingStats`, `Solution` | 已有很多 pricing counters | 中 | 累计到 strategy/node/cut family 输出 |
+
+### 18.4 当前源码职责边界
+
+| 文件 | 应该改什么 | 不应该改什么 |
+|---|---|---|
+| `ResourceExtensionFunction` | arc reduced cost、dual split、DTI/PTI repair、extension REF | master row 生命周期和 tree status |
+| `Label` | dominance resource 比较 | pricing queue、merge、RMP dual |
+| `BidirectionalLabelingSolver` | forward/backward labeling、half-way、merge、pricing status/stats | RMP row 添加、cut separation |
+| `SubsetRowCut` | SR coefficient、transition、merge correction | separation heuristic |
+| `CutManager` | SR/RCI/2-path separation 和 robust row data | column generation loop |
+| `MasterProblem` | row order、column coefficients、dual extraction、Phase-I artificial | label dominance |
+| `ColumnGenerationSolver` | RMP -> cuts -> pricing -> columns -> lower-bound gate | branch tree exploration |
+| `BranchingRule` | branch row data、route/arc coefficient、RHS | node queue |
+| `BranchAndPrice` | node lifecycle、branch、prune、incumbent、tree status | pricing internals |
+| `PDPTWSolver` | solver orchestration and final Solution assembly | row 数学 |
+| `Solution` | user-facing status and feasibility report | BCP proof logic |
+| `Verify` | tiny contracts、independent enumeration、audit probes | production solver behavior |
+
+### 18.5 P0：带 cuts 的 exact certificate 路线
+
+当前不能解除 `ColumnGenerationSolver` 的 cut-aware lower-bound gate。已有的 4 组固定
+combined dual 只证明 row arithmetic 能对上 direct reduced cost，还没有覆盖足够多的
+active-row 组合、dominance 剪枝和 Phase-I 状态。下一步必须继续复用
+`Verify.checkCutAwarePricingCertificate`，按以下顺序扩展：
+
+1. 两条或以上相互重叠的 SR rows，覆盖不同 parity 状态和 merge correction；
+2. 多条 GE/LE robust rows 同时活跃，验证 dual sign、逐弧系数和 DTI/PTI repair；
+3. vehicle-count 与多层 SET_OUTFLOW rows 同时活跃，逐条复算 route coefficient；
+4. SR、robust、branch 三类 row 混合，并包含 positive robust Phase-I artificial mass；
+5. unlimited pricing 下逐策略比较 exhaustive elementary route set、最小 direct RC、
+   termination/exhaustive flags，以及 dominance 开关前后的负 reduced-cost route set。
+
+只有 exact route-set oracle、row validity、artificial mass 和 RMP model-version 四项同时
+闭合，才可以为某一类 active rows 放宽 gate。放宽必须按 row family 小步提交；不能用
+“算例目标值看起来正确”代替节点 lower-bound certificate。
+
+### 18.6 P0：B&P incumbent 和树证书
+
+`BranchAndPrice.isIntegerFeasible` 当前只排除严格位于 0 和 1 之间的值，因此
+`theta > 1` 会被误判为 binary integer；后续提取列和目标复算又只计一次。这是生产
+B&P 当前最高优先级的正确性缺口。应在现有 `BranchAndPrice.java` 内建立统一的
+`validateIntegerIncumbent(node)` 结果，并且只有验证通过才能更新
+`bestIntegerObjective` 和 `bestIntegerColumns`。验证至少包括：
+
+1. solution 长度与 columns 一致，所有 theta 有限且在容差内等于 0 或 1；
+2. 被选列不是 artificial，选择路线数不超过 fleet；
+3. 每条路线通过 `RouteChecker`，每个 request 被且仅被覆盖一次；
+4. 对节点的 vehicle-count、SET_OUTFLOW 及其他已支持 branch rows 聚合 route
+   coefficient，按 row sense/RHS 验证；
+5. `sum(theta_k * routeCost_k)` 与 node LP objective 在数值容差内一致。
+
+回归仍放在 `Verify.java --tiny-bp`，不新增测试文件。除正常 closed-tree probe 外，
+要构造或直接调用最小测试入口拒绝 `theta > 1`、负 theta、artificial incumbent、重复/
+缺失 request、branch-row 违反和 objective mismatch。节点只要出现 invalid integer-looking
+solution，就不能更新 incumbent，也不能据此关闭树。
+
+树级第二个 P0 是 incomplete node 生命周期。当前被 `poll()` 的 limited node 没有回到
+队列，导致 `openNodes` 低估未解决工作。后续应显式记录 unresolved node，或在返回前恢复
+该节点；同时增加 exact、limited、infeasible node counters。任何 limited node 存在时，
+`TreeStatus`、`globalLowerBound` 和 `optimal` 必须保持非证明状态。
+
+### 18.7 Dynamic half-way 专项审计
+
+`BIDIRECTIONAL_DYNAMIC` 当前已有基础 dual oracle，但 final candidate filtering 仍需要
+边界路线专项证明。应在现有 tiny instance builder 中构造路线，使 forward/backward
+extension 恰好落在当前 dynamic boundary、边界两侧和 tie 情况；对每个案例比较：
+
+1. forward-only/backward-only exhaustive minimum reduced cost；
+2. dynamic SS/SW 返回的完整负 reduced-cost route set；
+3. 最终 merge candidate 是否只按论文兼容条件过滤；
+4. inactive label cleanup、方向切换和 tie-breaking 是否遗漏边界 label。
+
+该审计通过前，不修改 dynamic 队列或 boundary 更新策略，也不把速度改进合并进同一提交。
+
+### 18.8 SR tailored dominance
+
+当前 SR 状态在 dominance 中采用保守 equality，正确但可能保留更多标签。论文风格的
+tailored dominance 只能在额外资源关系可证明时启用。实现顺序应是：先在
+`Label.dominates` 附近增加独立、默认关闭的比较逻辑，再用 overlapping SR rows 对照
+dominance off/on 的 exact negative route set 和最小 direct RC；最后记录 label 数和运行
+时间。只要 route set 或最小 RC 有差异，就保留 conservative equality，并将 tailored
+版本标记为未完成，而不是降级 exact gate。
+
+### 18.9 论文风格统计
+
+现有 `PricingStats`、`CGResult` 和 `BranchAndPriceResult` 已有统计基础，但还不能直接形成
+论文策略表。应沿现有 result classes 累计并输出一行稳定、可脚本读取的记录，至少包括：
+
+```text
+instance, strategy, cuts, ng, treeStatus, nodeStatus,
+cgIterations, generatedColumns, labelsCreated, labelsDominated,
+mergePairsTested, negativeRoutes, srCuts, robustRows,
+pricingTermination, exhaustive, artificialMass, elapsedSeconds
+```
+
+统计口径必须区分 node 和整棵树，区分 heuristic pricing 与 exact closure，并按 cut family
+累计。先用 n=12、n=14 和 tiny probes 验证字段一致，不在当前阶段批量跑论文全部实例。
+
+### 18.10 小步 Git 节奏
+
+每个提交只闭合一个可复核合同，建议顺序：
+
+```text
+docs: add authoritative reproduction continuation guide
+fix: validate branch-and-price integer incumbents
+test: expand mixed-row exact pricing oracle
+fix: preserve incomplete branch-and-price nodes
+test: certify dynamic half-way boundary routes
+feat: add paper-style pricing and tree statistics
+```
+
+每轮只显式暂存本轮文件，禁止 `git add .`。提交前使用 PowerShell 执行：
+
+```powershell
+git diff --check
+git status --short --branch
+cmd /c .\build.bat
+cmd /c .\verify.bat --tiny-oracle
+cmd /c .\verify.bat --tiny-bp
+```
+
+高风险改动再补 n=12 和 n=14 的 no-cuts/no-NG dynamic B&P；cut-aware 改动补 n=12
+with-cuts，预期在证书不足时仍应明确返回 `PRICING_LIMITED`。PDF、`paper_required`、
+`reference`、`lib`、`milp`、`.agent` 不得暂存；不做未经批准的批量删除。
+
+### 18.11 完成判据
+
+“完整复现”要求同时满足：
+
+1. 七种 pricing strategy 在代表性 fixed-dual elementary oracle 上得到相同 exact 最小 RC，
+   并覆盖 static/dynamic half-way、SS/SW dominance 和 merge；
+2. SR、robust、branch rows 的 coefficient、sense、dual sign、DTI/PTI repair、merge
+   correction 和 Phase-I 状态均有独立合同；
+3. 所有用于 prune 或 global lower bound 的 B&P nodes 都有 exact certificate；
+4. incumbent 经过 binary theta、真实路线、唯一覆盖、fleet、branch rows 和 objective 复核；
+5. root-fractional 小树与至少一个带 cuts 的 child tree 能真实关闭，limited node 不被隐藏；
+6. n=12、n=14 代表性实例稳定，并能输出论文策略比较需要的统计；
+7. README 的差距、证据和限制与当前 HEAD 同步。
+
+当前不满足第 2-6 项的全部要求。因此现阶段仍应表述为：核心双向 labeling 和无 cuts 的
+小规模 B&P 已有较强证据，完整 cut-aware Branch-Cut-and-Price 与论文实验复现尚未完成。
+
+## 19. Codenote/优化空间（文档最终章节）
+
+当前 tracked 工作树没有独立 Codenote 文件；这里把现有源码注释、诊断入口和论文实验
+口径中可继续优化的部分统一记录。所有优化都必须排在 correctness certificate 之后：
+
+1. 持久化 RMP，减少每个 CG iteration 和 child node 的重复建模，同时保持 row order、
+   `modelVersion/solvedVersion` 和 dual extraction 不变；
+2. 为 robust/branch route coefficient 建立带 row-version 的缓存，避免重复扫描路线；
+3. 为 dynamic queues 使用 active counter 和惰性删除，先以 boundary oracle 保证结果等价；
+4. 按 current vertex、completed/open masks、time/load 窗口索引 merge candidates，但不能
+   丢弃任何论文条件下可能兼容的 label pair；
+5. 将 2-path/RCI candidate filtering 和紧凑 state key 作为独立性能提交，保持 directed
+   arc semantics；
+6. SR tailored dominance 只有 route-set oracle 完全等价后才能默认启用；
+7. 以结构化单行统计做 profiling，同实例、同 dual、同策略比较修改前后的 labels、merge、
+   columns 和时间。
+
+总原则：先证明节点和路线没有被错误接受或遗漏，再优化内存、队列、merge 和 RMP。任何
+会减少可搜索路线但缺少等价性证明的优化，都只能作为 heuristic 选项，不能进入 exact
+lower-bound 或 BCP optimality 门控。
