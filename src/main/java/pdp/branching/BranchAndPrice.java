@@ -283,7 +283,8 @@ public class BranchAndPrice {
      * Deterministic greedy set-outflow separation. The paper leaves the
      * single-vehicle-serviceability test as an NP-complete subproblem and uses
      * a heuristic; this implementation chooses the most fractional set found
-     * by minimum-outflow growth, while requiring at least two customer nodes.
+     * by minimum-outflow growth. Singleton customer sets are allowed because
+     * the paper's vertex-subset row does not require |S| >= 2.
      */
     private SetOutflowCandidate findBestSetOutflow(BranchNode node) {
         double[] sol = node.getSolution();
@@ -297,7 +298,7 @@ public class BranchAndPrice {
             BitSet current = new BitSet(instance.getNumNodes());
             current.set(seed);
             for (int step = 0; step < instance.getNumNodes() - 2; step++) {
-                if (current.cardinality() >= 2 && current.cardinality() < instance.getNumNodes() - 2) {
+                if (current.cardinality() >= 1 && current.cardinality() < instance.getNumNodes() - 2) {
                     double value = setOutflow(current, cols, sol);
                     double distance = distanceToInteger(value);
                     String key = current.toString();

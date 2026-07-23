@@ -2543,15 +2543,16 @@ branch dual 也可能破坏原始 DTI/PTI；因此 `ResourceExtensionFunction.re
 #### 17.8.4 当前 deterministic 集合选择
 
 当前选择器从每个 customer node 作为 seed，每次加入使 fractional outflow 最小的未加入
-节点，收集 cardinality 至少 2 且不包含全部 customer nodes 的候选。候选评分是：
+节点，收集非空且不包含全部 customer nodes 的候选；singleton customer set 也允许，
+因为论文的顶点集合出流行没有 `|S|>=2` 限制。候选评分是：
 
     distance(f) = abs(f - round(f))
 
 选 distance 最大者，之后按 BitSet 字符串稳定 tie-break。它是可重复工程化 heuristic，
 不是论文未完全公开的随机参数的声称复现。单车服务性识别在论文中是 NP-complete；当前
-实现采用保守的“至少两个 customer node”筛选，后续如要提升论文 fidelity，应在现有
-`BranchAndPrice` 内补一个有限 label-setting/route-feasibility 检查，而不是新建第二个
-branching 框架。
+实现目前只做 deterministic growth，尚未补完整的单车服务性判定；后续如要提升论文
+fidelity，应在现有 `BranchAndPrice` 内补一个有限 label-setting/route-feasibility 检查，
+而不是新建第二个 branching 框架。
 
 #### 17.8.5 已有证据与边界
 
