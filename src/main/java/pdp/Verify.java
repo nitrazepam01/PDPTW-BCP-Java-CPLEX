@@ -119,6 +119,7 @@ public class Verify {
             failures += checkTinyInstance(buildBackwardDurationSlackInstance(), 1);
             failures += checkReducedCostToleranceCase(buildWideThreeRequestInstance());
             failures += checkCutAwarePricingCertificate(buildWideThreeRequestInstance());
+            failures += checkMultiRowCutAwarePricingCertificate(buildTightFourRequestInstance());
             failures += checkTinyColumnGenerationCertification(buildWideThreeRequestInstance());
         } finally {
             restoreProperties(oldProperties);
@@ -1509,6 +1510,167 @@ public class Verify {
                     + "SR + robust GE/LE + SET_OUTFLOW branch duals");
         }
         return failures;
+    }
+
+    /**
+     * Stronger mixed-row certificate with overlapping SR resources, multiple
+     * robust rows and a realistic chain of aggregate branching rows. The full
+     * baseline must reproduce the enumerated negative route set. Dominance and
+     * half-way strategies may omit dominated negative routes, but must return
+     * only oracle routes and preserve the exact minimum reduced cost.
+     */
+    private static int checkMultiRowCutAwarePricingCertificate(PDPTWInstance instance) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        SubsetRowCut srA = new SubsetRowCut(701, Set.of(0, 1, 2), 2);
+        SubsetRowCut srB = new SubsetRowCut(702, Set.of(1, 2, 3), 2);
+        List<SubsetRowCut> cuts = List.of(srA, srB);
+
+        CutManager.RobustRow geA = robustRow(703, "RCI-A", CutManager.RobustRow.Sense.GE,
+                1.0, arcMap(
+                        instance.getStartDepotIndex(), instance.getPickupIndex(0), 0.35,
+                        instance.getPickupIndex(1), instance.getDeliveryIndex(1), 0.25));
+        CutManager.RobustRow geB = robustRow(704, "RCI-B", CutManager.RobustRow.Sense.GE,
+                1.0, arcMap(
+                        instance.getStartDepotIndex(), instance.getPickupIndex(3), 0.40,
+                        instance.getDeliveryIndex(2), instance.getEndDepotIndex(), 0.20));
+        CutManager.RobustRow leA = robustRow(705, "2PATH-A", CutManager.RobustRow.Sense.LE,
+                2.0, arcMap(
+                        instance.getPickupIndex(2), instance.getDeliveryIndex(2), -0.40,
+                        instance.getPickupIndex(0), instance.getDeliveryIndex(0), 0.15));
+        CutManager.RobustRow leB = robustRow(706, "2PATH-B", CutManager.RobustRow.Sense.LE,
+                2.0, arcMap(
+                        instance.getDeliveryIndex(1), instance.getPickupIndex(3), 0.30,
+                        instance.getPickupIndex(3), instance.getDeliveryIndex(3), -0.25));
+        List<CutManager.RobustRow> robustRows = List.of(geA, geB, leA, leB);
+
+        BranchingRule vehicleUp = BranchingRule.createVehicleCountUp(707, 0.4, 1, null);
+        BitSet firstPair = bitSet(instance.getPickupIndex(0), instance.getDeliveryIndex(0),
+                instance.getPickupIndex(1), instance.getDeliveryIndex(1));
+        BranchingRule pairDown = BranchingRule.createSetOutflowDown(
+                708, firstPair, 1.6, 2, vehicleUp);
+        BitSet requestTwo = bitSet(instance.getPickupIndex(2), instance.getDeliveryIndex(2));
+        BranchingRule requestTwoUp = BranchingRule.createSetOutflowUp(
+                709, requestTwo, 0.4, 3, pairDown);
+        List<BranchingRule> branchingRules = List.of(vehicleUp, pairDown, requestTwoUp);
+
+        int failures = 0;
+        for (int caseId = 0; caseId < 3; caseId++) {
+            srA.setSigma(-(0.55 + 0.35 * caseId));
+            srB.setSigma(-(0.80 + 0.25 * caseId));
+            geA.setOmega(0.35 + 0.20 * caseId);
+            geB.setOmega(0.60 + 0.15 * caseId);
+            leA.setOmega(-0.30 - 0.10 * caseId);
+            leB.setOmega(-0.45 - 0.20 * caseId);
+            double[] requestDuals = fixedRequestDuals(instance.getNumRequests(), 3 + 3 * caseId);
+            double fleetDual = -0.75 - 0.5 * caseId;
+            double[] branchDuals = {
+                    0.40 + 0.15 * caseId,
+                    -0.35 - 0.10 * caseId,
+                    0.55 + 0.20 * caseId
+            };
+
+            Map<String, Double> expectedNegative = new LinkedHashMap<>();
+            double expectedMin = 0.0;
+            for (TinyRoute route : allRoutes) {
+                double rc = route.reducedCost(requestDuals, fleetDual, cuts, robustRows,
+                        branchingRules, branchDuals, instance);
+                expectedMin = Math.min(expectedMin, rc);
+                if (rc < -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE) {
+                    expectedNegative.put(Arrays.toString(route.nodes), rc);
+                }
+            }
+
+            for (BidirectionalLabelingSolver.PricingStrategy strategy
+                    : TINY_PRICING_STRATEGIES) {
+                BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+                pricing.setPricingStrategy(strategy);
+                pricing.setDualPrices(requestDuals, fleetDual);
+                pricing.setCuts(cuts);
+                pricing.setRobustRows(robustRows);
+                pricing.setBranchingRules(branchingRules);
+                pricing.setBranchingDuals(branchDuals);
+                int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+                BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+                String context = String.format(Locale.ROOT,
+                        "multi-row case=%d strategy=%s", caseId, strategy);
+
+                if (!result.isExhaustive()
+                        || result.getTermination()
+                            != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
+                    System.out.printf("[FAIL] %s incomplete pricing: %s limits=%s%n",
+                            context, result.getTermination(), result.getTriggeredLimits());
+                    failures++;
+                }
+                if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+                    System.out.printf("[FAIL] %s internal RC audit mismatch%n", context);
+                    failures++;
+                }
+
+                Map<String, Double> actualNegative = new LinkedHashMap<>();
+                double actualMin = 0.0;
+                for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                    String key = Arrays.toString(route.nodes);
+                    TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                    double directRc = direct == null ? Double.NaN : direct.reducedCost(
+                            requestDuals, fleetDual, cuts, robustRows,
+                            branchingRules, branchDuals, instance);
+                    actualMin = Math.min(actualMin, route.reducedCost);
+                    if (direct == null
+                            || Math.abs(route.cost - direct.cost) > TINY_TOL
+                            || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
+                        System.out.printf("[FAIL] %s returned-route direct audit route=%s%n",
+                                context, key);
+                        failures++;
+                    }
+                    if (actualNegative.put(key, route.reducedCost) != null) {
+                        System.out.printf("[FAIL] %s duplicate returned route=%s%n", context, key);
+                        failures++;
+                    }
+                }
+                if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
+                    System.out.printf("[FAIL] %s min RC expected=%.12f actual=%.12f%n",
+                            context, expectedMin, actualMin);
+                    failures++;
+                }
+                Set<String> extra = new LinkedHashSet<>(actualNegative.keySet());
+                extra.removeAll(expectedNegative.keySet());
+                if (!extra.isEmpty()) {
+                    System.out.printf("[FAIL] %s returned %d routes outside exhaustive oracle%n",
+                            context, extra.size());
+                    failures++;
+                }
+                if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL
+                        && !expectedNegative.keySet().equals(actualNegative.keySet())) {
+                    Set<String> missing = new LinkedHashSet<>(expectedNegative.keySet());
+                    missing.removeAll(actualNegative.keySet());
+                    System.out.printf("[FAIL] %s full-baseline route-set mismatch expected=%d "
+                                    + "actual=%d missing=%d%n",
+                            context, expectedNegative.size(), actualNegative.size(), missing.size());
+                    failures++;
+                }
+            }
+        }
+        if (failures == 0) {
+            System.out.println("[OK] multi-row cut-aware pricing contract: 3 dual cases x 7 "
+                    + "strategies, full route-set + exact min RC under 2 overlapping SR, "
+                    + "4 robust GE/LE and vehicle/2 SET_OUTFLOW rows");
+        }
+        return failures;
+    }
+
+    private static CutManager.RobustRow robustRow(int id, String family,
+                                                   CutManager.RobustRow.Sense sense,
+                                                   double rhs, Map<Long, Double> coefficients) {
+        return new CutManager.RobustRow(id, family, sense, coefficients, rhs);
+    }
+
+    private static Map<Long, Double> arcMap(int fromA, int toA, double valueA,
+                                             int fromB, int toB, double valueB) {
+        Map<Long, Double> coefficients = new LinkedHashMap<>();
+        coefficients.put(CutManager.RobustRow.arcKey(fromA, toA), valueA);
+        coefficients.put(CutManager.RobustRow.arcKey(fromB, toB), valueB);
+        return coefficients;
     }
 
     private static Map<String, String> setUnlimitedTinyPricingProperties() {
