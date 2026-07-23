@@ -34,7 +34,7 @@ public final class SolverConfig {
             return this == RC_PLUS || this == RC_PLUS_REVERSE;
         }
 
-        public boolean usesReversedInput() {
+        public boolean isReverseGroup() {
             return this == RC_REVERSE || this == RC_PLUS_REVERSE || this == LL_REVERSE;
         }
 
@@ -195,7 +195,7 @@ public final class SolverConfig {
                 "SOLVER_CONFIG,profile=%s,paperGroup=%s,vehicleFixedCost=%.9g,"
                         + "vehicleBranchBeforeCuts=%b,rcPlusDerived=%b,"
                         + "rcPlusDueExtension=%.9g,rcPlusCapacityExtension=%.9g,"
-                        + "reverseInput=%b,"
+                        + "reverseGroup=%b,"
                         + "branchAndPrice=%b,cuts=%b,robustCuts=%b,"
                         + "ngRoutes=%b,ngK=%d,pricingPipeline=%s,heuristicPricing=%b,"
                         + "heuristicMaxArcsPerNode=%s,heuristicIgnoreOpen=%b,"
@@ -214,7 +214,7 @@ public final class SolverConfig {
                 group.usesVehicleBranchBeforeCuts(), rcPlusDerived,
                 PDPTWInstance.RC_PLUS_DUE_EXTENSION,
                 PDPTWInstance.RC_PLUS_CAPACITY_EXTENSION,
-                group.usesReversedInput(),
+                group.isReverseGroup(),
                 branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
                 pricingPipeline, heuristicPricing,
                 System.getProperty("pdp.pricing.heuristic.maxArcsPerNode", "8"),

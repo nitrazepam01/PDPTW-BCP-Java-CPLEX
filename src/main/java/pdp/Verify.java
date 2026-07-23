@@ -19,7 +19,6 @@ import pdp.solver.RouteChecker;
 import pdp.solver.Solution;
 
 import java.io.File;
-import java.io.IOException;
 import java.util.*;
 
 /**
@@ -271,13 +270,13 @@ public class Verify {
                     || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE
                         .usesRcPlusRelaxation()
                     || SolverConfig.PaperInstanceGroup.RC.usesRcPlusRelaxation()
-                    || !SolverConfig.PaperInstanceGroup.RC_REVERSE.usesReversedInput()
-                    || SolverConfig.PaperInstanceGroup.RC.usesReversedInput()
+                    || !SolverConfig.PaperInstanceGroup.RC_REVERSE.isReverseGroup()
+                    || SolverConfig.PaperInstanceGroup.RC.isReverseGroup()
                     || SolverConfig.PaperInstanceGroup.LL.usesVehicleBranchBeforeCuts()
                     || !rcConfig.contains("paperGroup=RC")
                     || !rcConfig.contains("vehicleBranchBeforeCuts=true")
                     || !rcConfig.contains("rcPlusDerived=false")
-                    || !rcConfig.contains("reverseInput=false")) {
+                    || !rcConfig.contains("reverseGroup=false")) {
                 violations.add("paper instance-group configuration");
             }
         } finally {
@@ -451,17 +450,13 @@ public class Verify {
             violations.add("independent duration provenance when value equals depot horizon");
         }
 
-        try {
-            PDPTWInstance loaded = PDPTWInstance.loadFromFile(
-                    new File("PDPTW_instances/RC/AA30_12.ll").getPath());
-            PDPTWInstance loadedDerived = loaded.withRcPlusData();
-            if (Math.abs(loadedDerived.getMaxRouteDuration()
-                    - loaded.getMaxRouteDuration()
-                    - PDPTWInstance.RC_PLUS_DUE_EXTENSION) > TINY_TOL) {
-                violations.add("file-loaded depot-horizon duration extension");
-            }
-        } catch (IOException e) {
-            violations.add("file-loaded duration fixture: " + e.getMessage());
+        PDPTWInstance depotHorizonSource = PDPTWInstance.createWithDepotHorizonDuration(
+                "rc-plus-depot-horizon", start, end, List.of(request), 2.0, 1, 0.0);
+        PDPTWInstance depotHorizonDerived = depotHorizonSource.withRcPlusData();
+        if (Math.abs(depotHorizonDerived.getMaxRouteDuration()
+                - depotHorizonSource.getMaxRouteDuration()
+                - PDPTWInstance.RC_PLUS_DUE_EXTENSION) > TINY_TOL) {
+            violations.add("depot-horizon duration extension");
         }
 
         PDPTWInstance fixedThenRc = buildWideThreeRequestInstance()
@@ -494,7 +489,7 @@ public class Verify {
                 || !config.contains("rcPlusDerived=true")
                 || !config.contains("rcPlusDueExtension=25.0000000")
                 || !config.contains("rcPlusCapacityExtension=10.0000000")
-                || !config.contains("reverseInput=true")) {
+                || !config.contains("reverseGroup=true")) {
             violations.add("RC+ transformation in structured configuration");
         }
 
