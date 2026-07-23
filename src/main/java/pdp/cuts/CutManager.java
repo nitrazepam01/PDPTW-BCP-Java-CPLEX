@@ -505,31 +505,67 @@ public class CutManager {
         List<Integer> avail = new ArrayList<>();
         for (int r = 0; r < numRequests; r++) if (present[r]) avail.add(r);
 
-        List<Candidate> candidates = new ArrayList<>();
-        if (avail.size() <= 40) {
-            for (int a = 0; a < avail.size(); a++) {
-                for (int b = a + 1; b < avail.size(); b++) {
-                    for (int c = b + 1; c < avail.size(); c++) {
-                        int r0 = avail.get(a);
-                        int r1 = avail.get(b);
-                        int r2 = avail.get(c);
-                        Set<Integer> subset = Set.of(r0, r1, r2);
-                        double violation = computeViolation(columns, solution, subset);
-                        if (violation > violationThreshold
-                                && !cuts.contains(new SubsetRowCut(-1, subset, 2))) {
-                            candidates.add(new Candidate(r0, r1, r2, violation));
-                        }
+        Map<Long, Double> pairActivity = new HashMap<>();
+        Map<Long, Double> tripleActivity = new HashMap<>();
+        int activeColumns = Math.min(columns.size(), solution.length);
+        for (int k = 0; k < activeColumns; k++) {
+            double theta = solution[k];
+            if (theta <= 1e-9) continue;
+            int[] served = sortedUniqueRequests(columns.get(k).getServedRequestArray());
+            for (int a = 0; a < served.length; a++) {
+                for (int b = a + 1; b < served.length; b++) {
+                    pairActivity.merge(pairKey(served[a], served[b]), theta, Double::sum);
+                    for (int c = b + 1; c < served.length; c++) {
+                        tripleActivity.merge(
+                                tripleKey(served[a], served[b], served[c]),
+                                theta, Double::sum);
                     }
                 }
             }
         }
 
-        candidates.sort(Comparator
+        Set<Long> existingTriples = new HashSet<>();
+        for (SubsetRowCut cut : cuts) {
+            int[] subset = cut.getSubsetRequests().stream()
+                    .mapToInt(Integer::intValue).sorted().toArray();
+            existingTriples.add(tripleKey(subset[0], subset[1], subset[2]));
+        }
+
+        Comparator<Candidate> ranking = Comparator
                 .comparingDouble(Candidate::violation).reversed()
                 .thenComparingInt(Candidate::r0)
                 .thenComparingInt(Candidate::r1)
-                .thenComparingInt(Candidate::r2));
+                .thenComparingInt(Candidate::r2);
         int remaining = maxCuts - cuts.size();
+        PriorityQueue<Candidate> bestCandidates = new PriorityQueue<>(
+                Math.max(1, remaining), ranking.reversed());
+        for (int a = 0; a < avail.size(); a++) {
+            for (int b = a + 1; b < avail.size(); b++) {
+                for (int c = b + 1; c < avail.size(); c++) {
+                    int r0 = avail.get(a);
+                    int r1 = avail.get(b);
+                    int r2 = avail.get(c);
+                    long key = tripleKey(r0, r1, r2);
+                    if (existingTriples.contains(key)) continue;
+                    double lhs = pairActivity.getOrDefault(pairKey(r0, r1), 0.0)
+                            + pairActivity.getOrDefault(pairKey(r0, r2), 0.0)
+                            + pairActivity.getOrDefault(pairKey(r1, r2), 0.0)
+                            - 2.0 * tripleActivity.getOrDefault(key, 0.0);
+                    double violation = lhs - 1.0;
+                    if (violation <= violationThreshold) continue;
+                    Candidate candidate = new Candidate(r0, r1, r2, violation);
+                    if (bestCandidates.size() < remaining) {
+                        bestCandidates.add(candidate);
+                    } else if (ranking.compare(candidate, bestCandidates.peek()) < 0) {
+                        bestCandidates.poll();
+                        bestCandidates.add(candidate);
+                    }
+                }
+            }
+        }
+
+        List<Candidate> candidates = new ArrayList<>(bestCandidates);
+        candidates.sort(ranking);
         for (int i = 0; i < candidates.size() && i < remaining; i++) {
             Candidate candidate = candidates.get(i);
             SubsetRowCut cut = new SubsetRowCut(nextCutId++, candidate.subset(), 2);
@@ -544,25 +580,25 @@ public class CutManager {
         return newCuts;
     }
 
-    /**
-     * Violation of an SR(l=2) cut for subset S:
-     *   lhs = &Sigma;_k floor(a_k(S)/2) &theta;_k ,  rhs = floor(|S|/2)
-     *   violation = lhs - rhs
-     */
-    private double computeViolation(List<Column> columns, double[] solution, Set<Integer> subset) {
-        double lhs = 0.0;
-        for (int k = 0; k < columns.size() && k < solution.length; k++) {
-            if (solution[k] <= 1e-9) continue;
-            int count = 0;
-            Set<Integer> seen = new HashSet<>();
-            for (int r : columns.get(k).getServedRequestArray()) {
-                if (subset.contains(r) && seen.add(r)) count++;
+    private int[] sortedUniqueRequests(int[] requests) {
+        int[] sorted = requests.clone();
+        Arrays.sort(sorted);
+        int size = 0;
+        for (int request : sorted) {
+            if (request < 0 || request >= numRequests) continue;
+            if (size == 0 || sorted[size - 1] != request) {
+                sorted[size++] = request;
             }
-            int coeff = count / 2;
-            if (coeff > 0) lhs += coeff * solution[k];
         }
-        double rhs = Math.floor((double) subset.size() / 2.0);
-        return lhs - rhs;
+        return Arrays.copyOf(sorted, size);
+    }
+
+    private long pairKey(int r0, int r1) {
+        return (long) r0 * numRequests + r1;
+    }
+
+    private long tripleKey(int r0, int r1, int r2) {
+        return ((long) r0 * numRequests + r1) * numRequests + r2;
     }
 
     private static void requirePaperSubsetRowCut(SubsetRowCut cut) {

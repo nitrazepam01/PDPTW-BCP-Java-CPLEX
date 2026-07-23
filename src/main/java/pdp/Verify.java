@@ -1298,6 +1298,40 @@ public class Verify {
             violations.add("default SR cap must be 60");
         }
 
+        PDPTWInstance scaleInstance = buildSrScaleInstance(41);
+        List<Column> scaleColumns = new ArrayList<>();
+        List<Double> scaleValues = new ArrayList<>();
+        scaleColumns.add(new Column(200, routeForRequests(scaleInstance, 0, 1),
+                0.0, 0.0, scaleInstance));
+        scaleValues.add(0.4);
+        scaleColumns.add(new Column(201, routeForRequests(scaleInstance, 0, 2),
+                0.0, 0.0, scaleInstance));
+        scaleValues.add(0.4);
+        scaleColumns.add(new Column(202, routeForRequests(scaleInstance, 0, 1, 2),
+                0.0, 0.0, scaleInstance));
+        scaleValues.add(0.3);
+        for (int r = 3; r < scaleInstance.getNumRequests(); r++) {
+            scaleColumns.add(new Column(203 + r, r, 1.0, scaleInstance));
+            scaleValues.add(1.0);
+        }
+        double[] scaleSolution = scaleValues.stream().mapToDouble(Double::doubleValue).toArray();
+        SubsetRowCut scaleTarget = new SubsetRowCut(200, Set.of(0, 1, 2), 2);
+        double directScaleLhs = 0.0;
+        for (int k = 0; k < scaleColumns.size(); k++) {
+            directScaleLhs += scaleSolution[k]
+                    * scaleTarget.getCoefficient(scaleColumns.get(k).getServedRequests());
+        }
+        CutManager scaleManager = new CutManager(scaleInstance, 3, 1e-9, 3);
+        List<SubsetRowCut> scaleSeparated = scaleManager.separateCuts(
+                scaleColumns, scaleSolution);
+        if (Math.abs(directScaleLhs - 1.1) > TINY_TOL
+                || scaleSeparated.size() != 1
+                || !scaleSeparated.get(0).getSubsetRequests().equals(Set.of(0, 1, 2))
+                || !scaleManager.separateCuts(scaleColumns, scaleSolution).isEmpty()
+                || scaleManager.getNumCuts() != 1) {
+            violations.add("41-request exact separation or duplicate suppression");
+        }
+
         CutManager addManager = new CutManager(instance, 3, 1e-9, 2);
         addManager.addCut(new SubsetRowCut(100, Set.of(0, 1, 2), 2));
         addManager.addCut(new SubsetRowCut(101, Set.of(0, 1, 2), 2));
@@ -4087,6 +4121,21 @@ public class Verify {
                 tinyRequest(2, 5, 6, 1, 1, 4, 4, 0, 100, 0, 100, 2));
         return new PDPTWInstance("tiny-wide-3", start, end, requests,
                 6.0, 120.0, 3);
+    }
+
+    private static PDPTWInstance buildSrScaleInstance(int numRequests) {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 10000, 0, 0);
+        Node end = new Node(2 * numRequests + 1, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 10000, 0, 0);
+        List<Request> requests = new ArrayList<>();
+        for (int r = 0; r < numRequests; r++) {
+            requests.add(tinyRequest(r, 2 * r + 1, 2 * r + 2,
+                    r + 1, 0, r + 1, 1,
+                    0, 10000, 0, 10000, 1));
+        }
+        return new PDPTWInstance("tiny-sr-scale-" + numRequests, start, end,
+                requests, numRequests, 10000.0, numRequests);
     }
 
     /**
