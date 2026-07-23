@@ -433,48 +433,68 @@ public class BranchAndPrice {
      * Process a branch node: solve its column generation LP relaxation.
      */
     private NodeProcessStatus processNode(BranchNode node) {
-        // Create column generation solver that respects branching rules
+        boolean vehicleFirst = paperInstanceGroup.usesVehicleBranchBeforeCuts()
+                && enableCuts && cutManager != null;
+        NodeSolveSummary summary = new NodeSolveSummary();
+
+        ColumnGenerationSolver.CGResult first = solveNodeRelaxation(
+                node, vehicleFirst ? false : enableCuts, node.getColumns());
+        if (vehicleFirst) summary.addStageA(first);
+        else summary.addSinglePass(first);
+
+        NodeProcessStatus firstStatus = classifyNodeResult(first);
+        ColumnGenerationSolver.CGResult result = first;
+        if (vehicleFirst && firstStatus == NodeProcessStatus.PROVEN
+                && isVehicleCountIntegral(first)) {
+            result = solveNodeRelaxation(node, true, first.getColumns());
+            summary.addStageB(result);
+        }
+
+        recordNodeRun(node, result, summary);
+        return applyNodeResult(node, result, classifyNodeResult(result));
+    }
+
+    private ColumnGenerationSolver.CGResult solveNodeRelaxation(
+            BranchNode node, boolean allowNewCutSeparation,
+            List<Column> warmStartColumns) {
         ColumnGenerationSolver cgSolver = new ColumnGenerationSolver(instance, this);
         cgSolver.setBranchingRules(node.getBranchingRules());
-        cgSolver.setEnableCuts(enableCuts);
+        cgSolver.setAllowNewCutSeparation(allowNewCutSeparation);
         cgSolver.setEnableRobustSeparation(enableRobustCuts);
         cgSolver.setCutManager(cutManager);
         cgSolver.setUseNGRoutes(useNGRoutes);
         cgSolver.setNgKSize(ngKSize);
 
-        // Warm start with columns from parent
-        for (Column col : node.getColumns()) {
+        for (Column col : warmStartColumns) {
             cgSolver.addExistingColumn(col);
         }
+        return cgSolver.solve();
+    }
 
-        ColumnGenerationSolver.CGResult result = cgSolver.solve();
-        totalCgIterations += result.getIterations();
-        totalColumns = Math.max(totalColumns, result.getColumns().size());
+    private void recordNodeRun(BranchNode node,
+                               ColumnGenerationSolver.CGResult result,
+                               NodeSolveSummary summary) {
+        totalCgIterations += summary.iterations;
+        totalColumns = Math.max(totalColumns, summary.peakColumnPool);
         lastRmpObjective = result.getObjectiveValue();
-        NodeRunStats nodeRun = NodeRunStats.from(node, result);
+        NodeRunStats nodeRun = NodeRunStats.from(node, result, summary);
         nodeRuns.add(nodeRun);
-        treePricingAggregate = treePricingAggregate.plus(result.getPricingAggregate());
-        node.setColumns(new ArrayList<>(cgSolver.getColumns()));
+        treePricingAggregate = treePricingAggregate.plus(summary.pricingAggregate);
+        node.setColumns(result.getColumns());
+    }
 
+    private NodeProcessStatus classifyNodeResult(
+            ColumnGenerationSolver.CGResult result) {
         if (result.getStatus() == ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE) {
             if (result.isInfeasibilityProven()) {
-                System.out.printf("  [B&P] node %d infeasible by %s%n",
-                        node.getNodeId(), result.getInfeasibilityProof());
-                node.setSolution(null);
                 return NodeProcessStatus.INFEASIBLE;
             }
-            System.out.printf("  [B&P] node %d reported RMP infeasible without a proof%n",
-                    node.getNodeId());
-            node.setSolution(null);
             return NodeProcessStatus.INCOMPLETE;
         }
 
         if (!result.hasCurrentRmpSolution()
                 || Double.isNaN(result.getObjectiveValue())
                 || Double.isInfinite(result.getObjectiveValue())) {
-            System.out.printf("  [B&P] node %d has no current RMP solution (CG status=%s)%n",
-                    node.getNodeId(), result.getStatus());
-            node.setSolution(null);
             return NodeProcessStatus.INCOMPLETE;
         }
 
@@ -482,6 +502,29 @@ public class BranchAndPrice {
                 || result.getPositiveArtificialMass() > 1e-7
                 || result.getPositiveRobustArtificialMass() > 1e-7
                 || result.getPositiveBranchArtificialMass() > 1e-7) {
+            return NodeProcessStatus.INCOMPLETE;
+        }
+        return NodeProcessStatus.PROVEN;
+    }
+
+    private NodeProcessStatus applyNodeResult(
+            BranchNode node, ColumnGenerationSolver.CGResult result,
+            NodeProcessStatus status) {
+        if (status == NodeProcessStatus.INFEASIBLE) {
+            System.out.printf("  [B&P] node %d infeasible by %s%n",
+                    node.getNodeId(), result.getInfeasibilityProof());
+            node.setSolution(null);
+            return status;
+        }
+        if (status == NodeProcessStatus.INCOMPLETE) {
+            if (result.getStatus() == ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE) {
+                System.out.printf("  [B&P] node %d reported RMP infeasible without a proof%n",
+                        node.getNodeId());
+            } else if (!result.hasCurrentRmpSolution()
+                    || !Double.isFinite(result.getObjectiveValue())) {
+                System.out.printf("  [B&P] node %d has no current RMP solution (CG status=%s)%n",
+                        node.getNodeId(), result.getStatus());
+            } else {
             System.out.printf("  [B&P] node %d relaxation is not certified: status=%s, "
                             + "artificialMass=%.9g, robustPhaseIMass=%.9g, "
                             + "branchPhaseIMass=%.9g, reason=%s%n",
@@ -490,13 +533,30 @@ public class BranchAndPrice {
                     result.getPositiveRobustArtificialMass(),
                     result.getPositiveBranchArtificialMass(),
                     result.getTerminationDetail());
+            }
             node.setSolution(null);
-            return NodeProcessStatus.INCOMPLETE;
+            return status;
         }
 
         node.setSolution(result.getSolution());
         node.setLpObjective(result.getLowerBoundValue());
-        return NodeProcessStatus.PROVEN;
+        return status;
+    }
+
+    private static boolean isVehicleCountIntegral(
+            ColumnGenerationSolver.CGResult result) {
+        double activity = vehicleActivity(result.getColumns(), result.getSolution());
+        return Double.isFinite(activity)
+                && Math.abs(activity - Math.rint(activity)) <= INTEGER_TOLERANCE;
+    }
+
+    private static double vehicleActivity(List<Column> columns, double[] solution) {
+        if (columns == null || solution == null) return Double.NaN;
+        double activity = 0.0;
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            activity += columns.get(k).getFleetCoefficient() * solution[k];
+        }
+        return activity;
     }
 
     /**
@@ -945,12 +1005,52 @@ public class BranchAndPrice {
         }
     }
 
+    private static final class NodeSolveSummary {
+        int stageACalls;
+        int stageBCalls;
+        int cgPasses;
+        int iterations;
+        int peakColumnPool;
+        double solveTime;
+        double stageAVehicleActivity = Double.NaN;
+        ColumnGenerationSolver.PricingAggregate pricingAggregate =
+                ColumnGenerationSolver.PricingAggregate.empty();
+
+        void addStageA(ColumnGenerationSolver.CGResult result) {
+            stageACalls++;
+            stageAVehicleActivity = vehicleActivity(
+                    result.getColumns(), result.getSolution());
+            add(result);
+        }
+
+        void addStageB(ColumnGenerationSolver.CGResult result) {
+            stageBCalls++;
+            add(result);
+        }
+
+        void addSinglePass(ColumnGenerationSolver.CGResult result) {
+            add(result);
+        }
+
+        private void add(ColumnGenerationSolver.CGResult result) {
+            cgPasses++;
+            iterations += result.getIterations();
+            solveTime += result.getSolveTime();
+            peakColumnPool = Math.max(peakColumnPool, result.getColumns().size());
+            pricingAggregate = pricingAggregate.plus(result.getPricingAggregate());
+        }
+    }
+
     /** Immutable snapshot of one B&P node that actually ran column generation. */
     public record NodeRunStats(
             int nodeId,
             int parentNodeId,
             int depth,
             int branchingRuleCount,
+            int stageACalls,
+            int stageBCalls,
+            int cgPasses,
+            double stageAVehicleActivity,
             String nodeStatus,
             ColumnGenerationSolver.CGStatus cgStatus,
             String terminationDetail,
@@ -982,7 +1082,8 @@ public class BranchAndPrice {
             ColumnGenerationSolver.PricingAggregate pricingAggregate) {
 
         private static NodeRunStats from(
-                BranchNode node, ColumnGenerationSolver.CGResult result) {
+                BranchNode node, ColumnGenerationSolver.CGResult result,
+                NodeSolveSummary summary) {
             int rciRows = 0;
             int twoPathRows = 0;
             for (CutManager.RobustRow row : result.getActiveRobustRows()) {
@@ -1000,12 +1101,16 @@ public class BranchAndPrice {
                     node.getParent() == null ? -1 : node.getParent().getNodeId(),
                     node.getDepth(),
                     node.getBranchingRules().size(),
+                    summary.stageACalls,
+                    summary.stageBCalls,
+                    summary.cgPasses,
+                    summary.stageAVehicleActivity,
                     classify(result),
                     result.getStatus(),
                     result.getTerminationDetail(),
-                    result.getIterations(),
-                    result.getSolveTime(),
-                    result.getColumns().size(),
+                    summary.iterations,
+                    summary.solveTime,
+                    summary.peakColumnPool,
                     result.getNumConstraints(),
                     result.getModelVersion(),
                     result.getSolvedVersion(),
@@ -1028,7 +1133,7 @@ public class BranchAndPrice {
                     result.getActiveBranchingRules().size(),
                     last == null ? null : last.getTermination().name(),
                     last == null ? null : last.isExhaustive(),
-                    result.getPricingAggregate());
+                    summary.pricingAggregate);
         }
 
         private static String classify(ColumnGenerationSolver.CGResult result) {

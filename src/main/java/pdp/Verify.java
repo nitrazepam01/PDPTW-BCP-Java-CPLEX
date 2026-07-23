@@ -621,6 +621,62 @@ public class Verify {
         bap.setEnableRobustCuts(false);
         bap.setUseNGRoutes(false);
         BranchAndPrice.BranchAndPriceResult treeResult = bap.solve();
+
+        TrackingCutManager rcStageManager = trackingCutManager(instance, treeRows);
+        BranchAndPrice rcStageBap = new BranchAndPrice(instance, rcStageManager, 1, 30.0);
+        rcStageBap.setPaperInstanceGroup(SolverConfig.PaperInstanceGroup.RC);
+        rcStageBap.setEnableCuts(true);
+        rcStageBap.setEnableRobustCuts(true);
+        rcStageBap.setUseNGRoutes(false);
+        BranchAndPrice.BranchAndPriceResult rcStageTree = rcStageBap.solve();
+        BranchAndPrice.NodeRunStats rcRoot = rcStageTree.getNodeRuns().stream()
+                .filter(node -> node.depth() == 0).findFirst().orElse(null);
+        boolean rcStageAValid = rcRoot != null
+                && rcRoot.stageACalls() == 1
+                && rcRoot.stageBCalls() == 0
+                && rcRoot.cgPasses() == 1
+                && Math.abs(rcRoot.stageAVehicleActivity() - 2.5) <= TINY_TOL
+                && rcRoot.activeSrRows() == 1
+                && rcRoot.activeRobustRows() == 1
+                && rcRoot.currentRmpSolution()
+                && rcRoot.modelVersion() == rcRoot.solvedVersion()
+                && Boolean.TRUE.equals(rcRoot.finalPricingExhaustive())
+                && rcStageManager.srSeparationCalls == 0
+                && rcStageManager.roundedCapacitySeparationCalls == 0
+                && rcStageManager.twoPathSeparationCalls == 0
+                && !rcStageTree.getBranchEvents().isEmpty()
+                && rcStageTree.getBranchEvents().get(0).type()
+                    == BranchingRule.BranchType.VEHICLE_COUNT
+                && Math.abs(rcStageTree.getBranchEvents().get(0).activity() - 2.5)
+                    <= TINY_TOL;
+
+        Map<String, String> limitedProperties = new LinkedHashMap<>();
+        setProperty(limitedProperties, "pdp.pricing.maxLabels", "1");
+        setProperty(limitedProperties, "pdp.pricing.timeLimitMs", "-1");
+        setProperty(limitedProperties, "pdp.pricing.mergeTimeLimitMs", "-1");
+        setProperty(limitedProperties, "pdp.pricing.maxMergePairs", "0");
+        BranchAndPrice.BranchAndPriceResult rcLimitedTree;
+        try {
+            TrackingCutManager limitedManager = trackingCutManager(instance, treeRows);
+            BranchAndPrice limitedBap = new BranchAndPrice(instance, limitedManager, 30, 30.0);
+            limitedBap.setPaperInstanceGroup(SolverConfig.PaperInstanceGroup.RC);
+            limitedBap.setEnableCuts(true);
+            limitedBap.setEnableRobustCuts(true);
+            limitedBap.setUseNGRoutes(false);
+            rcLimitedTree = limitedBap.solve();
+        } finally {
+            restoreProperties(limitedProperties);
+        }
+        BranchAndPrice.NodeRunStats limitedRoot = rcLimitedTree.getNodeRuns().stream()
+                .filter(node -> node.depth() == 0).findFirst().orElse(null);
+        boolean rcLimitedValid = limitedRoot != null
+                && limitedRoot.stageACalls() == 1
+                && limitedRoot.stageBCalls() == 0
+                && !limitedRoot.lowerBoundProven()
+                && limitedRoot.positiveArtificialMass() > TINY_TOL
+                && rcLimitedTree.getTreeStatus() == BranchAndPrice.TreeStatus.PRICING_LIMITED
+                && rcLimitedTree.getBranchEvents().isEmpty()
+                && rcLimitedTree.getOpenNodes() == 1;
         String treeAggregateViolation = treePricingAggregateViolation(treeResult);
         pdp.colgen.ColumnGenerationSolver.PricingAggregate treeAggregate =
                 treeResult.getPricingAggregate();
@@ -675,7 +731,7 @@ public class Verify {
                     upResult.getStatus(), upResult.getObjectiveValue());
             failures++;
         }
-        if (!treeValid) {
+        if (!treeValid || !rcStageAValid || !rcLimitedValid) {
             System.out.printf("[FAIL] cut-aware B&P tree: status=%s explored=%d open=%d "
                             + "exact=%d limited=%d infeasible=%d objective=%.9f "
                             + "globalLB=%.9f incumbent=%b/%.9f rowReads=%d/%d "
@@ -688,6 +744,17 @@ public class Verify {
                     treeManager.robustReads, treeManager.srSeparationCalls,
                     treeManager.roundedCapacitySeparationCalls,
                     treeManager.twoPathSeparationCalls);
+            if (!rcStageAValid) {
+                System.out.printf("[FAIL] RC Stage A root: node=%s separation=%d/%d/%d events=%s%n",
+                        rcRoot, rcStageManager.roundedCapacitySeparationCalls,
+                        rcStageManager.twoPathSeparationCalls,
+                        rcStageManager.srSeparationCalls, rcStageTree.getBranchEvents());
+            }
+            if (!rcLimitedValid) {
+                System.out.printf("[FAIL] RC limited Stage A: node=%s status=%s events=%s open=%d%n",
+                        limitedRoot, rcLimitedTree.getTreeStatus(),
+                        rcLimitedTree.getBranchEvents(), rcLimitedTree.getOpenNodes());
+            }
             if (treeAggregateViolation != null) {
                 System.out.printf("[FAIL] cut-aware tree aggregate: %s%n",
                         treeAggregateViolation);
@@ -836,17 +903,47 @@ public class Verify {
                 && rootResult.getPricingAggregate().isCutsEnabled()
                 && rootResult.getPricingAggregate().getActiveSrRows() == 1;
 
-        TrackingCutManager treeManager = new TrackingCutManager(instance);
+        TrackingCutManager treeManager = new TrackingCutManager(instance, true);
         BranchAndPrice bap = new BranchAndPrice(instance, treeManager, 30, 30.0);
+        bap.setPaperInstanceGroup(SolverConfig.PaperInstanceGroup.RC);
         bap.setEnableCuts(true);
-        bap.setEnableRobustCuts(false);
+        bap.setEnableRobustCuts(true);
         bap.setUseNGRoutes(false);
         BranchAndPrice.BranchAndPriceResult tree = bap.solve();
+
+        TrackingCutManager llManager = new TrackingCutManager(instance, true);
+        BranchAndPrice llBap = new BranchAndPrice(instance, llManager, 1, 30.0);
+        llBap.setPaperInstanceGroup(SolverConfig.PaperInstanceGroup.LL);
+        llBap.setEnableCuts(true);
+        llBap.setEnableRobustCuts(true);
+        llBap.setUseNGRoutes(false);
+        BranchAndPrice.BranchAndPriceResult llTree = llBap.solve();
+        BranchAndPrice.NodeRunStats llRoot = llTree.getNodeRuns().stream()
+                .filter(node -> node.depth() == 0).findFirst().orElse(null);
+        boolean llSingleStageValid = llRoot != null
+                && llRoot.stageACalls() == 0
+                && llRoot.stageBCalls() == 0
+                && llRoot.cgPasses() == 1
+                && llManager.separationOrder.size() >= 3
+                && llManager.separationOrder.subList(0, 3)
+                    .equals(List.of("RCI", "2PATH", "SR"))
+                && !llTree.getBranchEvents().isEmpty()
+                && llTree.getBranchEvents().get(0).type()
+                    == BranchingRule.BranchType.VEHICLE_COUNT
+                && Math.abs(llTree.getBranchEvents().get(0).activity() - 4.5)
+                    <= TINY_TOL;
         List<SubsetRowCut> treeCuts = treeManager.getCuts();
         ActiveRowFixture treeRows = new ActiveRowFixture(
                 treeCuts, Collections.emptyList(), Collections.emptyList());
         IncumbentAudit incumbent = auditIncumbent(instance, tree, treeRows);
         List<BranchAndPrice.NodeRunStats> nodeRuns = tree.getNodeRuns();
+        BranchAndPrice.NodeRunStats rootRun = nodeRuns.stream()
+                .filter(node -> node.depth() == 0).findFirst().orElse(null);
+        boolean rootStagesValid = rootRun != null
+                && rootRun.stageACalls() == 1
+                && rootRun.stageBCalls() == 1
+                && rootRun.cgPasses() == 2
+                && Math.abs(rootRun.stageAVehicleActivity() - 4.0) <= TINY_TOL;
         boolean rootRunHasCut = nodeRuns.stream().anyMatch(node ->
                 node.depth() == 0 && node.activeSrRows() == 1
                         && node.activeBranchRows() == 0
@@ -878,6 +975,11 @@ public class Verify {
                 && isFixtureTriangleSubset(treeManager.separatedSubsets.get(0))
                 && Math.abs(treeManager.separatedViolations.get(0) - 0.5) <= TINY_TOL
                 && rootRunHasCut
+                && rootStagesValid
+                && llSingleStageValid
+                && treeManager.separationOrder.size() >= 3
+                && treeManager.separationOrder.subList(0, 3)
+                    .equals(List.of("RCI", "2PATH", "SR"))
                 && childInheritedCut
                 && branchTraceValid
                 && tree.getTreeStatus() == BranchAndPrice.TreeStatus.OPTIMAL
@@ -1084,13 +1186,14 @@ public class Verify {
         List<SubsetRowCut> inheritedSrRows = List.of(
                 new SubsetRowCut(1210, Set.of(0, 3, 4), 2),
                 new SubsetRowCut(1211, Set.of(0, 3, 5), 2));
-        CutManager treeManager = new CutManager(instance);
+        TrackingCutManager treeManager = new TrackingCutManager(instance, true, true);
         for (SubsetRowCut cut : inheritedSrRows) treeManager.addCut(cut);
         ActiveRowFixture inheritedTreeRows = new ActiveRowFixture(
                 inheritedSrRows, Collections.emptyList(), Collections.emptyList());
         BranchAndPrice bap = new BranchAndPrice(instance, treeManager, 30, 30.0);
-        bap.setEnableCuts(false);
-        bap.setEnableRobustCuts(false);
+        bap.setPaperInstanceGroup(SolverConfig.PaperInstanceGroup.RC);
+        bap.setEnableCuts(true);
+        bap.setEnableRobustCuts(true);
         bap.setUseNGRoutes(false);
         BranchAndPrice.BranchAndPriceResult tree = bap.solve();
         String treeAggregateViolation = treePricingAggregateViolation(tree);
@@ -1115,6 +1218,22 @@ public class Verify {
                 .max().orElse(-1);
         boolean inheritedRowsAtEveryNode = !nodeRuns.isEmpty()
                 && nodeRuns.stream().allMatch(node -> node.activeSrRows() == 2);
+        BranchAndPrice.NodeRunStats rootRun = nodeRuns.stream()
+                .filter(node -> node.depth() == 0).findFirst().orElse(null);
+        BranchAndPrice.NodeRunStats fractionalChildRun = nodeRuns.stream()
+                .filter(node -> node.depth() == 1
+                        && Math.abs(node.stageAVehicleActivity() - 3.25) <= TINY_TOL)
+                .findFirst().orElse(null);
+        boolean stageBoundaryValid = rootRun != null
+                && rootRun.stageACalls() == 1
+                && rootRun.stageBCalls() == 1
+                && Math.abs(rootRun.stageAVehicleActivity() - 3.0) <= TINY_TOL
+                && fractionalChildRun != null
+                && fractionalChildRun.stageACalls() == 1
+                && fractionalChildRun.stageBCalls() == 0
+                && treeManager.separationOrder.size() >= 3
+                && treeManager.separationOrder.subList(0, 3)
+                    .equals(List.of("RCI", "2PATH", "SR"));
         boolean depthTwoRowsCertified = nodeRuns.stream()
                 .filter(node -> node.depth() >= 2)
                 .allMatch(node -> node.activeBranchRows() == 2
@@ -1142,6 +1261,7 @@ public class Verify {
                 && treeManager.getNumCuts() == 2
                 && treeManager.getCuts().equals(inheritedSrRows)
                 && inheritedRowsAtEveryNode
+                && stageBoundaryValid
                 && depthTwoRowsCertified
                 && allNodePricingExact
                 && treeAggregateViolation == null
@@ -1152,7 +1272,7 @@ public class Verify {
                 && treeAggregate.getGeneratedColumns() + treeAggregate.getDuplicateColumns()
                     == treeAggregate.getRoutesReturned()
                 && !treeAggregate.isNgEffective()
-                && !treeAggregate.isCutsEnabled()
+                && treeAggregate.isCutsEnabled()
                 && treeAggregate.getActiveSrRows() == 2
                 && treeAggregate.getActiveRobustRows() == 0;
 
@@ -4493,6 +4613,8 @@ public class Verify {
     private record IncumbentAudit(boolean valid, double cost) {}
 
     private static final class TrackingCutManager extends CutManager {
+        final boolean suppressRobustRows;
+        final boolean suppressSrCuts;
         int cutReads;
         int robustReads;
         int srSeparationCalls;
@@ -4500,9 +4622,21 @@ public class Verify {
         int twoPathSeparationCalls;
         final List<Set<Integer>> separatedSubsets = new ArrayList<>();
         final List<Double> separatedViolations = new ArrayList<>();
+        final List<String> separationOrder = new ArrayList<>();
 
         TrackingCutManager(PDPTWInstance instance) {
+            this(instance, false, false);
+        }
+
+        TrackingCutManager(PDPTWInstance instance, boolean suppressRobustRows) {
+            this(instance, suppressRobustRows, false);
+        }
+
+        TrackingCutManager(PDPTWInstance instance, boolean suppressRobustRows,
+                           boolean suppressSrCuts) {
             super(instance);
+            this.suppressRobustRows = suppressRobustRows;
+            this.suppressSrCuts = suppressSrCuts;
         }
 
         @Override
@@ -4520,6 +4654,8 @@ public class Verify {
         @Override
         public List<SubsetRowCut> separateCuts(List<Column> columns, double[] solution) {
             srSeparationCalls++;
+            separationOrder.add("SR");
+            if (suppressSrCuts) return Collections.emptyList();
             List<SubsetRowCut> separated = super.separateCuts(columns, solution);
             for (SubsetRowCut cut : separated) {
                 separatedSubsets.add(Set.copyOf(cut.getSubsetRequests()));
@@ -4533,6 +4669,8 @@ public class Verify {
         public List<CutManager.RobustRow> separateRoundedCapacityCuts(
                 List<Column> columns, double[] solution) {
             roundedCapacitySeparationCalls++;
+            separationOrder.add("RCI");
+            if (suppressRobustRows) return Collections.emptyList();
             return super.separateRoundedCapacityCuts(columns, solution);
         }
 
@@ -4540,6 +4678,8 @@ public class Verify {
         public List<CutManager.RobustRow> separateTwoPathCuts(
                 List<Column> columns, double[] solution) {
             twoPathSeparationCalls++;
+            separationOrder.add("2PATH");
+            if (suppressRobustRows) return Collections.emptyList();
             return super.separateTwoPathCuts(columns, solution);
         }
     }
