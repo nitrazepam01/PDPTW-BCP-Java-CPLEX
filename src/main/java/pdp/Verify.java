@@ -3,6 +3,9 @@ package pdp;
 import pdp.data.PDPTWInstance;
 import pdp.data.Node;
 import pdp.data.Request;
+import pdp.colgen.Column;
+import pdp.cuts.CutManager;
+import pdp.cuts.SubsetRowCut;
 import pdp.labeling.BidirectionalLabelingSolver;
 import pdp.labeling.Label;
 import pdp.solver.PDPTWSolver;
@@ -90,6 +93,7 @@ public class Verify {
         Map<String, String> oldProperties = setUnlimitedTinyPricingProperties();
         int failures = 0;
         try {
+            failures += checkSubsetRowCutContract();
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
@@ -110,6 +114,192 @@ public class Verify {
                 dualCases * TINY_PRICING_STRATEGIES.length, failures);
         System.out.println("==================================================");
         return failures;
+    }
+
+    private static int checkSubsetRowCutContract() {
+        Set<Integer> subset = Set.of(0, 1, 2);
+        SubsetRowCut cut = new SubsetRowCut(0, subset, 2);
+        List<String> violations = new ArrayList<>();
+
+        for (int mask = 0; mask < 8; mask++) {
+            Set<Integer> served = new HashSet<>();
+            for (int r = 0; r < 3; r++) {
+                if ((mask & (1 << r)) != 0) served.add(r);
+            }
+            int expected = Integer.bitCount(mask) / 2;
+            if (cut.getCoefficient(served) != expected
+                    || cut.getCoefficientForServedRequests(served) != expected
+                    || cut.coefficientForRelevantVisits(Integer.bitCount(mask)) != expected) {
+                violations.add("served mask " + mask);
+            }
+        }
+
+        cut.setSigma(-3.0);
+        if (Math.abs(cut.getReducedCostContribution(Set.of(0, 1)) - 3.0) > TINY_TOL
+                || Math.abs(cut.transitionAdjustment(0, 1)) > TINY_TOL
+                || Math.abs(cut.transitionAdjustment(1, 2) - 3.0) > TINY_TOL
+                || Math.abs(cut.transitionAdjustment(2, 3)) > TINY_TOL) {
+            violations.add("dual sign or transition parity");
+        }
+
+        for (int forwardVisits = 0; forwardVisits <= 3; forwardVisits++) {
+            for (int backwardVisits = 0; backwardVisits <= 3; backwardVisits++) {
+                for (int openMask = 0; openMask < 8; openMask++) {
+                    int openCount = Integer.bitCount(openMask);
+                    int directVisits = forwardVisits + backwardVisits - openCount;
+                    if (directVisits < 0) continue;
+                    BitSet open = BitSet.valueOf(new long[]{openMask});
+                    double partial = -cut.getSigma()
+                            * (forwardVisits / 2 + backwardVisits / 2);
+                    double corrected = partial + cut.mergeCorrection(
+                            open, new BitSet(), forwardVisits, backwardVisits);
+                    double expected = -cut.getSigma() * (directVisits / 2);
+                    if (Math.abs(corrected - expected) > TINY_TOL) {
+                        violations.add("merge parity f=" + forwardVisits
+                                + " b=" + backwardVisits + " open=" + openMask);
+                    }
+                }
+            }
+        }
+
+        if (!checkSubsetRowMergeCase(cut, bitSet(0, 1), bitSet(0, 1), 2, 2)
+                || !checkSubsetRowMergeCase(cut, bitSet(0, 1), bitSet(1), 2, 1)
+                || !checkSubsetRowMergeCase(cut, bitSet(1), bitSet(0, 1), 1, 2)) {
+            violations.add("two-sided merge open correction");
+        }
+
+        PDPTWInstance instance = buildTightFourRequestInstance();
+        int[] allRequests = new int[2 + 2 * instance.getNumRequests()];
+        int p = 0;
+        allRequests[p++] = instance.getStartDepotIndex();
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            allRequests[p++] = instance.getPickupIndex(r);
+            allRequests[p++] = instance.getDeliveryIndex(r);
+        }
+        allRequests[p] = instance.getEndDepotIndex();
+        List<Column> columns = Arrays.asList(
+                new Column(0, allRequests, 0.0, 0.0, instance),
+                new Column(1, allRequests, 0.0, 0.0, instance));
+        CutManager manager = new CutManager(instance, 3, 1e-9, 2);
+        List<SubsetRowCut> separated = manager.separateCuts(columns,
+                new double[]{0.6, 0.6});
+        List<Set<Integer>> expectedOrder = Arrays.asList(
+                Set.of(0, 1, 2), Set.of(0, 1, 3));
+        if (separated.size() != 2 || manager.getNumCuts() != 2
+                || manager.getMaxCuts() != 2
+                || !separated.get(0).getSubsetRequests().equals(expectedOrder.get(0))
+                || !separated.get(1).getSubsetRequests().equals(expectedOrder.get(1))
+                || separated.stream().anyMatch(sr -> sr.getL() != 2
+                    || sr.getSubsetRequests().size() != 3)
+                || !manager.separateCuts(columns, new double[]{0.6, 0.6}).isEmpty()
+                || manager.getNumCuts() != 2) {
+            violations.add("paper triple separation, lexicographic order, or cap");
+        }
+
+        CutManager duplicateManager = new CutManager(instance, 3, 1e-9, 5);
+        List<SubsetRowCut> firstRound = duplicateManager.separateCuts(columns,
+                new double[]{0.6, 0.6});
+        List<SubsetRowCut> duplicateRound = duplicateManager.separateCuts(columns,
+                new double[]{0.6, 0.6});
+        if (firstRound.size() != 4 || duplicateRound.size() != 0
+                || duplicateManager.getNumCuts() != 4) {
+            violations.add("duplicate separation must not grow the manager");
+        }
+
+        CutManager nonViolatingManager = new CutManager(instance, 3, 1e-9, 5);
+        if (!nonViolatingManager.separateCuts(columns, new double[]{0.4, 0.4}).isEmpty()
+                || nonViolatingManager.getNumCuts() != 0) {
+            violations.add("non-violated separation");
+        }
+
+        List<Column> rankingColumns = Arrays.asList(
+                new Column(10, routeForRequests(instance, 0, 1), 0.0, 0.0, instance),
+                new Column(11, routeForRequests(instance, 0, 2), 0.0, 0.0, instance),
+                new Column(12, routeForRequests(instance, 1, 2), 0.0, 0.0, instance),
+                new Column(13, routeForRequests(instance, 0, 3), 0.0, 0.0, instance),
+                new Column(14, routeForRequests(instance, 1, 3), 0.0, 0.0, instance),
+                new Column(15, routeForRequests(instance, 2, 3), 0.0, 0.0, instance));
+        CutManager rankingManager = new CutManager(instance, 3, 1e-9, 1);
+        List<SubsetRowCut> ranked = rankingManager.separateCuts(rankingColumns,
+                new double[]{1.5, 0.3, 0.3, 0.01, 0.01, 0.01});
+        if (ranked.size() != 1
+                || !ranked.get(0).getSubsetRequests().equals(Set.of(0, 1, 2))) {
+            violations.add("violation descending order or cap selection");
+        }
+
+        CutManager defaultManager = new CutManager(instance);
+        if (defaultManager.getMaxCuts() != CutManager.DEFAULT_MAX_CUTS
+                || defaultManager.getMaxCuts() != 60) {
+            violations.add("default SR cap must be 60");
+        }
+
+        CutManager addManager = new CutManager(instance, 3, 1e-9, 2);
+        addManager.addCut(new SubsetRowCut(100, Set.of(0, 1, 2), 2));
+        addManager.addCut(new SubsetRowCut(101, Set.of(0, 1, 2), 2));
+        int afterDuplicate = addManager.getNumCuts();
+        addManager.addCut(new SubsetRowCut(102, Set.of(0, 1, 3), 2));
+        addManager.addCut(new SubsetRowCut(103, Set.of(0, 2, 3), 2));
+        boolean pairRejected = false;
+        boolean wrongLRejected = false;
+        try {
+            addManager.addCut(new SubsetRowCut(104, Set.of(0, 1), 2));
+        } catch (IllegalArgumentException expected) {
+            pairRejected = true;
+        }
+        try {
+            addManager.addCut(new SubsetRowCut(105, Set.of(0, 1, 2), 3));
+        } catch (IllegalArgumentException expected) {
+            wrongLRejected = true;
+        }
+        if (afterDuplicate != 1 || addManager.getNumCuts() != 2
+                || !pairRejected || !wrongLRejected) {
+            violations.add("addCut validation, duplicate, or cap");
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] SR cut contract: triples, masks, dual sign, merge parity, "
+                    + "separation, order, duplicate and cap");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] SR cut contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static boolean checkSubsetRowMergeCase(SubsetRowCut cut,
+                                                    BitSet forwardOpen,
+                                                    BitSet backwardOpen,
+                                                    int forwardVisits,
+                                                    int backwardVisits) {
+        BitSet union = (BitSet) forwardOpen.clone();
+        union.or(backwardOpen);
+        int directVisits = forwardVisits + backwardVisits - union.cardinality();
+        double partial = -cut.getSigma()
+                * (cut.coefficientForRelevantVisits(forwardVisits)
+                + cut.coefficientForRelevantVisits(backwardVisits));
+        double corrected = partial + cut.mergeCorrection(
+                forwardOpen, backwardOpen, forwardVisits, backwardVisits);
+        double expected = -cut.getSigma() * cut.coefficientForRelevantVisits(directVisits);
+        return Math.abs(corrected - expected) <= TINY_TOL;
+    }
+
+    private static BitSet bitSet(int... requestIds) {
+        BitSet bits = new BitSet();
+        for (int requestId : requestIds) bits.set(requestId);
+        return bits;
+    }
+
+    private static int[] routeForRequests(PDPTWInstance instance, int... requestIds) {
+        int[] route = new int[2 + 2 * requestIds.length];
+        int p = 0;
+        route[p++] = instance.getStartDepotIndex();
+        for (int requestId : requestIds) {
+            route[p++] = instance.getPickupIndex(requestId);
+            route[p++] = instance.getDeliveryIndex(requestId);
+        }
+        route[p] = instance.getEndDepotIndex();
+        return route;
     }
 
     private static int checkStaticHalfwayBoundaryCases() {

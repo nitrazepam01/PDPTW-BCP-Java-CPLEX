@@ -9,13 +9,14 @@ import java.util.*;
  * Manages generation, separation and lifecycle of Subset-Row (SR) cuts within
  * the column-generation framework (Section 4.2 of Gschwind et al. 2018).
  *
- * Separation scans candidate request subsets S (pairs, and triples when the
- * instance is small enough) and adds an SR(l=2) cut whenever the current
- * fractional LP solution violates it.  The pricing subproblem queries the
- * active cuts through {@link #getCuts()} and uses their duals (&sigma;) to
- * penalise routes accordingly.
+ * Separation enumerates the paper's SR(U) family with |U|=3 and l=2, ranks
+ * violated candidates deterministically, and keeps at most 60 active cuts.
+ * The pricing subproblem queries the active cuts through {@link #getCuts()}
+ * and uses their duals (&sigma;) to penalise routes accordingly.
  */
 public class CutManager {
+
+    public static final int DEFAULT_MAX_CUTS = 60;
 
     private final PDPTWInstance instance;
     private final int numRequests;
@@ -23,19 +24,26 @@ public class CutManager {
     private final List<SubsetRowCut> cuts;
     private int nextCutId;
 
-    private final int maxSubsetSize;        // 2 or 3
+    private final int maxSubsetSize;
+    private final int maxCuts;
     private final double violationThreshold;
     private int separationRounds;
 
     public CutManager(PDPTWInstance instance) {
-        this(instance, 3, 1e-3);
+        this(instance, 3, 1e-3, DEFAULT_MAX_CUTS);
     }
 
     public CutManager(PDPTWInstance instance, int maxSubsetSize, double violationThreshold) {
+        this(instance, maxSubsetSize, violationThreshold, DEFAULT_MAX_CUTS);
+    }
+
+    public CutManager(PDPTWInstance instance, int maxSubsetSize,
+                      double violationThreshold, int maxCuts) {
         this.instance = instance;
         this.numRequests = instance.getNumRequests();
         this.maxSubsetSize = maxSubsetSize;
         this.violationThreshold = violationThreshold;
+        this.maxCuts = Math.max(0, maxCuts);
         this.cuts = new ArrayList<>();
         this.nextCutId = 0;
         this.separationRounds = 0;
@@ -44,7 +52,8 @@ public class CutManager {
     public List<SubsetRowCut> getCuts() { return Collections.unmodifiableList(cuts); }
 
     public void addCut(SubsetRowCut cut) {
-        if (!cuts.contains(cut)) {
+        requirePaperSubsetRowCut(cut);
+        if (cuts.size() < maxCuts && !cuts.contains(cut)) {
             cuts.add(cut);
         }
     }
@@ -61,6 +70,7 @@ public class CutManager {
         List<SubsetRowCut> newCuts = new ArrayList<>();
         if (solution == null || columns == null) return newCuts;
         separationRounds++;
+        if (cuts.size() >= maxCuts || maxSubsetSize < 3) return newCuts;
 
         // Only consider requests that actually appear in the current columns.
         boolean[] present = new boolean[numRequests];
@@ -72,39 +82,36 @@ public class CutManager {
         List<Integer> avail = new ArrayList<>();
         for (int r = 0; r < numRequests; r++) if (present[r]) avail.add(r);
 
-        // ---- SR(2): pairs ----
-        for (int a = 0; a < avail.size(); a++) {
-            for (int b = a + 1; b < avail.size(); b++) {
-                Set<Integer> subset = new HashSet<>(Arrays.asList(avail.get(a), avail.get(b)));
-                double violation = computeViolation(columns, solution, subset);
-                if (violation > violationThreshold) {
-                    SubsetRowCut cut = new SubsetRowCut(nextCutId++, subset, 2);
-                    if (!cuts.contains(cut)) {
-                        cuts.add(cut);
-                        newCuts.add(cut);
+        List<Candidate> candidates = new ArrayList<>();
+        if (avail.size() <= 40) {
+            for (int a = 0; a < avail.size(); a++) {
+                for (int b = a + 1; b < avail.size(); b++) {
+                    for (int c = b + 1; c < avail.size(); c++) {
+                        int r0 = avail.get(a);
+                        int r1 = avail.get(b);
+                        int r2 = avail.get(c);
+                        Set<Integer> subset = Set.of(r0, r1, r2);
+                        double violation = computeViolation(columns, solution, subset);
+                        if (violation > violationThreshold
+                                && !cuts.contains(new SubsetRowCut(-1, subset, 2))) {
+                            candidates.add(new Candidate(r0, r1, r2, violation));
+                        }
                     }
                 }
             }
         }
 
-        // ---- SR(2) over triples (only when tractable) ----
-        if (maxSubsetSize >= 3 && avail.size() <= 40) {
-            for (int a = 0; a < avail.size(); a++) {
-                for (int b = a + 1; b < avail.size(); b++) {
-                    for (int c = b + 1; c < avail.size(); c++) {
-                        Set<Integer> subset = new HashSet<>(
-                                Arrays.asList(avail.get(a), avail.get(b), avail.get(c)));
-                        double violation = computeViolation(columns, solution, subset);
-                        if (violation > violationThreshold) {
-                            SubsetRowCut cut = new SubsetRowCut(nextCutId++, subset, 2);
-                            if (!cuts.contains(cut)) {
-                                cuts.add(cut);
-                                newCuts.add(cut);
-                            }
-                        }
-                    }
-                }
-            }
+        candidates.sort(Comparator
+                .comparingDouble(Candidate::violation).reversed()
+                .thenComparingInt(Candidate::r0)
+                .thenComparingInt(Candidate::r1)
+                .thenComparingInt(Candidate::r2));
+        int remaining = maxCuts - cuts.size();
+        for (int i = 0; i < candidates.size() && i < remaining; i++) {
+            Candidate candidate = candidates.get(i);
+            SubsetRowCut cut = new SubsetRowCut(nextCutId++, candidate.subset(), 2);
+            cuts.add(cut);
+            newCuts.add(cut);
         }
 
         if (!newCuts.isEmpty()) {
@@ -133,6 +140,20 @@ public class CutManager {
         }
         double rhs = Math.floor((double) subset.size() / 2.0);
         return lhs - rhs;
+    }
+
+    private static void requirePaperSubsetRowCut(SubsetRowCut cut) {
+        Objects.requireNonNull(cut, "cut");
+        if (cut.getL() != 2 || cut.getSubsetRequests().size() != 3) {
+            throw new IllegalArgumentException(
+                    "Paper SR mode requires l=2 and exactly three requests");
+        }
+    }
+
+    private record Candidate(int r0, int r1, int r2, double violation) {
+        Set<Integer> subset() {
+            return Set.of(r0, r1, r2);
+        }
     }
 
     // =====================================================================
@@ -180,5 +201,6 @@ public class CutManager {
     }
 
     public int getNumCuts() { return cuts.size(); }
+    public int getMaxCuts() { return maxCuts; }
     public int getSeparationRounds() { return separationRounds; }
 }
