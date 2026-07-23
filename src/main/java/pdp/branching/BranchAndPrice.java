@@ -114,6 +114,11 @@ public class BranchAndPrice {
         BranchNode rootNode = new BranchNode(nextNodeId++, 0, null);
         System.out.println("\n--- Root Node ---");
         NodeProcessStatus rootStatus = processNode(rootNode);
+        // The root relaxation is a processed B&P node even when it closes the
+        // tree immediately. Count it before handling every root exit path so
+        // the reported node statistic has one consistent meaning.
+        exploredNodes++;
+        rootNode.setExplored(true);
 
         if (rootStatus == NodeProcessStatus.INCOMPLETE) {
             System.out.println("Root relaxation is incomplete or uncertified; stopping B&P without an optimality claim.");

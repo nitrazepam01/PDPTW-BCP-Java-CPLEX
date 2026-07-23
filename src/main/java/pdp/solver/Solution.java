@@ -30,6 +30,12 @@ public class Solution {
     private final double currentRmpObjective;
     private final double lowerBound;
     private final boolean lowerBoundProven;
+    private final String treeStatus;
+    private final int openNodes;
+    private final int prunedByBound;
+    private final int prunedByInfeasibility;
+    private final double globalLowerBound;
+    private final String terminationReason;
 
     public Solution(PDPTWInstance instance, List<PdpTour> tours,
                     double totalCost, int numVehicles,
@@ -51,6 +57,11 @@ public class Solution {
                 SolveStatus.UNKNOWN, Double.NaN, Double.NaN);
     }
 
+    /**
+     * Full result constructor including Branch-and-Price tree metadata.
+     * The existing constructors remain the compatibility path for LP-only
+     * callers and report a non-applicable tree status.
+     */
     public Solution(PDPTWInstance instance, List<PdpTour> tours,
                     double totalCost, int numVehicles,
                     int columnGenIterations, int totalColumns,
@@ -58,6 +69,23 @@ public class Solution {
                     int numCuts, int branchNodesExplored,
                     SolveStatus solveStatus, double currentRmpObjective,
                     double lowerBound) {
+        this(instance, tours, totalCost, numVehicles,
+                columnGenIterations, totalColumns, solveTime,
+                numCuts, branchNodesExplored, solveStatus,
+                currentRmpObjective, lowerBound,
+                "NOT_APPLICABLE", 0, 0, 0, lowerBound,
+                "LP-only result");
+    }
+
+    public Solution(PDPTWInstance instance, List<PdpTour> tours,
+                    double totalCost, int numVehicles,
+                    int columnGenIterations, int totalColumns,
+                    double solveTime,
+                    int numCuts, int branchNodesExplored,
+                    SolveStatus solveStatus, double currentRmpObjective,
+                    double lowerBound, String treeStatus, int openNodes,
+                    int prunedByBound, int prunedByInfeasibility,
+                    double globalLowerBound, String terminationReason) {
         this.instance = instance;
         this.tours = new ArrayList<>(tours);
         this.totalCost = totalCost;
@@ -71,6 +99,14 @@ public class Solution {
         this.currentRmpObjective = currentRmpObjective;
         this.lowerBoundProven = Double.isFinite(lowerBound);
         this.lowerBound = this.lowerBoundProven ? lowerBound : Double.NaN;
+        this.treeStatus = treeStatus != null ? treeStatus : "UNKNOWN";
+        this.openNodes = Math.max(0, openNodes);
+        this.prunedByBound = Math.max(0, prunedByBound);
+        this.prunedByInfeasibility = Math.max(0, prunedByInfeasibility);
+        this.globalLowerBound = Double.isFinite(globalLowerBound)
+                ? globalLowerBound : Double.NaN;
+        this.terminationReason = terminationReason != null
+                ? terminationReason : "unspecified";
     }
 
     // === Getters ===
@@ -85,6 +121,12 @@ public class Solution {
     public double getCurrentRmpObjective() { return currentRmpObjective; }
     public double getLowerBound() { return lowerBound; }
     public boolean isLowerBoundProven() { return lowerBoundProven; }
+    public String getTreeStatus() { return treeStatus; }
+    public int getOpenNodes() { return openNodes; }
+    public int getPrunedByBound() { return prunedByBound; }
+    public int getPrunedByInfeasibility() { return prunedByInfeasibility; }
+    public double getGlobalLowerBound() { return globalLowerBound; }
+    public String getTerminationReason() { return terminationReason; }
 
     public double getRelativeGap() {
         if (!lowerBoundProven || !Double.isFinite(totalCost) || totalCost <= 0.0) {
@@ -146,6 +188,16 @@ public class Solution {
         sb.append(String.format("Total Columns: %d%n", totalColumns));
         sb.append(String.format("SR Cuts Added: %d%n", numCuts));
         sb.append(String.format("B&B Nodes Explored: %d%n", branchNodesExplored));
+        sb.append(String.format("Tree Status: %s%n", treeStatus));
+        sb.append(String.format("Open Nodes: %d%n", openNodes));
+        sb.append(String.format("Pruned By Bound: %d%n", prunedByBound));
+        sb.append(String.format("Pruned By Infeasibility: %d%n", prunedByInfeasibility));
+        if (Double.isFinite(globalLowerBound)) {
+            sb.append(String.format("Global Lower Bound: %.4f%n", globalLowerBound));
+        } else {
+            sb.append("Global Lower Bound: unavailable\n");
+        }
+        sb.append(String.format("Termination Reason: %s%n", terminationReason));
         sb.append(String.format("Solve Time: %.2f s%n", solveTime));
         sb.append(String.format("Feasible: %b%n", isFeasible()));
         sb.append("\nRoutes:\n");

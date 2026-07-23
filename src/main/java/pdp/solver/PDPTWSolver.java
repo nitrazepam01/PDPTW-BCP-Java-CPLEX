@@ -203,7 +203,13 @@ public class PDPTWSolver {
                         : Solution.SolveStatus.INCOMPLETE_BRANCH_AND_PRICE,
                 Double.isFinite(result.getCurrentRmpObjective())
                         ? result.getCurrentRmpObjective() : Double.NaN,
-                lowerBound
+                lowerBound,
+                result.getTreeStatus().name(),
+                result.getOpenNodes(),
+                result.getPrunedByBound(),
+                result.getPrunedByInfeasibility(),
+                result.getGlobalLowerBound(),
+                result.getTerminationReason()
         );
     }
 

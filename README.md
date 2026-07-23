@@ -10,6 +10,12 @@
 
 ## 0. 文档结论和使用规则
 
+> **状态口径（2026-07-23）**：本文早期章节保留了各阶段的历史问题和修复过程；
+> 如果早期章节与第 17 节或本段的“当前状态”冲突，以第 17 节及本段为准。后续 Agent
+> 不应把历史中的“未实现”句子当成当前源码状态，也不应把“已实现工程化版本”误读成
+> “已经获得论文级 exact 证书”。每次代码提交都必须同步更新第 17.3 的矩阵和第 17.10
+> 的证据清单。
+
 当前程序已经形成一条可以运行的 PDPTW 列生成链路：
 
 ```text
@@ -32,12 +38,14 @@
    queue/bound 更新规则。当前 immediate dominance 的触发时机与论文批量 dominance
    统计不同，因此动态标签数只能作为当前实现的工程基线，不能直接当作论文实验复现。
 3. 无 cuts、NG、branch rows 且无正人工变量时，完整 elementary pricing 已可给出容差修正
-   下界；默认 `AA30_12` 启用了 cuts/NG，因此即使最终 pricing complete 也不提供精确
-   LP 证书。
+   下界；`AA30_12 --bp --nocuts --nong` 已通过 root-integral B&P 证书。带 cuts、NG
+   或未覆盖的 branch-row 组合仍不自动升级为论文级 LP/BCP 证书。
 4. Phase 1 已消除已知 stale RMP 返回；LP backend 仍缺少完整的 infeasible/unbounded/numerical 状态区分。
-5. 已实现论文配置的非鲁棒 SR cuts（`l=2, |U|=3`，最多 60 个 active rows），但还没有
-   论文使用的 rounded-capacity 和 2-path robust cuts。
-6. 分支约束没有形成“主问题行、对偶、定价弧成本、DTI/PTI 修复”的闭环。
+5. SR、rounded-capacity 和 2-path robust cuts 已在现有 `CutManager`/`MasterProblem` 中
+   形成可重复的工程化闭环；分离参数并非论文唯一公开的随机参数，且不能替代带 cuts 的
+   exhaustive pricing 证明。
+6. 车辆数和 `SET_OUTFLOW` 分支已经形成主问题行、对偶、定价弧成本和 DTI/PTI repair
+   的最小闭环；尚未完成 root-fractional 的真实子树及所有 cut-aware node certificate。
 7. `Verify --tiny-oracle` 已用 4 个内存实例、48 组 dual 和 7 种策略独立校验
    elementary pricing；incomplete 文件运行仍标为 `LIMITED` 并非 PASS。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
@@ -318,14 +326,20 @@ flowchart TD
 
 ### 4.2 `--bp` 路径
 
-`BranchAndPrice` 在每个节点重新创建 `ColumnGenerationSolver`，添加继承列和分支行，
-然后求解节点 LP。当前实现有以下结构性问题：
+`BranchAndPrice` 在每个节点重新创建 `ColumnGenerationSolver`，添加父节点列和当前分支
+行，然后求解节点 LP。以下问题曾经存在，现已在后续阶段修复或降级为明确的未完成项：
 
-- 新 CG 自己已创建一套人工列，随后又从父节点添加人工列，导致人工列重复。
-- 分支行对偶没有进入 pricing reduced cost。
-- `ARC_FORCE` 的主问题含义与 pricing 过滤含义不同。
-- precedence 行可以被不同时服务两个目标请求的路线平凡满足。
-- 找到 incumbent 后就可能把结果的 `optimal` 设为真。
+- 人工列重复和 stale RMP 状态：已由列插入/模型版本门控处理；仍需在更复杂的节点继承
+  组合上继续回归。
+- 分支行对偶：车辆数和 `SET_OUTFLOW` dual 已进入 pricing arc contribution，并经过
+  DTI/PTI repair 与 direct reduced-cost audit。
+- `ARC_FORCE`、`ARC_FORBID`、`PRECEDENCE`：仅保留旧输入兼容，不由论文 exact branch
+  选择器使用。
+- “找到 incumbent 就 optimal”：已改为 `TreeStatus`、open-node、剪枝计数和全局下界
+  门控；只有完整树关闭且节点 bound 合法才报告 `OPTIMAL`。
+
+当前仍未完成的是：root-fractional 算例上的真实 child tree、带 cuts 的 exact pricing
+certificate，以及所有节点的论文级实验统计。具体合同以第 17.8 和 17.10 为准。
 
 ## 5. 当前模块的真实实现状态
 
@@ -653,11 +667,11 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | rounded-capacity robust cuts | 确定性候选扩展、kappa(S)、delta+(S) row separation 已实现 | 已实现工程化版本 | `CutManager`, `MasterProblem`, pricing | robust separation contract 和跨实例回归 |
 | 2-path robust cuts | 有序 `pred(S)\\S -> S -> succ(S)\\S` label-setting 与 deterministic separation 已实现 | 已实现工程化版本 | 同上 | 更完整的跨实例 separation 回归 |
 | robust dual 后修复 DTI/PTI | forward DTI、backward PTI 和 merge repair 已实现 | 已实现基础闭环 | pricing cost preparation | 7 策略 exhaustive oracle、路线 RC 不变性 |
-| 车辆数优先分支 | 有初步实现 | 不闭环 | `BranchAndPrice`, `MasterProblem` | branch dual 进入 pricing |
-| 顶点集合出流分支 | 未实现 | 未实现 | `BranchingRule`, `BranchAndPrice` | 两子节点覆盖父节点可行域 |
-| 不对单弧直接分支 | 当前恰好使用弧分支 | 与论文冲突 | `BranchAndPrice` | exact path 不再产生 arc branch |
-| 节点上精确 CG | pricing 可截断 | 未实现 | CG + pricing status | 每个节点有 exact/incomplete 状态 |
-| 完整 BCP 最优性判断 | 找到 incumbent 即可能 true | 错误 | `BranchAndPriceResult` | open tree 清空和全节点 exact |
+| 车辆数优先分支 | floor/ceil row、dual、pricing contribution 已接通 | 已实现最小闭环 | `BranchAndPrice`, `MasterProblem`, pricing | vehicle branch contract |
+| 顶点集合出流分支 | deterministic `SET_OUTFLOW` candidate、floor/ceil、逐弧系数已接通 | 已实现最小闭环 | `BranchingRule`, `BranchAndPrice` | branch row contract；真实 fractional tree 待补 |
+| 不对单弧直接分支 | 论文 exact selector 不再选择 ARC/PRECEDENCE | 已纠正 | `BranchAndPrice` | selector source audit |
+| 节点上精确 CG | `CGStatus`/`PricingResult`/人工变量/版本门控已传播 | 有条件完成 | CG + pricing status | 无 cuts/NG/branch 的 exact tiny contract |
+| 完整 BCP 最优性判断 | `TreeStatus`、open/prune/globalLB/reason 已输出 | root-integral 已完成，完整树待验证 | `BranchAndPriceResult`, `Solution` | root-fractional child tree + cut-aware certificate |
 | robust cuts 后 SR cuts | robust separation 先于 SR separation | 已实现基础顺序 | cut loop | 节点级继承与全局有效性测试 |
 | 全节点分离 cuts | 共享 manager，语义不清 | 部分实现 | B&P / CutManager | 节点继承与全局有效性测试 |
 | 6 种 labeling 策略 | 六种论文策略均已接入，FULL 作为基线 | 结果已回归，论文级统计待补 | `SolverConfig`, pricing | 策略逐项运行和同 dual 对比 |
@@ -792,7 +806,7 @@ LP optimum，不能仅因为它小于某个 heuristic integer solution 就称为
 | `INTEGER_INCUMBENT` | 一个经验证的整数可行上界 |
 | `OPTIMAL` | 全树关闭且所有用于剪枝的节点 bound 均由精确 CG 得到 |
 
-### 7.5 分支闭环
+### 7.5 分支闭环（历史问题与当前状态）
 
 每个 branch row 必须同时具备：
 
@@ -803,8 +817,10 @@ LP optimum，不能仅因为它小于某个 heuristic integer solution 就称为
 5. 若弧成本变化破坏 DTI/PTI，则修复前后向成本矩阵。
 6. 对新生成路线重新计算相同行系数。
 
-当前 vehicle-count branch 只有步骤 1、2；ARC 和 precedence 是部分 filter，不是完整 dual
-闭环。没有完成上述六步前，节点 RMP 不能作为精确 lower bound。
+当前车辆数和 `SET_OUTFLOW` 已完成上述六步的最小数学接线：已有列系数、RMP 行、branch
+dual、pricing 弧贡献、DTI/PTI repair 和新路线 direct audit。仍然不能据此声称完整 BCP，
+因为 cut-aware pricing 的 exhaustive 证明和真实 root-fractional tree 尚未完成；旧
+`ARC_*`/`PRECEDENCE` 只属于兼容模式。
 
 ### 7.6 `Verify` 的证据级别（Phase 2 已扩展）
 
@@ -1362,7 +1378,7 @@ branch partition 测试：
 9. root 也计入 processed node 统计，统一节点计数口径。
 10. tree 结束原因单独记录。
 
-`BranchAndPriceResult.optimal` 应替换为 `TreeStatus`，并同时输出：
+历史版本的 `BranchAndPriceResult.optimal` 已由 `TreeStatus` 取代，并同时输出：
 
 ```text
 incumbent objective
@@ -2612,3 +2628,171 @@ Diag.java、Verify.java 和论文实验口径中的优化线索集中记录。�
 
 优化总原则是：先闭合论文数学合同，再优化内存、队列和 merge；任何“更快但可能少列、
 少路径或少分支”的修改都只能标记为 heuristic，不能进入 exact 门控。
+
+### 17.10 当前工作树的权威验收记录与下一轮执行卡（2026-07-23）
+
+本节用于消除“代码已改但文档仍引用旧状态”的问题。它记录当前工作树应当能够重现的
+事实、每个事实的证据命令，以及下一位 Agent 的最小修改路径。若命令输出与本节不一致，
+先确认分支和工作树，再更新本节；不要用历史日志覆盖实时结果。
+
+#### 17.10.1 当前文件和职责锁定
+
+本轮允许修改的核心文件仍限于已有目录：
+
+```text
+src/main/java/pdp/solver/Solution.java
+src/main/java/pdp/solver/PDPTWSolver.java
+src/main/java/pdp/branching/BranchAndPrice.java
+README.md
+```
+
+下一轮涉及 pricing 时，优先在下列现有文件内完成，不新增 parallel solver 或日志框架：
+
+```text
+src/main/java/pdp/colgen/ColumnGenerationSolver.java
+src/main/java/pdp/colgen/MasterProblem.java
+src/main/java/pdp/labeling/BidirectionalLabelingSolver.java
+src/main/java/pdp/labeling/ResourceExtensionFunction.java
+src/main/java/pdp/branching/BranchAndPrice.java
+src/main/java/pdp/Verify.java
+```
+
+`Pattern`、`reference` 以及未跟踪论文和依赖目录不在本次复现范围；它们不得被读取、
+修改、暂存或提交。禁止使用 `git add .`。AGENTS 约束还禁止未经用户审批的批量删除。
+
+#### 17.10.2 已证实的可重复事实
+
+以下是“已证实”而不是“代码看起来已经有”的判定：
+
+| 事实 | 证据 | 当前可以声称什么 |
+|---|---|---|
+| 项目可编译 | `cmd /c .\\build.bat` 返回 `Build done.` | Java 源码和已有依赖在当前环境可编译 |
+| 7 种 pricing tiny 等价 | `cmd /c .\\verify.bat --tiny-oracle` | 48 个 dual case、7 种策略、336 次运行、0 failure |
+| SR/robust/2-path 接线 | 同一 tiny oracle 的 contract 行 | 行系数、sense、dual sign、Phase-I、DTI/PTI、merge repair 的小规模不变量成立 |
+| branching row 接线 | tiny oracle 的 `branching row contract` 与 `branching CG contract` | vehicle/SET_OUTFLOW 的 floor/ceil、逐弧出流系数和 additive branch dual 成立 |
+| n=12 root B&P | `run.bat ... AA30_12.ll --bp --nocuts --nong --pricing=dynamic` | root LP integer；当前无 cuts/NG 模式报告 bound-certified root optimum |
+| n=14 root B&P | `run.bat ... t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic` | root LP integer；验证较大一点的运行稳定性 |
+
+上述证据**不能**推出：带 cuts 的所有节点都 exact、root-fractional 子树已经测试、论文
+所有实验表已经复现，或 NG 模式是目标论文的 exact 算法。报告中必须把这些结论明确分开。
+
+#### 17.10.3 最终解状态字段的语义
+
+`BranchAndPriceResult` 现在提供：
+
+```text
+TreeStatus treeStatus
+int openNodes
+int prunedByBound
+int prunedByInfeasibility
+double globalLowerBound
+String terminationReason
+int cgIterations
+int totalColumns
+double currentRmpObjective
+```
+
+`PDPTWSolver.buildSolutionFromColumns` 将这些字段传入 `Solution` 的扩展构造器；旧的
+LP-only 构造器保持兼容，并使用 `treeStatus=NOT_APPLICABLE`。因此：
+
+- `currentRmpObjective` 是最后一个已求解受限 master 的值；不等于完整 LP bound，除非
+  pricing、row、人工列和 model-version 门控全部通过。
+- `lowerBound` 是上层允许显示为 `Proven LP Lower Bound` 的证书值；不完整 B&P 时保持
+  `NaN`，避免把候选 global bound 伪装成 proven bound。
+- `globalLowerBound` 是树状态的当前全局下界摘要；只有 `TreeStatus.OPTIMAL` 且所有
+  用于关闭树的节点均有合法证书时，才可以支持完整 BCP 最优性声明。
+- `openNodes`、两个 prune 计数和 `terminationReason` 必须与树队列的实时状态一致。
+- 根节点也计入 `B&B Nodes Explored`；这保证 root-integral 和有子树两种运行的统计口径
+  相同。
+
+#### 17.10.4 下一项实现：root-fractional child tree
+
+这是当前最有价值的功能缺口，建议严格按以下顺序做：
+
+1. 在 `Verify.java` 的现有 tiny 内存实例或现有实例构造入口中，增加一个不会改变生产
+   数据目录的 root-fractional 测试配置；优先通过固定列池/dual 构造，而不是新增实例文件。
+2. 先用 `BranchAndPrice.selectBranchingCandidates` 的实际结果打印：车辆数、候选 `S`、
+   `x(delta+(S))`、floor、ceil、两个 child rule。不要先修改 branching heuristic。
+3. 对 parent 的每个整数路线集合计算 `a^S_r = sum b^r_ij`，验证每个 parent integer
+   solution 恰好满足一个 child（边界整数值要按 floor/ceil 的闭区间语义处理）。
+4. 调用真实 `createChildNodes`，让两个 child 各自走 `ColumnGenerationSolver`；检查继承列
+   和新列都使用同一个 `BranchingRule.routeCoefficient`。
+5. 检查两个 child 的 branch dual 进入 `ResourceExtensionFunction` 后，完整路线满足：
+
+   ```text
+   sum(repairedArcRC) - repairedRouteDelta
+       = direct route reduced cost including branch row
+   ```
+
+6. 记录每个 child 的 `CGStatus`、`PricingTermination`、artificial mass、robust Phase-I
+   mass、model/solved version；任一 child limited 就停止 exact tree claim。
+7. 用现有 `ArcMilpSolver` 或 tiny enumeration 只做小规模独立 objective/feasibility 对照，
+   不把 MILP 代码移入 pricing，也不把它当成论文算法替代。
+
+验收条件是：两个 child 都有合法 node status；父节点整数可行域被 floor/ceil 分割；真实
+树队列正确关闭或明确保留 open node；`Solution` 的 status、bound 和 termination reason
+与节点记录一致。仅看到两个 child 被创建，不算完成。
+
+#### 17.10.5 带 cuts 的 exact pricing 认证路线
+
+当前 cut-aware lower-bound gate 必须继续保留。要解除它，下一位 Agent 需要在现有
+`Verify.java` tiny oracle 中增加固定非零行对偶，而不是只检查返回路线：
+
+```text
+case A: one SR dual, no robust/branch dual
+case B: one GE robust dual and one LE robust dual
+case C: SR + robust dual together
+case D: each case plus vehicle/SET_OUTFLOW branch dual
+```
+
+每个 case 对 7 种 strategy 都要比较：
+
+1. exhaustive elementary route enumeration 的最小 direct reduced cost；
+2. labeling 返回的最小 direct reduced cost；
+3. 所有返回路线的 arc-sum/merge correction/direct RC audit；
+4. `PricingResult.exhaustive` 与 termination flags；
+5. dominance 开启前后的 route-set 或最小 RC 等价性。
+
+robust separation 本身仍是 deterministic heuristic；它可以生成候选有效行，但“行有效”
+与“定价在该行对偶下完整”是两个独立命题，必须分别测试。只有上述 exact pricing oracle、
+row validity 和 RMP model-version 三者同时通过，才能逐步放宽 lower-bound gate。
+
+#### 17.10.6 每轮修改和 Git 验收卡
+
+每一轮只处理一个可验收问题，推荐提交信息和命令如下：
+
+```powershell
+Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
+git status --short --branch
+git diff --check
+cmd /c .\build.bat
+cmd /c .\verify.bat --tiny-oracle
+cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nocuts --nong --pricing=dynamic
+git diff --stat
+git add README.md src/main/java/pdp/branching/BranchAndPrice.java
+git commit -m "fix: count processed root branch-and-price node"
+```
+
+实际 `git add` 只列本轮确实修改的文件；若本轮没有改 README，就不能顺手暂存。提交前
+必须确认 `git status --short` 中的 PDF、`paper_required`、`reference`、`lib`、`milp`、
+`.agent` 仍是 untracked 且未进入 commit。每次提交后记录 commit id、build、oracle、
+算例命令和结论；不要把历史输出复制成实时证据。
+
+#### 17.10.7 论文级完成判据
+
+只有下列条件全部满足，才可以把当前目标标记为“完整复现”：
+
+1. 目标论文的双向 labeling、static/dynamic half-way、SS/SW dominance 和 merge 条件
+   在 fixed-dual exhaustive oracle 上逐策略等价。
+2. SR、rounded-capacity、2-path、branch rows 的 route coefficient、row sense、dual sign
+   和 DTI/PTI repair 均有独立合同。
+3. 每个 BCP node 都能区分 exact、limited、infeasible，且 limited node 不参与 bound prune。
+4. 至少一个 root-fractional 实例真实创建、求解和关闭两个论文兼容 child。
+5. 全树关闭前有 incumbent 可行性、目标复算、global lower bound 和 gap 的独立证据。
+6. 论文实验所需统计至少能按 strategy、node、cut family 和 termination status 重现；
+   只验证 1-2 个算例即可，不要求当前阶段跑完论文全量实例。
+7. README 的差距矩阵、证据命令、限制说明和 Codenote 优化空间与源码同步。
+
+在这些条件满足之前，最准确的表述是：**论文算法的核心实现和小规模数学合同已复现，
+当前 n=12/n=14 已验证 root-integral B&P，但完整 cut-aware、root-fractional、树级
+Branch-Cut-and-Price 复现仍在推进。**
