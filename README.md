@@ -45,7 +45,8 @@
    形成可重复的工程化闭环；分离参数并非论文唯一公开的随机参数，且不能替代带 cuts 的
    exhaustive pricing 证明。
 6. 车辆数和 `SET_OUTFLOW` 分支已经形成主问题行、对偶、定价弧成本和 DTI/PTI repair
-   的最小闭环；尚未完成 root-fractional 的真实子树及所有 cut-aware node certificate。
+   的最小闭环；现已用 Verify 内存实例关闭一个 root-fractional 小树，但所有 cut-aware
+   node certificate 仍未完成。
 7. `Verify --tiny-oracle` 已用 4 个内存实例、48 组 dual 和 7 种策略独立校验
    elementary pricing；incomplete 文件运行仍标为 `LIMITED` 并非 PASS。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
@@ -338,8 +339,8 @@ flowchart TD
 - “找到 incumbent 就 optimal”：已改为 `TreeStatus`、open-node、剪枝计数和全局下界
   门控；只有完整树关闭且节点 bound 合法才报告 `OPTIMAL`。
 
-当前仍未完成的是：root-fractional 算例上的真实 child tree、带 cuts 的 exact pricing
-certificate，以及所有节点的论文级实验统计。具体合同以第 17.8 和 17.10 为准。
+当前仍未完成的是：带 cuts 的 exact pricing certificate、更大实例上的树级回归，以及
+所有节点的论文级实验统计。root-fractional 小树的具体证据以第 17.8 和 17.10 为准。
 
 ## 5. 当前模块的真实实现状态
 
@@ -819,8 +820,9 @@ LP optimum，不能仅因为它小于某个 heuristic integer solution 就称为
 
 当前车辆数和 `SET_OUTFLOW` 已完成上述六步的最小数学接线：已有列系数、RMP 行、branch
 dual、pricing 弧贡献、DTI/PTI repair 和新路线 direct audit。仍然不能据此声称完整 BCP，
-因为 cut-aware pricing 的 exhaustive 证明和真实 root-fractional tree 尚未完成；旧
-`ARC_*`/`PRECEDENCE` 只属于兼容模式。
+因为 cut-aware pricing 的 exhaustive 证明和更大实例上的树级统计尚未完成；真实
+root-fractional tiny tree 已由 `verify.bat --tiny-bp` 覆盖。旧 `ARC_*`/`PRECEDENCE`
+只属于兼容模式。
 
 ### 7.6 `Verify` 的证据级别（Phase 2 已扩展）
 
@@ -2337,8 +2339,8 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | 2-path | deterministic seed expansion + ordered feasibility | 2-path time-window contract | 大规模 separation 完整实验 |
 | n=12 | AA30_12 exact elementary no cuts/NG baseline 421.69942981 | existing README run record | 带 cuts/NG 的 proven bound |
 | n=14 | t_AA40_14 dynamic, robust/no-robust 在 2-path 接入后均为 498.4906 | run output and route audit | 完整 BCP integer optimum |
-| branching | vehicle-count + deterministic SET_OUTFLOW rows；branch dual 已进入 pricing 并有合同测试 | `Verify` branching row contract、tiny oracle | 完整树级 exact BCP 和论文全部候选启发式 |
-| BCP tree | `TreeStatus`、open-node/prune counters、global lower bound and termination reason added | root-integral B&P regression; node guards | full tree with cut-enabled exact certificates |
+| branching | vehicle-count + deterministic SET_OUTFLOW rows；branch dual 已进入 pricing 并有合同测试 | `Verify` branching row/CG contract、tiny root-fractional tree | 论文全部候选启发式和大实例树统计 |
+| BCP tree | `TreeStatus`、open-node/prune counters、global lower bound、termination reason；完整定价后正人工列可判 infeasible | root-integral n=12/n=14 + `--tiny-bp` 15-node closed tree | cut-enabled exact certificates 和完整实验统计 |
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
 按功能覆盖估计，核心程序约 65%-70% 已有可运行实现；按严格的完整论文
@@ -2585,8 +2587,13 @@ fidelity，应在现有 `BranchAndPrice` 内补一个有限 label-setting/route-
 - `t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic`：root CG 7 iterations、716 columns、
   RMP `498.4906`，root LP 已整数，报告 `BRANCH_AND_PRICE_OPTIMAL`，3 辆车。
   这两个实例都没有创建 child，因此它们验证的是 root-integral B&P 收口，不是
-  `SET_OUTFLOW` 子节点搜索；后续若要证明非根节点行为，应加入一个 root fractional 的
-  tiny instance 或在 Verify 中直接构造带 branch rule 的 CG 节点。
+  `SET_OUTFLOW` 子节点搜索；非根节点行为由下面的 Verify 内存树探针覆盖。
+- `verify.bat --tiny-bp`：`tiny-fractional-pair-3` 的 root LP 为 fractional，先创建
+  `Vehicles <= 1` / `Vehicles >= 2` 两个 child；完整定价留下正 base-artificial mass 的
+  child 被判为 infeasible，另一支继续产生 `SET_OUTFLOW` 分支。最终 15 个节点全部关闭，
+  `TreeStatus=OPTIMAL`、`open=0`、`prunedByBound=1`、`prunedByInfeasibility=6`，独立路线
+  检查覆盖 3 个请求且目标复算为 `42.099751242`。这个结果证明真实 root-fractional
+  生命周期和状态分类，不代表带 cuts 的完整 BCP 证书。
 - `BranchAndPriceResult` 现在暴露 `TreeStatus`、`openNodes`、bound/infeasible prune、
   `globalLowerBound` 和 `terminationReason`；这些字段用于区分完整树关闭和受限停止，
   不改变现有 `PDPTWSolver` 的旧构造器兼容性。
@@ -2705,13 +2712,14 @@ LP-only 构造器保持兼容，并使用 `treeStatus=NOT_APPLICABLE`。因此�
 - 根节点也计入 `B&B Nodes Explored`；这保证 root-integral 和有子树两种运行的统计口径
   相同。
 
-#### 17.10.4 下一项实现：root-fractional child tree
+#### 17.10.4 已完成的小规模 root-fractional child tree 合同
 
-这是当前最有价值的功能缺口，建议严格按以下顺序做：
+这项合同已经在 `Verify.java --tiny-bp` 中落地；后续 Agent 应把它当作回归基线，
+不要删除或改成只检查“创建过 child”的弱探针。当前实现顺序和证据如下：
 
-1. 在 `Verify.java` 的现有 tiny 内存实例或现有实例构造入口中，增加一个不会改变生产
-   数据目录的 root-fractional 测试配置；优先通过固定列池/dual 构造，而不是新增实例文件。
-2. 先用 `BranchAndPrice.selectBranchingCandidates` 的实际结果打印：车辆数、候选 `S`、
+1. `Verify.java` 在现有目录内构造 `tiny-fractional-pair-3`：3 个请求、容量 2、pickup
+   早于 delivery、最多 2 辆车；不新增实例文件。
+2. 真实 `BranchAndPrice.selectBranchingCandidates` 先打印车辆数分支，再打印候选 `S`、
    `x(delta+(S))`、floor、ceil、两个 child rule。不要先修改 branching heuristic。
 3. 对 parent 的每个整数路线集合计算 `a^S_r = sum b^r_ij`，验证每个 parent integer
    solution 恰好满足一个 child（边界整数值要按 floor/ceil 的闭区间语义处理）。
@@ -2724,14 +2732,26 @@ LP-only 构造器保持兼容，并使用 `treeStatus=NOT_APPLICABLE`。因此�
        = direct route reduced cost including branch row
    ```
 
-6. 记录每个 child 的 `CGStatus`、`PricingTermination`、artificial mass、robust Phase-I
-   mass、model/solved version；任一 child limited 就停止 exact tree claim。
-7. 用现有 `ArcMilpSolver` 或 tiny enumeration 只做小规模独立 objective/feasibility 对照，
+6. `BranchAndPrice.processNode` 已区分：完整 pricing + 正 base artificial mass 是
+   `INFEASIBLE`；limited pricing 仍是 `INCOMPLETE`。每个 child 的 `CGStatus`、人工质量、
+   model/solved version 仍需保留在日志中。
+7. 探针对 `BranchAndPriceResult.getColumns()` 做独立路线可行性、请求唯一覆盖和目标复算，
    不把 MILP 代码移入 pricing，也不把它当成论文算法替代。
 
-验收条件是：两个 child 都有合法 node status；父节点整数可行域被 floor/ceil 分割；真实
-树队列正确关闭或明确保留 open node；`Solution` 的 status、bound 和 termination reason
-与节点记录一致。仅看到两个 child 被创建，不算完成。
+实测验收：
+
+```text
+verify.bat --tiny-bp
+15 nodes explored, open=0, TreeStatus=OPTIMAL
+prunedByBound=1, prunedByInfeasibility=6
+incumbent=42.099751242, served=3
+```
+
+仍需继续的是将同一合同扩展到带 cuts 的 child，并检查每个 child 的 `PricingTermination`
+与 robust Phase-I 质量；任一 child limited 就停止 exact tree claim。用现有 `ArcMilpSolver`
+或 tiny enumeration 只做小规模独立 objective/feasibility 对照，不把 MILP 代码移入 pricing，
+也不把它当成论文算法替代。当前探针的验收条件是：父节点确实 fractional、child 树被真实
+处理、树队列关闭、incumbent 路线独立可行且目标复算一致；这些条件已经通过上述实测。
 
 #### 17.10.5 带 cuts 的 exact pricing 认证路线
 
@@ -2767,10 +2787,11 @@ git status --short --branch
 git diff --check
 cmd /c .\build.bat
 cmd /c .\verify.bat --tiny-oracle
+cmd /c .\verify.bat --tiny-bp
 cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nocuts --nong --pricing=dynamic
 git diff --stat
-git add README.md src/main/java/pdp/branching/BranchAndPrice.java
-git commit -m "fix: count processed root branch-and-price node"
+git add README.md src/main/java/pdp/Verify.java src/main/java/pdp/branching/BranchAndPrice.java
+git commit -m "test: certify root-fractional branch-and-price tree"
 ```
 
 实际 `git add` 只列本轮确实修改的文件；若本轮没有改 README，就不能顺手暂存。提交前

@@ -335,6 +335,26 @@ public class BranchAndPrice {
             return NodeProcessStatus.INCOMPLETE;
         }
 
+        // With complete elementary pricing, a positive base artificial column
+        // is a Farkas-style certificate that no real route set can cover the
+        // node under its inherited branch rows. Treat this as node infeasibility
+        // rather than as a generic pricing limitation. A limited pricing run
+        // cannot make this inference and remains INCOMPLETE below.
+        boolean exactElementaryNode = !enableCuts
+                && !useNGRoutes
+                && node.getBranchingRules().stream()
+                        .allMatch(BranchingRule::supportsPricingDual);
+        if (exactElementaryNode
+                && result.getStatus() == ColumnGenerationSolver.CGStatus.PRICING_COMPLETE
+                && result.getPositiveArtificialMass() > 1e-7
+                && result.getPositiveRobustArtificialMass() <= 1e-7) {
+            System.out.printf("  [B&P] node %d is infeasible: complete pricing left "
+                            + "base artificial mass %.9g%n",
+                    node.getNodeId(), result.getPositiveArtificialMass());
+            node.setSolution(null);
+            return NodeProcessStatus.INFEASIBLE;
+        }
+
         if (!result.isLowerBoundProven()
                 || result.getPositiveArtificialMass() > 1e-7
                 || result.getPositiveRobustArtificialMass() > 1e-7) {

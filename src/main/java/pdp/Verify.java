@@ -11,6 +11,7 @@ import pdp.labeling.BidirectionalLabelingSolver;
 import pdp.labeling.Label;
 import pdp.labeling.ResourceExtensionFunction;
 import pdp.solver.PDPTWSolver;
+import pdp.solver.RouteChecker;
 import pdp.solver.Solution;
 
 import java.io.File;
@@ -48,6 +49,9 @@ public class Verify {
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && "--tiny-oracle".equals(args[0])) {
             System.exit(runTinyOracleSuite() == 0 ? 0 : 1);
+        }
+        if (args.length == 1 && "--tiny-bp".equals(args[0])) {
+            System.exit(runTinyBranchAndPriceProbe());
         }
 
         List<String> files = new ArrayList<>();
@@ -123,6 +127,72 @@ public class Verify {
                 dualCases * TINY_PRICING_STRATEGIES.length, failures);
         System.out.println("==================================================");
         return failures;
+    }
+
+    /**
+     * Probe the real B&P lifecycle on a small instance whose fleet row is
+     * deliberately tightened. This is a diagnostic contract, not a claim that
+     * the tiny instance reproduces a paper benchmark value.
+     */
+    private static int runTinyBranchAndPriceProbe() {
+        System.out.println("==================================================");
+        System.out.println("TINY BRANCH-AND-PRICE TREE PROBE");
+        System.out.println("==================================================");
+
+        PDPTWInstance instance = buildFractionalThreeRequestInstance();
+        pdp.branching.BranchAndPrice bap = new pdp.branching.BranchAndPrice(
+                instance, null, 30, 30.0);
+        bap.setEnableCuts(false);
+        bap.setUseNGRoutes(false);
+        pdp.branching.BranchAndPrice.BranchAndPriceResult result = bap.solve();
+
+        boolean childTreeObserved = result.getExploredNodes() > 1
+                || result.getOpenNodes() > 0;
+        System.out.printf("Probe instance: %s, vehicles=%d%n",
+                instance.getName(), instance.getNumVehicles());
+        System.out.printf("Tree status=%s, explored=%d, open=%d, globalLB=%.9f%n",
+                result.getTreeStatus(), result.getExploredNodes(), result.getOpenNodes(),
+                result.getGlobalLowerBound());
+        List<Integer> covered = new ArrayList<>();
+        Set<Integer> served = new HashSet<>();
+        double incumbentCost = 0.0;
+        boolean incumbentValid = !result.getColumns().isEmpty();
+        for (Column column : result.getColumns()) {
+            if (column.isArtificial()) {
+                incumbentValid = false;
+                continue;
+            }
+            int[] sequence = column.getNodeSequence();
+            covered.clear();
+            for (int node : sequence) covered.add(node);
+            if (!RouteChecker.isRouteFeasible(instance, covered)
+                    || !Collections.disjoint(served, column.getServedRequests())) {
+                incumbentValid = false;
+            }
+            served.addAll(column.getServedRequests());
+            incumbentCost += column.getCost();
+        }
+        incumbentValid = incumbentValid
+                && served.size() == instance.getNumRequests()
+                && result.getColumns().size() <= instance.getNumVehicles()
+                && Math.abs(incumbentCost - result.getObjectiveValue()) <= 1e-5;
+        boolean treeClosed = result.getTreeStatus()
+                == pdp.branching.BranchAndPrice.TreeStatus.OPTIMAL
+                && result.getOpenNodes() == 0;
+        if (childTreeObserved && treeClosed && incumbentValid) {
+            System.out.printf("[OK] root-fractional probe: closed tree, incumbent cost=%.9f, "
+                    + "served=%d, prunedBound=%d, prunedInfeasible=%d%n",
+                    incumbentCost, served.size(), result.getPrunedByBound(),
+                    result.getPrunedByInfeasibility());
+            return 0;
+        }
+        if (!childTreeObserved) {
+            System.out.println("[LIMITED] root relaxation stayed integral; no child tree was observed");
+        } else {
+            System.out.printf("[FAIL] root-fractional tree contract: closed=%b, incumbentValid=%b%n",
+                    treeClosed, incumbentValid);
+        }
+        return 2;
     }
 
     private static int checkSubsetRowCutContract() {
@@ -1240,6 +1310,27 @@ public class Verify {
                 tinyRequest(2, 5, 6, 1, 1, 4, 4, 0, 100, 0, 100, 2));
         return new PDPTWInstance("tiny-wide-3", start, end, requests,
                 6.0, 120.0, 3);
+    }
+
+    /**
+     * Three symmetric requests with capacity two. Pair routes are feasible,
+     * triple routes are capacity-infeasible, and the two-vehicle fleet makes
+     * the fractional pair-route cover visible to the root RMP.
+     */
+    private static PDPTWInstance buildFractionalThreeRequestInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 1000, 0, 0);
+        Node end = new Node(7, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 1000, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 10, 0, 10, 0,
+                        0, 100, 100, 1000, 1),
+                tinyRequest(1, 3, 4, 10, 1, 10, 1,
+                        0, 100, 100, 1000, 1),
+                tinyRequest(2, 5, 6, 10, -1, 10, -1,
+                        0, 100, 100, 1000, 1));
+        return new PDPTWInstance("tiny-fractional-pair-3", start, end,
+                requests, 2.0, 1000.0, 2);
     }
 
     private static PDPTWInstance buildTightFourRequestInstance() {
