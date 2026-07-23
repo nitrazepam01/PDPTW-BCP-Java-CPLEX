@@ -2340,7 +2340,8 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | n=12 | AA30_12 exact elementary no cuts/NG baseline 421.69942981 | existing README run record | 带 cuts/NG 的 proven bound |
 | n=14 | t_AA40_14 dynamic, robust/no-robust 在 2-path 接入后均为 498.4906 | run output and route audit | 完整 BCP integer optimum |
 | branching | vehicle-count + deterministic SET_OUTFLOW rows；branch dual 已进入 pricing 并有合同测试 | `Verify` branching row/CG contract、tiny root-fractional tree | 论文全部候选启发式和大实例树统计 |
-| BCP tree | `TreeStatus`、open-node/prune counters、global lower bound、termination reason；完整定价后正人工列可判 infeasible | root-integral n=12/n=14 + `--tiny-bp` 15-node closed tree | cut-enabled exact certificates 和完整实验统计 |
+| BCP tree | `TreeStatus`、open-node/prune counters、global lower bound、termination reason；exact elementary node 的正人工列可判 infeasible | root-integral n=12/n=14 + `--tiny-bp` 15-node closed tree | cut-enabled exact certificates 和完整实验统计 |
+| cut-aware fixed-dual oracle | 非零 SR + GE/LE robust + SET_OUTFLOW branch dual 的 direct RC 对照 | 4 fixed dual cases x 7 strategies，0 failures | 任意 active-row 组合的 exhaustive 证明 |
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
 按功能覆盖估计，核心程序约 65%-70% 已有可运行实现；按严格的完整论文
@@ -2755,8 +2756,8 @@ incumbent=42.099751242, served=3
 
 #### 17.10.5 带 cuts 的 exact pricing 认证路线
 
-当前 cut-aware lower-bound gate 必须继续保留。要解除它，下一位 Agent 需要在现有
-`Verify.java` tiny oracle 中增加固定非零行对偶，而不是只检查返回路线：
+当前 cut-aware lower-bound gate 必须继续保留。`Verify.java --tiny-oracle` 已经加入一组
+固定非零行对偶组合，但这只是 arithmetic contract，不足以解除 gate。当前已覆盖：
 
 ```text
 case A: one SR dual, no robust/branch dual
@@ -2765,7 +2766,8 @@ case C: SR + robust dual together
 case D: each case plus vehicle/SET_OUTFLOW branch dual
 ```
 
-每个 case 对 7 种 strategy 都要比较：
+当前实测为 4 fixed dual cases x 7 strategies，0 failures。每个 case 对 7 种 strategy
+比较：
 
 1. exhaustive elementary route enumeration 的最小 direct reduced cost；
 2. labeling 返回的最小 direct reduced cost；
@@ -2774,8 +2776,10 @@ case D: each case plus vehicle/SET_OUTFLOW branch dual
 5. dominance 开启前后的 route-set 或最小 RC 等价性。
 
 robust separation 本身仍是 deterministic heuristic；它可以生成候选有效行，但“行有效”
-与“定价在该行对偶下完整”是两个独立命题，必须分别测试。只有上述 exact pricing oracle、
-row validity 和 RMP model-version 三者同时通过，才能逐步放宽 lower-bound gate。
+与“定价在该行对偶下完整”是两个独立命题，必须分别测试。下一步要扩展到多个 SR rows、
+多条 robust rows、不同 branch-row 深度和 Phase-I 活跃状态，并核对 dominance/merge 在
+每种组合下的 route-set 等价性。只有上述 exact pricing oracle、row validity 和 RMP
+model-version 三者同时通过，才能逐步放宽 lower-bound gate；当前不应放宽。
 
 #### 17.10.6 每轮修改和 Git 验收卡
 

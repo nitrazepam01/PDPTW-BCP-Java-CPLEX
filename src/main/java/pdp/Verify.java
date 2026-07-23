@@ -29,6 +29,7 @@ import java.util.*;
  *
  * Usage: java pdp.Verify [inst1.txt inst2.txt ...]
  *        java pdp.Verify --tiny-oracle
+ *        java pdp.Verify --tiny-bp
  *        (defaults to small.txt and PDPTW_instances/LL/lc101.txt)
  */
 public class Verify {
@@ -114,6 +115,7 @@ public class Verify {
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
             failures += checkTinyInstance(buildBackwardDurationSlackInstance(), 1);
             failures += checkReducedCostToleranceCase(buildWideThreeRequestInstance());
+            failures += checkCutAwarePricingCertificate(buildWideThreeRequestInstance());
             failures += checkTinyColumnGenerationCertification(buildWideThreeRequestInstance());
         } finally {
             restoreProperties(oldProperties);
@@ -1276,6 +1278,111 @@ public class Verify {
         return failures;
     }
 
+    /**
+     * Compare all seven pricing strategies against an independent route
+     * enumeration with nonzero SR, robust-row and SET_OUTFLOW branch duals.
+     * This is deliberately a fixed-dual arithmetic contract; it does not
+     * claim that the heuristic robust separation itself is exhaustive.
+     */
+    private static int checkCutAwarePricingCertificate(PDPTWInstance instance) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        SubsetRowCut sr = new SubsetRowCut(601, Set.of(0, 1, 2), 2);
+        Map<Long, Double> geCoefficients = new LinkedHashMap<>();
+        geCoefficients.put(CutManager.RobustRow.arcKey(
+                instance.getStartDepotIndex(), instance.getPickupIndex(0)), 0.75);
+        geCoefficients.put(CutManager.RobustRow.arcKey(
+                instance.getPickupIndex(0), instance.getDeliveryIndex(0)), 0.25);
+        CutManager.RobustRow ge = new CutManager.RobustRow(
+                602, "RCI", CutManager.RobustRow.Sense.GE, geCoefficients, 1.0);
+        Map<Long, Double> leCoefficients = new LinkedHashMap<>();
+        leCoefficients.put(CutManager.RobustRow.arcKey(
+                instance.getPickupIndex(1), instance.getDeliveryIndex(1)), -0.5);
+        leCoefficients.put(CutManager.RobustRow.arcKey(
+                instance.getPickupIndex(2), instance.getDeliveryIndex(2)), 0.25);
+        CutManager.RobustRow le = new CutManager.RobustRow(
+                603, "2PATH", CutManager.RobustRow.Sense.LE, leCoefficients, 2.0);
+        BitSet branchSet = bitSet(instance.getPickupIndex(0), instance.getDeliveryIndex(0));
+        pdp.branching.BranchingRule branch =
+                pdp.branching.BranchingRule.createSetOutflowUp(
+                        604, branchSet, 2.4, 1, null);
+        List<SubsetRowCut> cuts = List.of(sr);
+        List<CutManager.RobustRow> robustRows = List.of(ge, le);
+        List<pdp.branching.BranchingRule> branchingRules = List.of(branch);
+        int failures = 0;
+        Map<String, String> oldProperties = setUnlimitedTinyPricingProperties();
+        try {
+            for (int caseId = 0; caseId < 4; caseId++) {
+                sr.setSigma(-(0.75 + 0.5 * caseId));
+                ge.setOmega(0.5 + 0.25 * caseId);
+                le.setOmega(-0.35 - 0.15 * caseId);
+                double[] requestDuals = fixedRequestDuals(instance.getNumRequests(), caseId + 1);
+                double fleetDual = -1.0 - 0.5 * caseId;
+                double[] branchDuals = {0.8 + 0.2 * caseId};
+                double expectedMin = 0.0;
+                for (TinyRoute route : allRoutes) {
+                    expectedMin = Math.min(expectedMin, route.reducedCost(
+                            requestDuals, fleetDual, cuts, robustRows,
+                            branchingRules, branchDuals, instance));
+                }
+
+                for (BidirectionalLabelingSolver.PricingStrategy strategy
+                        : TINY_PRICING_STRATEGIES) {
+                    BidirectionalLabelingSolver pricing =
+                            new BidirectionalLabelingSolver(instance, null);
+                    pricing.setPricingStrategy(strategy);
+                    pricing.setDualPrices(requestDuals, fleetDual);
+                    pricing.setCuts(cuts);
+                    pricing.setRobustRows(robustRows);
+                    pricing.setBranchingRules(branchingRules);
+                    pricing.setBranchingDuals(branchDuals);
+                    int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+                    BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+                    String context = String.format(Locale.ROOT,
+                            "cut-aware case=%d strategy=%s", caseId, strategy);
+                    if (!result.isExhaustive()
+                            || result.getTermination()
+                                != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
+                        System.out.printf("[FAIL] %s incomplete pricing: %s%n",
+                                context, result.getTermination());
+                        failures++;
+                    }
+                    if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+                        System.out.printf("[FAIL] %s internal RC audit mismatch%n", context);
+                        failures++;
+                    }
+                    double actualMin = 0.0;
+                    for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                        TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                        double directRc = direct == null ? Double.NaN : direct.reducedCost(
+                                requestDuals, fleetDual, cuts, robustRows,
+                                branchingRules, branchDuals, instance);
+                        actualMin = Math.min(actualMin, route.reducedCost);
+                        if (direct == null
+                                || Math.abs(route.cost - direct.cost) > TINY_TOL
+                                || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
+                            System.out.printf("[FAIL] %s returned-route direct audit route=%s%n",
+                                    context, Arrays.toString(route.nodes));
+                            failures++;
+                        }
+                    }
+                    if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
+                        System.out.printf("[FAIL] %s min RC expected=%.12f actual=%.12f%n",
+                                context, expectedMin, actualMin);
+                        failures++;
+                    }
+                }
+            }
+        } finally {
+            restoreProperties(oldProperties);
+        }
+        if (failures == 0) {
+            System.out.println("[OK] cut-aware pricing contract: 4 fixed dual cases x 7 strategies, "
+                    + "SR + robust GE/LE + SET_OUTFLOW branch duals");
+        }
+        return failures;
+    }
+
     private static Map<String, String> setUnlimitedTinyPricingProperties() {
         Map<String, String> old = new LinkedHashMap<>();
         setProperty(old, "pdp.pricing.timeLimitMs", "-1");
@@ -1447,6 +1554,31 @@ public class Verify {
             double rc = cost - fleetDual;
             for (int r = 0; r < requestDuals.length; r++) {
                 if ((servedMask & (1 << r)) != 0) rc -= requestDuals[r];
+            }
+            return rc;
+        }
+
+        double reducedCost(double[] requestDuals, double fleetDual,
+                           List<SubsetRowCut> cuts,
+                           List<CutManager.RobustRow> robustRows,
+                           List<pdp.branching.BranchingRule> branchingRules,
+                           double[] branchingDuals, PDPTWInstance instance) {
+            double rc = reducedCost(requestDuals, fleetDual);
+            Set<Integer> served = new HashSet<>();
+            for (int r = 0; r < requestDuals.length; r++) {
+                if ((servedMask & (1 << r)) != 0) served.add(r);
+            }
+            for (SubsetRowCut cut : cuts) {
+                rc += cut.getReducedCostContribution(served);
+            }
+            for (CutManager.RobustRow row : robustRows) {
+                rc += row.getReducedCostContribution(nodes);
+            }
+            for (int b = 0; b < branchingRules.size(); b++) {
+                if (b < branchingDuals.length) {
+                    rc -= branchingDuals[b]
+                            * branchingRules.get(b).getRouteCoefficient(nodes, instance);
+                }
             }
             return rc;
         }
