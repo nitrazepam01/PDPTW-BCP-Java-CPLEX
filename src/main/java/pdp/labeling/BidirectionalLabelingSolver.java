@@ -33,6 +33,11 @@ public class BidirectionalLabelingSolver {
         BACKWARD_ONLY
     }
 
+    public enum PricingPass {
+        EXACT_UNRESTRICTED,
+        HEURISTIC_ARC_REDUCED
+    }
+
     private final PDPTWInstance instance;
     private NGRouteManager ngManager;
     private ResourceExtensionFunction ref;
@@ -46,6 +51,15 @@ public class BidirectionalLabelingSolver {
     private PricingStrategy pricingStrategy;
     private Label.SrDominanceMode srDominanceMode;
     private boolean phaseOneMode;
+    private PricingPass activePricingPass = PricingPass.EXACT_UNRESTRICTED;
+    private long activePricingContextVersion = -1L;
+    private boolean[][] heuristicForwardArcs;
+    private boolean[][] heuristicBackwardArcs;
+    private int heuristicArcLimit;
+    private int heuristicForwardCandidateArcs;
+    private int heuristicForwardRetainedArcs;
+    private int heuristicBackwardCandidateArcs;
+    private int heuristicBackwardRetainedArcs;
 
     public static final double REDUCED_COST_TOLERANCE = 1e-6;
     private static final double AUDIT_TOL = 1e-4;
@@ -182,6 +196,7 @@ public class BidirectionalLabelingSolver {
 
     public enum PricingTermination {
         COMPLETE,
+        HEURISTIC_COMPLETE,
         FORWARD_TIME_LIMIT,
         FORWARD_LABEL_LIMIT,
         BACKWARD_TIME_LIMIT,
@@ -235,6 +250,15 @@ public class BidirectionalLabelingSolver {
         private final long forwardMergeCandidates;
         private final double maxForwardExpandedTime;
         private final double minBackwardExpandedLatestTime;
+        private final PricingPass pricingPass;
+        private final long pricingContextVersion;
+        private final int heuristicArcLimit;
+        private final int heuristicForwardCandidateArcs;
+        private final int heuristicForwardRetainedArcs;
+        private final int heuristicBackwardCandidateArcs;
+        private final int heuristicBackwardRetainedArcs;
+        private final long heuristicForwardMaskRejected;
+        private final long heuristicBackwardMaskRejected;
 
         private PricingStats(MutablePricingStats stats) {
             this.forwardLabelsCreated = stats.forwardLabelsCreated;
@@ -277,6 +301,15 @@ public class BidirectionalLabelingSolver {
             this.forwardMergeCandidates = stats.forwardMergeCandidates;
             this.maxForwardExpandedTime = stats.maxForwardExpandedTime;
             this.minBackwardExpandedLatestTime = stats.minBackwardExpandedLatestTime;
+            this.pricingPass = stats.pricingPass;
+            this.pricingContextVersion = stats.pricingContextVersion;
+            this.heuristicArcLimit = stats.heuristicArcLimit;
+            this.heuristicForwardCandidateArcs = stats.heuristicForwardCandidateArcs;
+            this.heuristicForwardRetainedArcs = stats.heuristicForwardRetainedArcs;
+            this.heuristicBackwardCandidateArcs = stats.heuristicBackwardCandidateArcs;
+            this.heuristicBackwardRetainedArcs = stats.heuristicBackwardRetainedArcs;
+            this.heuristicForwardMaskRejected = stats.heuristicForwardMaskRejected;
+            this.heuristicBackwardMaskRejected = stats.heuristicBackwardMaskRejected;
         }
 
         public long getForwardLabelsCreated() { return forwardLabelsCreated; }
@@ -319,6 +352,27 @@ public class BidirectionalLabelingSolver {
         public long getForwardMergeCandidates() { return forwardMergeCandidates; }
         public double getMaxForwardExpandedTime() { return maxForwardExpandedTime; }
         public double getMinBackwardExpandedLatestTime() { return minBackwardExpandedLatestTime; }
+        public PricingPass getPricingPass() { return pricingPass; }
+        public long getPricingContextVersion() { return pricingContextVersion; }
+        public int getHeuristicArcLimit() { return heuristicArcLimit; }
+        public int getHeuristicForwardCandidateArcs() {
+            return heuristicForwardCandidateArcs;
+        }
+        public int getHeuristicForwardRetainedArcs() {
+            return heuristicForwardRetainedArcs;
+        }
+        public int getHeuristicBackwardCandidateArcs() {
+            return heuristicBackwardCandidateArcs;
+        }
+        public int getHeuristicBackwardRetainedArcs() {
+            return heuristicBackwardRetainedArcs;
+        }
+        public long getHeuristicForwardMaskRejected() {
+            return heuristicForwardMaskRejected;
+        }
+        public long getHeuristicBackwardMaskRejected() {
+            return heuristicBackwardMaskRejected;
+        }
     }
 
     /** Pricing routes plus an explicit completeness certificate. */
@@ -330,6 +384,8 @@ public class BidirectionalLabelingSolver {
         private final boolean negativeColumnFound;
         private final double bestReducedCost;
         private final PricingStats stats;
+        private final PricingPass pricingPass;
+        private final long pricingContextVersion;
 
         private PricingResult(List<PricingRoute> routes,
                               EnumSet<PricingTermination> triggeredLimits,
@@ -341,12 +397,16 @@ public class BidirectionalLabelingSolver {
                     : EnumSet.copyOf(triggeredLimits);
             this.triggeredLimits = Collections.unmodifiableSet(limits);
             this.termination = limits.isEmpty()
-                    ? PricingTermination.COMPLETE
+                    ? (stats.pricingPass == PricingPass.EXACT_UNRESTRICTED
+                        ? PricingTermination.COMPLETE : PricingTermination.HEURISTIC_COMPLETE)
                     : limits.iterator().next();
-            this.exhaustive = limits.isEmpty();
+            this.exhaustive = stats.pricingPass == PricingPass.EXACT_UNRESTRICTED
+                    && limits.isEmpty();
             this.negativeColumnFound = !routes.isEmpty();
             this.bestReducedCost = bestReducedCost;
             this.stats = new PricingStats(stats);
+            this.pricingPass = stats.pricingPass;
+            this.pricingContextVersion = stats.pricingContextVersion;
         }
 
         public List<PricingRoute> getRoutes() { return routes; }
@@ -356,6 +416,8 @@ public class BidirectionalLabelingSolver {
         public boolean isNegativeColumnFound() { return negativeColumnFound; }
         public double getBestReducedCost() { return bestReducedCost; }
         public PricingStats getStats() { return stats; }
+        public PricingPass getPricingPass() { return pricingPass; }
+        public long getPricingContextVersion() { return pricingContextVersion; }
     }
 
     private static class MutablePricingStats {
@@ -399,9 +461,39 @@ public class BidirectionalLabelingSolver {
         long forwardMergeCandidates;
         double maxForwardExpandedTime = Double.NEGATIVE_INFINITY;
         double minBackwardExpandedLatestTime = Double.POSITIVE_INFINITY;
+        PricingPass pricingPass = PricingPass.EXACT_UNRESTRICTED;
+        long pricingContextVersion = -1L;
+        int heuristicArcLimit;
+        int heuristicForwardCandidateArcs;
+        int heuristicForwardRetainedArcs;
+        int heuristicBackwardCandidateArcs;
+        int heuristicBackwardRetainedArcs;
+        long heuristicForwardMaskRejected;
+        long heuristicBackwardMaskRejected;
     }
 
     public PricingResult solvePricing() {
+        return solvePricing(PricingPass.EXACT_UNRESTRICTED, -1L, 0);
+    }
+
+    public PricingResult solvePricing(PricingPass pass, long contextVersion, int arcLimit) {
+        activePricingPass = pass == null ? PricingPass.EXACT_UNRESTRICTED : pass;
+        activePricingContextVersion = contextVersion;
+        heuristicArcLimit = Math.max(0, arcLimit);
+        if (activePricingPass == PricingPass.HEURISTIC_ARC_REDUCED) {
+            buildHeuristicArcMasks();
+        } else {
+            heuristicForwardArcs = null;
+            heuristicBackwardArcs = null;
+            heuristicForwardCandidateArcs = 0;
+            heuristicForwardRetainedArcs = 0;
+            heuristicBackwardCandidateArcs = 0;
+            heuristicBackwardRetainedArcs = 0;
+        }
+        return solvePricingInternal();
+    }
+
+    private PricingResult solvePricingInternal() {
         ResourceExtensionFunction r = ref;
         int startDepot = instance.getStartDepotIndex();
         int endDepot = instance.getEndDepotIndex();
@@ -418,6 +510,7 @@ public class BidirectionalLabelingSolver {
         stats.forwardDominanceMode = forwardDominanceMode;
         stats.backwardDominanceMode = backwardDominanceMode;
         stats.srDominanceMode = effectiveSrDominanceMode();
+        initialisePassStats(stats);
         EnumSet<PricingTermination> triggeredLimits =
                 EnumSet.noneOf(PricingTermination.class);
 
@@ -481,7 +574,8 @@ public class BidirectionalLabelingSolver {
             }
             for (int rId = 0; rId < instance.getNumRequests(); rId++) {
                 if (!lab.getOpen().get(rId) && !lab.getCompleted().get(rId)) {
-                    if (isArcForbidden(lab.getCurrentNode(), instance.getPickupIndex(rId))) continue;
+                    if (isRequestArcUnavailable(lab.getCurrentNode(),
+                            instance.getPickupIndex(rId), true, stats)) continue;
                     Label nl = r.extendForward(lab, instance.getPickupIndex(rId));
                     if (nl != null && addForward(forwardLabels, fwdByNode, nl,
                             forwardDominanceMode, stats)) {
@@ -490,7 +584,8 @@ public class BidirectionalLabelingSolver {
                     }
                 }
                 if (lab.getOpen().get(rId)) {
-                    if (isArcForbidden(lab.getCurrentNode(), instance.getDeliveryIndex(rId))) continue;
+                    if (isRequestArcUnavailable(lab.getCurrentNode(),
+                            instance.getDeliveryIndex(rId), true, stats)) continue;
                     Label nl = r.extendForward(lab, instance.getDeliveryIndex(rId));
                     if (nl != null && addForward(forwardLabels, fwdByNode, nl,
                             forwardDominanceMode, stats)) {
@@ -549,7 +644,8 @@ public class BidirectionalLabelingSolver {
             }
             for (int rId = 0; rId < instance.getNumRequests(); rId++) {
                 if (!lab.getOpen().get(rId) && !lab.getCompleted().get(rId)) {
-                    if (isArcForbidden(instance.getDeliveryIndex(rId), lab.getCurrentNode())) continue;
+                    if (isRequestArcUnavailable(instance.getDeliveryIndex(rId),
+                            lab.getCurrentNode(), false, stats)) continue;
                     Label nl = r.extendBackward(lab, instance.getDeliveryIndex(rId));
                     if (nl != null && addBackward(backwardLabels, bwdByNode, nl,
                             backwardDominanceMode, stats)) {
@@ -558,7 +654,8 @@ public class BidirectionalLabelingSolver {
                     }
                 }
                 if (lab.getOpen().get(rId)) {
-                    if (isArcForbidden(instance.getPickupIndex(rId), lab.getCurrentNode())) continue;
+                    if (isRequestArcUnavailable(instance.getPickupIndex(rId),
+                            lab.getCurrentNode(), false, stats)) continue;
                     Label nl = r.extendBackward(lab, instance.getPickupIndex(rId));
                     if (nl != null && addBackward(backwardLabels, bwdByNode, nl,
                             backwardDominanceMode, stats)) {
@@ -595,6 +692,7 @@ public class BidirectionalLabelingSolver {
         stats.forwardDominanceMode = forwardMode;
         stats.backwardDominanceMode = backwardMode;
         stats.srDominanceMode = effectiveSrDominanceMode();
+        initialisePassStats(stats);
         final EnumSet<PricingTermination> triggeredLimits =
                 EnumSet.noneOf(PricingTermination.class);
 
@@ -691,7 +789,8 @@ public class BidirectionalLabelingSolver {
                             if (!lab.getOpen().get(requestId)
                                     && !lab.getCompleted().get(requestId)) {
                                 int pickup = instance.getPickupIndex(requestId);
-                                if (!isArcForbidden(lab.getCurrentNode(), pickup)) {
+                                if (!isRequestArcUnavailable(lab.getCurrentNode(), pickup,
+                                        true, stats)) {
                                     Label next = r.extendForward(lab, pickup);
                                     if (next != null && addForward(forwardLabels, fwdByNode,
                                             next, forwardMode, stats)) {
@@ -701,7 +800,8 @@ public class BidirectionalLabelingSolver {
                             }
                             if (lab.getOpen().get(requestId)) {
                                 int delivery = instance.getDeliveryIndex(requestId);
-                                if (!isArcForbidden(lab.getCurrentNode(), delivery)) {
+                                if (!isRequestArcUnavailable(lab.getCurrentNode(), delivery,
+                                        true, stats)) {
                                     Label next = r.extendForward(lab, delivery);
                                     if (next != null && addForward(forwardLabels, fwdByNode,
                                             next, forwardMode, stats)) {
@@ -748,7 +848,8 @@ public class BidirectionalLabelingSolver {
                             if (!lab.getOpen().get(requestId)
                                     && !lab.getCompleted().get(requestId)) {
                                 int delivery = instance.getDeliveryIndex(requestId);
-                                if (!isArcForbidden(delivery, lab.getCurrentNode())) {
+                                if (!isRequestArcUnavailable(delivery, lab.getCurrentNode(),
+                                        false, stats)) {
                                     Label next = r.extendBackward(lab, delivery);
                                     if (next != null && addBackward(backwardLabels, bwdByNode,
                                             next, backwardMode, stats)) {
@@ -758,7 +859,8 @@ public class BidirectionalLabelingSolver {
                             }
                             if (lab.getOpen().get(requestId)) {
                                 int pickup = instance.getPickupIndex(requestId);
-                                if (!isArcForbidden(pickup, lab.getCurrentNode())) {
+                                if (!isRequestArcUnavailable(pickup, lab.getCurrentNode(),
+                                        false, stats)) {
                                     Label next = r.extendBackward(lab, pickup);
                                     if (next != null && addBackward(backwardLabels, bwdByNode,
                                             next, backwardMode, stats)) {
@@ -1159,6 +1261,113 @@ public class BidirectionalLabelingSolver {
         pickups.retainAll(deliveries);
         return pickups;
     }
+
+    private void initialisePassStats(MutablePricingStats stats) {
+        stats.pricingPass = activePricingPass;
+        stats.pricingContextVersion = activePricingContextVersion;
+        stats.heuristicArcLimit = heuristicArcLimit;
+        stats.heuristicForwardCandidateArcs = heuristicForwardCandidateArcs;
+        stats.heuristicForwardRetainedArcs = heuristicForwardRetainedArcs;
+        stats.heuristicBackwardCandidateArcs = heuristicBackwardCandidateArcs;
+        stats.heuristicBackwardRetainedArcs = heuristicBackwardRetainedArcs;
+    }
+
+    private void buildHeuristicArcMasks() {
+        int numNodes = instance.getNumNodes();
+        heuristicForwardArcs = new boolean[numNodes][numNodes];
+        heuristicBackwardArcs = new boolean[numNodes][numNodes];
+        boolean[] requestNode = new boolean[numNodes];
+        List<Integer> requestNodes = new ArrayList<>(2 * instance.getNumRequests());
+
+        for (int request = 0; request < instance.getNumRequests(); request++) {
+            int pickup = instance.getPickupIndex(request);
+            int delivery = instance.getDeliveryIndex(request);
+            requestNode[pickup] = true;
+            requestNode[delivery] = true;
+            requestNodes.add(pickup);
+            requestNodes.add(delivery);
+            retainUsableArc(heuristicForwardArcs,
+                    instance.getStartDepotIndex(), pickup);
+            retainUsableArc(heuristicForwardArcs, pickup, delivery);
+            retainUsableArc(heuristicBackwardArcs, pickup, delivery);
+            retainUsableArc(heuristicBackwardArcs,
+                    delivery, instance.getEndDepotIndex());
+        }
+
+        heuristicForwardCandidateArcs = 0;
+        for (int from = 0; from < numNodes; from++) {
+            if (from != instance.getStartDepotIndex() && !requestNode[from]) continue;
+            List<ArcScore> candidates = new ArrayList<>();
+            for (int to : requestNodes) {
+                if (!isUsableArc(from, to)) continue;
+                heuristicForwardCandidateArcs++;
+                if (!heuristicForwardArcs[from][to]) {
+                    candidates.add(new ArcScore(from, to,
+                            ref.getForwardArcReducedCost(from, to)));
+                }
+            }
+            candidates.sort(Comparator.comparingDouble(ArcScore::cost)
+                    .thenComparingInt(ArcScore::to));
+            for (int i = 0; i < candidates.size() && i < heuristicArcLimit; i++) {
+                ArcScore arc = candidates.get(i);
+                heuristicForwardArcs[arc.from()][arc.to()] = true;
+            }
+        }
+
+        heuristicBackwardCandidateArcs = 0;
+        for (int to = 0; to < numNodes; to++) {
+            if (to != instance.getEndDepotIndex() && !requestNode[to]) continue;
+            List<ArcScore> candidates = new ArrayList<>();
+            for (int from : requestNodes) {
+                if (!isUsableArc(from, to)) continue;
+                heuristicBackwardCandidateArcs++;
+                if (!heuristicBackwardArcs[from][to]) {
+                    candidates.add(new ArcScore(from, to,
+                            ref.getBackwardArcReducedCost(from, to)));
+                }
+            }
+            candidates.sort(Comparator.comparingDouble(ArcScore::cost)
+                    .thenComparingInt(ArcScore::from));
+            for (int i = 0; i < candidates.size() && i < heuristicArcLimit; i++) {
+                ArcScore arc = candidates.get(i);
+                heuristicBackwardArcs[arc.from()][arc.to()] = true;
+            }
+        }
+
+        heuristicForwardRetainedArcs = countRetainedArcs(heuristicForwardArcs);
+        heuristicBackwardRetainedArcs = countRetainedArcs(heuristicBackwardArcs);
+    }
+
+    private boolean isUsableArc(int from, int to) {
+        return instance.isFeasibleArc(from, to) && !isArcForbidden(from, to);
+    }
+
+    private void retainUsableArc(boolean[][] mask, int from, int to) {
+        if (isUsableArc(from, to)) mask[from][to] = true;
+    }
+
+    private static int countRetainedArcs(boolean[][] mask) {
+        int count = 0;
+        for (boolean[] row : mask) {
+            for (boolean retained : row) if (retained) count++;
+        }
+        return count;
+    }
+
+    private boolean isRequestArcUnavailable(int from, int to, boolean forward,
+                                            MutablePricingStats stats) {
+        if (isArcForbidden(from, to)) return true;
+        if (activePricingPass == PricingPass.EXACT_UNRESTRICTED) return false;
+        boolean retained = forward
+                ? heuristicForwardArcs[from][to] : heuristicBackwardArcs[from][to];
+        if (!retained) {
+            if (forward) stats.heuristicForwardMaskRejected++;
+            else stats.heuristicBackwardMaskRejected++;
+        }
+        return !retained;
+    }
+
+    private record ArcScore(int from, int to, double cost) {}
 
     // =====================================================================
     // Branching support

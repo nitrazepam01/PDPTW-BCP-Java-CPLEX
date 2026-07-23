@@ -117,6 +117,7 @@ public class Verify {
             failures += checkDynamicHalfwayCases();
             failures += checkDynamicHalfwayFinalMergeCertificate();
             failures += checkBackwardDurationDominanceCertificate();
+            failures += checkTwoLevelPricingFallbackCertificate();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
@@ -2620,6 +2621,283 @@ public class Verify {
             System.out.println("[OK] backward duration dominance certificate: unsafe "
                     + "42-cost suffix rejected, unique negative 44-cost route retained "
                     + "by 7 strategies");
+        }
+        return failures;
+    }
+
+    /**
+     * Certify that an arc-reduced heuristic pass is only a column-finding
+     * accelerator: it may miss the unique negative route, while the exact
+     * unrestricted pass on the same pricing context must recover it. The CG
+     * half of the fixture then proves that a failed heuristic pass is followed
+     * by exact pricing and cannot change the certified LP objective or bound.
+     */
+    private static int checkTwoLevelPricingFallbackCertificate() {
+        PDPTWInstance pricingInstance = buildBackwardDurationDominanceInstance();
+        TinyRouteOracle oracle = new TinyRouteOracle(pricingInstance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        int[] expectedPair = {0, 3, 4, 1, 2, 5};
+        double[] requestDuals = {3.5, 41.5};
+        long pricingContextVersion = 1701L;
+
+        BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(
+                pricingInstance, null);
+        pricing.setPricingStrategy(
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL);
+        pricing.setCuts(Collections.emptyList());
+        pricing.setBranchingRules(Collections.emptyList());
+        pricing.setDualPrices(requestDuals, 0.0);
+
+        BidirectionalLabelingSolver.PricingResult heuristic = pricing.solvePricing(
+                BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED,
+                pricingContextVersion, 0);
+        BidirectionalLabelingSolver.PricingResult exact = pricing.solvePricing(
+                BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED,
+                pricingContextVersion, 0);
+        BidirectionalLabelingSolver.PricingStats heuristicStats = heuristic.getStats();
+        long negativeOracleRoutes = allRoutes.stream()
+                .filter(route -> route.reducedCost(requestDuals, 0.0)
+                    < -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE)
+                .count();
+        List<Integer> requestNodes = new ArrayList<>();
+        for (int request = 0; request < pricingInstance.getNumRequests(); request++) {
+            requestNodes.add(pricingInstance.getPickupIndex(request));
+            requestNodes.add(pricingInstance.getDeliveryIndex(request));
+        }
+        int expectedForwardCandidates = 0;
+        List<Integer> forwardOrigins = new ArrayList<>(requestNodes);
+        forwardOrigins.add(pricingInstance.getStartDepotIndex());
+        for (int from : forwardOrigins) {
+            for (int to : requestNodes) {
+                if (pricingInstance.isFeasibleArc(from, to)) expectedForwardCandidates++;
+            }
+        }
+        int expectedBackwardCandidates = 0;
+        List<Integer> backwardDestinations = new ArrayList<>(requestNodes);
+        backwardDestinations.add(pricingInstance.getEndDepotIndex());
+        for (int to : backwardDestinations) {
+            for (int from : requestNodes) {
+                if (pricingInstance.isFeasibleArc(from, to)) expectedBackwardCandidates++;
+            }
+        }
+        int expectedMandatoryArcs = 2 * pricingInstance.getNumRequests();
+        boolean heuristicRoutesAreSingles = heuristic.getRoutes().stream().allMatch(route -> {
+            TinyRoute direct = oracle.evaluateRoute(route.nodes);
+            return direct != null && Integer.bitCount(direct.servedMask) <= 1;
+        });
+        boolean directPassValid = allRoutes.size() == 3
+                && negativeOracleRoutes == 1
+                && heuristic.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
+                && heuristic.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.HEURISTIC_COMPLETE
+                && !heuristic.isExhaustive()
+                && heuristic.getPricingContextVersion() == pricingContextVersion
+                && heuristicStats.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
+                && heuristicStats.getPricingContextVersion() == pricingContextVersion
+                && heuristicStats.getHeuristicArcLimit() == 0
+                && heuristicStats.getHeuristicForwardCandidateArcs()
+                    == expectedForwardCandidates
+                && heuristicStats.getHeuristicBackwardCandidateArcs()
+                    == expectedBackwardCandidates
+                && heuristicStats.getHeuristicForwardRetainedArcs()
+                    == expectedMandatoryArcs
+                && heuristicStats.getHeuristicBackwardRetainedArcs()
+                    == expectedMandatoryArcs
+                && expectedMandatoryArcs < expectedForwardCandidates
+                && expectedMandatoryArcs < expectedBackwardCandidates
+                && heuristicStats.getHeuristicForwardMaskRejected()
+                    + heuristicStats.getHeuristicBackwardMaskRejected() > 0
+                && heuristicRoutesAreSingles
+                && heuristic.getRoutes().stream()
+                    .noneMatch(route -> Arrays.equals(route.nodes, expectedPair))
+                && exact.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED
+                && exact.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                && exact.isExhaustive()
+                && exact.getPricingContextVersion() == pricingContextVersion
+                && exact.getStats().getPricingContextVersion() == pricingContextVersion
+                && exact.getRoutes().size() == 1
+                && Arrays.equals(exact.getRoutes().get(0).nodes, expectedPair)
+                && Math.abs(exact.getRoutes().get(0).cost - 44.0) <= TINY_TOL
+                && Math.abs(exact.getRoutes().get(0).reducedCost + 1.0) <= TINY_TOL;
+
+        PDPTWInstance cgInstance = withVehicleCount(
+                pricingInstance, 2, "tiny-two-level-pricing-cg");
+        pdp.colgen.ColumnGenerationSolver exactOnly = configuredTinyCg(cgInstance);
+        exactOnly.setEnableHeuristicPricing(false);
+        pdp.colgen.ColumnGenerationSolver.CGResult exactOnlyResult = exactOnly.solve();
+
+        pdp.colgen.ColumnGenerationSolver twoLevel = configuredTinyCg(cgInstance);
+        twoLevel.setEnableHeuristicPricing(true);
+        twoLevel.setHeuristicArcLimit(0);
+        pdp.colgen.ColumnGenerationSolver.CGResult twoLevelResult = twoLevel.solve();
+        BidirectionalLabelingSolver.PricingResult lastExact =
+                twoLevelResult.getLastPricingResult();
+        BidirectionalLabelingSolver.PricingResult lastHeuristic =
+                twoLevelResult.getLastHeuristicPricingResult();
+        pdp.colgen.ColumnGenerationSolver.PricingAggregate exactAggregate =
+                twoLevelResult.getPricingAggregate();
+        boolean pairInserted = twoLevelResult.getColumns().stream()
+                .filter(column -> !column.isArtificial())
+                .anyMatch(column -> Arrays.equals(column.getNodeSequence(), expectedPair));
+        String exactOnlyAggregateViolation = pricingAggregateViolation(exactOnlyResult);
+        String twoLevelAggregateViolation = pricingAggregateViolation(twoLevelResult);
+        boolean cgFallbackValid = exactOnlyResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && twoLevelResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && exactOnlyResult.isLowerBoundProven()
+                && twoLevelResult.isLowerBoundProven()
+                && exactOnlyResult.hasCurrentRmpSolution()
+                && twoLevelResult.hasCurrentRmpSolution()
+                && Math.abs(exactOnlyResult.getObjectiveValue()
+                    - twoLevelResult.getObjectiveValue()) <= TINY_TOL
+                && Math.abs(exactOnlyResult.getLowerBoundValue()
+                    - twoLevelResult.getLowerBoundValue()) <= TINY_TOL
+                && Math.abs(twoLevelResult.getObjectiveValue() - 44.0) <= TINY_TOL
+                && pairInserted
+                && twoLevelResult.getHeuristicPricingCalls() > 0
+                && twoLevelResult.getHeuristicGeneratedColumns() == 0
+                && twoLevelResult.getHeuristicDuplicateColumns() == 0
+                && twoLevelResult.getTotalGeneratedColumns()
+                    == exactAggregate.getGeneratedColumns()
+                && lastHeuristic != null
+                && lastHeuristic.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
+                && lastHeuristic.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.HEURISTIC_COMPLETE
+                && !lastHeuristic.isExhaustive()
+                && lastHeuristic.getStats().getHeuristicArcLimit() == 0
+                && lastHeuristic.getRoutes().stream().allMatch(route -> {
+                    TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                    return direct != null && Integer.bitCount(direct.servedMask) <= 1;
+                })
+                && lastExact != null
+                && lastExact.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED
+                && lastExact.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                && lastExact.isExhaustive()
+                && lastExact.getPricingContextVersion() == twoLevelResult.getModelVersion()
+                && lastExact.getStats().getPricingContextVersion()
+                    == twoLevelResult.getSolvedVersion()
+                && twoLevelResult.getModelVersion() == twoLevelResult.getSolvedVersion()
+                && twoLevelResult.getPricingCalls() == exactAggregate.getPricingCalls()
+                && twoLevelResult.getPricingCalls() == exactOnlyResult.getPricingCalls()
+                && exactAggregate.getExhaustiveCalls() == exactAggregate.getPricingCalls()
+                && exactAggregate.getLimitedCalls() == 0
+                && exactOnlyAggregateViolation == null
+                && twoLevelAggregateViolation == null;
+
+        String oldMaxIterations = System.getProperty("pdp.cg.maxIterations");
+        pdp.colgen.ColumnGenerationSolver.CGResult exactLimitedResult;
+        pdp.colgen.ColumnGenerationSolver.CGResult heuristicLimitedResult;
+        try {
+            System.setProperty("pdp.cg.maxIterations", "1");
+            pdp.colgen.ColumnGenerationSolver exactLimited = configuredTinyCg(cgInstance);
+            exactLimited.setEnableHeuristicPricing(false);
+            exactLimitedResult = exactLimited.solve();
+
+            pdp.colgen.ColumnGenerationSolver heuristicLimited = configuredTinyCg(cgInstance);
+            heuristicLimited.setEnableHeuristicPricing(true);
+            heuristicLimited.setHeuristicArcLimit(20);
+            heuristicLimitedResult = heuristicLimited.solve();
+        } finally {
+            if (oldMaxIterations == null) System.clearProperty("pdp.cg.maxIterations");
+            else System.setProperty("pdp.cg.maxIterations", oldMaxIterations);
+        }
+        boolean snapshotsInvalidatedAfterInsertion = exactLimitedResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.ITERATION_LIMIT
+                && exactLimitedResult.hasCurrentRmpSolution()
+                && exactLimitedResult.getModelVersion() == exactLimitedResult.getSolvedVersion()
+                && exactLimitedResult.getLastPricingResult() == null
+                && exactLimitedResult.getLastHeuristicPricingResult() == null
+                && exactLimitedResult.getPricingCalls() == 1
+                && exactLimitedResult.getGeneratedColumns() > 0
+                && !exactLimitedResult.isLowerBoundProven()
+                && heuristicLimitedResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.ITERATION_LIMIT
+                && heuristicLimitedResult.hasCurrentRmpSolution()
+                && heuristicLimitedResult.getModelVersion()
+                    == heuristicLimitedResult.getSolvedVersion()
+                && heuristicLimitedResult.getLastPricingResult() == null
+                && heuristicLimitedResult.getLastHeuristicPricingResult() == null
+                && heuristicLimitedResult.getPricingCalls() == 0
+                && heuristicLimitedResult.getHeuristicPricingCalls() == 1
+                && heuristicLimitedResult.getGeneratedColumns() == 0
+                && heuristicLimitedResult.getHeuristicGeneratedColumns() > 0
+                && !heuristicLimitedResult.isLowerBoundProven();
+
+        int failures = 0;
+        if (!directPassValid) {
+            System.out.printf("[FAIL] two-level direct pricing: oracle=%d/%d "
+                            + "heuristic=%s/%s/exhaustive=%b routes=%s "
+                            + "arcs=%d/%d,%d/%d rejected=%d exact=%s/%s routes=%s%n",
+                    negativeOracleRoutes, allRoutes.size(), heuristic.getPricingPass(),
+                    heuristic.getTermination(), heuristic.isExhaustive(),
+                    heuristic.getRoutes().stream()
+                            .map(route -> Arrays.toString(route.nodes)).toList(),
+                    heuristicStats.getHeuristicForwardRetainedArcs(),
+                    heuristicStats.getHeuristicForwardCandidateArcs(),
+                    heuristicStats.getHeuristicBackwardRetainedArcs(),
+                    heuristicStats.getHeuristicBackwardCandidateArcs(),
+                    heuristicStats.getHeuristicForwardMaskRejected()
+                        + heuristicStats.getHeuristicBackwardMaskRejected(),
+                    exact.getPricingPass(), exact.getTermination(),
+                    exact.getRoutes().stream()
+                            .map(route -> Arrays.toString(route.nodes)).toList());
+            failures++;
+        }
+        if (!cgFallbackValid) {
+            System.out.printf("[FAIL] two-level CG fallback: exactOnly=%s/%.9f/%.9f "
+                            + "twoLevel=%s/%.9f/%.9f versions=%d/%d "
+                            + "calls=%d+%d generated=%d+%d duplicateH=%d pair=%b "
+                            + "aggregate=%s/%s%n",
+                    exactOnlyResult.getStatus(), exactOnlyResult.getObjectiveValue(),
+                    exactOnlyResult.getLowerBoundValue(), twoLevelResult.getStatus(),
+                    twoLevelResult.getObjectiveValue(), twoLevelResult.getLowerBoundValue(),
+                    twoLevelResult.getModelVersion(), twoLevelResult.getSolvedVersion(),
+                    twoLevelResult.getPricingCalls(),
+                    twoLevelResult.getHeuristicPricingCalls(),
+                    exactAggregate.getGeneratedColumns(),
+                    twoLevelResult.getHeuristicGeneratedColumns(),
+                    twoLevelResult.getHeuristicDuplicateColumns(), pairInserted,
+                    exactOnlyAggregateViolation, twoLevelAggregateViolation);
+            failures++;
+        }
+        if (!snapshotsInvalidatedAfterInsertion) {
+            System.out.printf("[FAIL] two-level pricing snapshot invalidation: exact=%s "
+                            + "versions=%d/%d last=%s heuristic=%s versions=%d/%d "
+                            + "last=%s/%s calls=%d+%d generated=%d+%d%n",
+                    exactLimitedResult.getStatus(), exactLimitedResult.getModelVersion(),
+                    exactLimitedResult.getSolvedVersion(),
+                    exactLimitedResult.getLastPricingResult(),
+                    heuristicLimitedResult.getStatus(), heuristicLimitedResult.getModelVersion(),
+                    heuristicLimitedResult.getSolvedVersion(),
+                    heuristicLimitedResult.getLastPricingResult(),
+                    heuristicLimitedResult.getLastHeuristicPricingResult(),
+                    heuristicLimitedResult.getPricingCalls(),
+                    heuristicLimitedResult.getHeuristicPricingCalls(),
+                    heuristicLimitedResult.getGeneratedColumns(),
+                    heuristicLimitedResult.getHeuristicGeneratedColumns());
+            failures++;
+        }
+        if (failures == 0) {
+            System.out.printf("[OK] two-level pricing fallback: K=0 retained=%d/%d,%d/%d "
+                            + "rejected=%d; exact recovered unique rc=-1 pair; "
+                            + "CG objective=%.1f exactCalls=%d heuristicCalls=%d; "
+                            + "stale snapshots cleared after insertions%n",
+                    heuristicStats.getHeuristicForwardRetainedArcs(),
+                    heuristicStats.getHeuristicForwardCandidateArcs(),
+                    heuristicStats.getHeuristicBackwardRetainedArcs(),
+                    heuristicStats.getHeuristicBackwardCandidateArcs(),
+                    heuristicStats.getHeuristicForwardMaskRejected()
+                        + heuristicStats.getHeuristicBackwardMaskRejected(),
+                    twoLevelResult.getObjectiveValue(), twoLevelResult.getPricingCalls(),
+                    twoLevelResult.getHeuristicPricingCalls());
         }
         return failures;
     }

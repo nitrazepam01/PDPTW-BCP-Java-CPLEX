@@ -56,6 +56,8 @@ public class ColumnGenerationSolver {
     private boolean useNGRoutes;
     private int ngKSize;
     private boolean enableBranching;
+    private boolean enableHeuristicPricing;
+    private int heuristicArcLimit;
 
     public enum CGStatus {
         PRICING_COMPLETE,
@@ -88,6 +90,9 @@ public class ColumnGenerationSolver {
         this.useNGRoutes = true;    // NG relaxation (Section 4.1) for tractability
         this.ngKSize = 6;
         this.enableBranching = false;
+        this.enableHeuristicPricing = Boolean.getBoolean("pdp.pricing.heuristic.enabled");
+        this.heuristicArcLimit = Integer.getInteger(
+                "pdp.pricing.heuristic.maxArcsPerNode", 8);
         this.branchingRules = new ArrayList<>();
 
         initializeColumns();
@@ -115,6 +120,12 @@ public class ColumnGenerationSolver {
     public void setUseNGRoutes(boolean val) { this.useNGRoutes = val; }
 
     public void setNgKSize(int k) { this.ngKSize = k; }
+
+    public void setEnableHeuristicPricing(boolean val) { this.enableHeuristicPricing = val; }
+
+    public void setHeuristicArcLimit(int limit) {
+        this.heuristicArcLimit = Math.max(0, limit);
+    }
 
     public void setBranchingRules(List<BranchingRule> rules) {
         this.branchingRules = rules != null ? new ArrayList<>(rules) : new ArrayList<>();
@@ -195,6 +206,10 @@ public class ColumnGenerationSolver {
         InfeasibilityProof infeasibilityProof = InfeasibilityProof.NONE;
         String terminationDetail = "";
         BidirectionalLabelingSolver.PricingResult lastPricingResult = null;
+        BidirectionalLabelingSolver.PricingResult lastHeuristicPricingResult = null;
+        int heuristicPricingCalls = 0;
+        int heuristicGeneratedColumns = 0;
+        int heuristicDuplicateColumns = 0;
 
         // Configure NG-route manager.  The NG relaxation only helps on large
         // instances: when numRequests is small (<= 2*ngKSize) the neighbourhood
@@ -231,6 +246,9 @@ public class ColumnGenerationSolver {
                 break;
             }
             boolean phaseOneIteration = master.isPhaseOneActive();
+            // Pricing snapshots certify one exact solved RMP version only.
+            lastPricingResult = null;
+            lastHeuristicPricingResult = null;
 
             // === Step 2: Separate cuts from this exact RMP version ===
             if (enableCuts && cutManager != null && !phaseOneIteration) {
@@ -282,9 +300,52 @@ public class ColumnGenerationSolver {
             pricingSolver.setBranchingDuals(master.getBranchDuals());
             pricingSolver.setCuts(master.getActiveCuts());
 
-            // === Step 4: Solve pricing subproblem ===
+            // === Step 4a: Heuristic arc-reduced pricing (column generation only) ===
+            if (enableHeuristicPricing && !phaseOneIteration) {
+                int heuristicAuditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+                lastHeuristicPricingResult = pricingSolver.solvePricing(
+                        BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED,
+                        master.getSolvedVersion(), heuristicArcLimit);
+                heuristicPricingCalls++;
+                if (BidirectionalLabelingSolver.auditMismatchCount > heuristicAuditBefore) {
+                    status = CGStatus.NUMERICAL_ERROR;
+                    terminationDetail = "Reduced-cost audit mismatch occurred during heuristic pricing";
+                    System.err.printf("  [CG] heuristic pricing audit failed: %d new mismatch(es)%n",
+                            BidirectionalLabelingSolver.auditMismatchCount - heuristicAuditBefore);
+                    break;
+                }
+                PricingInsertion heuristicInsertion = insertPricingRoutes(
+                        lastHeuristicPricingResult);
+                heuristicGeneratedColumns += heuristicInsertion.inserted();
+                heuristicDuplicateColumns += heuristicInsertion.duplicates();
+                BidirectionalLabelingSolver.PricingStats heuristicStats =
+                        lastHeuristicPricingResult.getStats();
+                System.out.printf("  CG Iter %d: phase=II RMP=%.4f, pass=%s strategy=%s "
+                                + "pricing=%s exhaustive=%b arcs=%d/%d,%d/%d routes=%d "
+                                + "inserted=%d duplicates=%d (columns=%d, model=%d/%d)%n",
+                        iterationCount, rmpValue,
+                        lastHeuristicPricingResult.getPricingPass(),
+                        heuristicStats.getPricingStrategy(),
+                        lastHeuristicPricingResult.getTermination(),
+                        lastHeuristicPricingResult.isExhaustive(),
+                        heuristicStats.getHeuristicForwardRetainedArcs(),
+                        heuristicStats.getHeuristicForwardCandidateArcs(),
+                        heuristicStats.getHeuristicBackwardRetainedArcs(),
+                        heuristicStats.getHeuristicBackwardCandidateArcs(),
+                        lastHeuristicPricingResult.getRoutes().size(),
+                        heuristicInsertion.inserted(), heuristicInsertion.duplicates(),
+                        columns.size(), master.getModelVersion(), master.getSolvedVersion());
+                if (heuristicInsertion.inserted() > 0) {
+                    lastHeuristicPricingResult = null;
+                    continue;
+                }
+            }
+
+            // === Step 4b: Unrestricted exact pricing and proof state ===
             int auditMismatchBefore = BidirectionalLabelingSolver.auditMismatchCount;
-            lastPricingResult = pricingSolver.solvePricing();
+            lastPricingResult = pricingSolver.solvePricing(
+                    BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED,
+                    master.getSolvedVersion(), 0);
             pricingCallCount++;
             pricingAggregate.recordPricing(lastPricingResult, phaseOneIteration);
             if (BidirectionalLabelingSolver.auditMismatchCount > auditMismatchBefore) {
@@ -296,25 +357,16 @@ public class ColumnGenerationSolver {
             }
 
             // === Step 5: Add only genuinely new negative reduced cost columns ===
-            int insertedColumns = 0;
-            int duplicateColumns = 0;
-            for (BidirectionalLabelingSolver.PricingRoute route : lastPricingResult.getRoutes()) {
-                if (route.reducedCost
-                        < -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE) {
-                    Column col = new Column(nextColumnId, route.nodes, route.cost,
-                            route.reducedCost, instance);
-                    if (addExistingColumn(col)) {
-                        insertedColumns++;
-                    } else {
-                        duplicateColumns++;
-                    }
-                }
-            }
+            PricingInsertion exactInsertion = insertPricingRoutes(lastPricingResult);
+            int insertedColumns = exactInsertion.inserted();
+            int duplicateColumns = exactInsertion.duplicates();
             pricingAggregate.recordColumns(insertedColumns, duplicateColumns);
 
-            System.out.printf("  CG Iter %d: phase=%s RMP=%.4f, strategy=%s pricing=%s exhaustive=%b "
+            System.out.printf("  CG Iter %d: phase=%s RMP=%.4f, pass=%s strategy=%s "
+                            + "pricing=%s exhaustive=%b "
                             + "routes=%d inserted=%d duplicates=%d (columns=%d, model=%d/%d)%n",
                     iterationCount, phaseOneIteration ? "I" : "II", rmpValue,
+                    lastPricingResult.getPricingPass(),
                     lastPricingResult.getStats().getPricingStrategy(),
                     lastPricingResult.getTermination(),
                     lastPricingResult.isExhaustive(), lastPricingResult.getRoutes().size(),
@@ -322,6 +374,8 @@ public class ColumnGenerationSolver {
                     master.getModelVersion(), master.getSolvedVersion());
 
             if (insertedColumns > 0) {
+                lastPricingResult = null;
+                lastHeuristicPricingResult = null;
                 continue;
             }
 
@@ -344,7 +398,10 @@ public class ColumnGenerationSolver {
                     double phaseOneLowerBound = master.getPhaseOneObjective()
                             - instance.getNumVehicles()
                             * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
-                    if (canCertifyPricing() && phaseOneLowerBound > ARTIFICIAL_TOL) {
+                    if (canCertifyPricing()
+                            && isCurrentExactPricingCertificate(
+                                    lastPricingResult, master.getSolvedVersion())
+                            && phaseOneLowerBound > ARTIFICIAL_TOL) {
                         status = CGStatus.RMP_INFEASIBLE;
                         infeasibilityProof = InfeasibilityProof.EXHAUSTIVE_PHASE_ONE;
                         terminationDetail = String.format(Locale.ROOT,
@@ -420,6 +477,8 @@ public class ColumnGenerationSolver {
                 positiveBranchArtificialRows, positiveBranchArtificialMass);
         boolean lowerBoundProven = canCertifyPricing()
                 && status == CGStatus.PRICING_COMPLETE
+                && isCurrentExactPricingCertificate(lastPricingResult, solvedVersion)
+                && modelVersion == solvedVersion
                 && positiveArtificialMass <= ARTIFICIAL_TOL
                 && positiveRobustArtificialMass <= ARTIFICIAL_TOL
                 && positiveBranchArtificialMass <= ARTIFICIAL_TOL;
@@ -451,9 +510,11 @@ public class ColumnGenerationSolver {
                 duals,
                 cutManager,
                 pricingCallCount,
+                heuristicPricingCalls,
                 status,
                 terminationDetail,
                 lastPricingResult,
+                lastHeuristicPricingResult,
                 modelVersion,
                 solvedVersion,
                 positiveArtificialColumns,
@@ -470,9 +531,38 @@ public class ColumnGenerationSolver {
                 activeRobustRows,
                 activeBranchingRules,
                 pricingAggregate.snapshot(ngManager != null, enableCuts,
-                        activeCuts.size(), activeRobustRows.size())
+                        activeCuts.size(), activeRobustRows.size()),
+                heuristicGeneratedColumns,
+                heuristicDuplicateColumns
         );
     }
+
+    private PricingInsertion insertPricingRoutes(
+            BidirectionalLabelingSolver.PricingResult result) {
+        int inserted = 0;
+        int duplicates = 0;
+        if (result == null) return new PricingInsertion(0, 0);
+        for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+            if (route.reducedCost
+                    >= -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE) continue;
+            Column col = new Column(nextColumnId, route.nodes, route.cost,
+                    route.reducedCost, instance);
+            if (addExistingColumn(col)) inserted++;
+            else duplicates++;
+        }
+        return new PricingInsertion(inserted, duplicates);
+    }
+
+    private static boolean isCurrentExactPricingCertificate(
+            BidirectionalLabelingSolver.PricingResult result, long solvedVersion) {
+        return result != null
+                && result.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED
+                && result.isExhaustive()
+                && result.getPricingContextVersion() == solvedVersion;
+    }
+
+    private record PricingInsertion(int inserted, int duplicates) {}
 
     /**
      * Separate violated SR cuts from the current fractional solution.
@@ -928,9 +1018,11 @@ public class ColumnGenerationSolver {
         private final double[] dualPrices;
         private final CutManager cutManager;
         private final int pricingCalls;
+        private final int heuristicPricingCalls;
         private final CGStatus status;
         private final String terminationDetail;
         private final BidirectionalLabelingSolver.PricingResult lastPricingResult;
+        private final BidirectionalLabelingSolver.PricingResult lastHeuristicPricingResult;
         private final long modelVersion;
         private final long solvedVersion;
         private final int positiveArtificialColumns;
@@ -947,12 +1039,16 @@ public class ColumnGenerationSolver {
         private final List<CutManager.RobustRow> activeRobustRows;
         private final List<BranchingRule> activeBranchingRules;
         private final PricingAggregate pricingAggregate;
+        private final int heuristicGeneratedColumns;
+        private final int heuristicDuplicateColumns;
 
         public CGResult(double obj, int iter, double time,
                         List<Column> cols, double[] sol,
                         double[] duals, CutManager cm, int pricingCalls,
+                        int heuristicPricingCalls,
                         CGStatus status, String terminationDetail,
                         BidirectionalLabelingSolver.PricingResult lastPricingResult,
+                        BidirectionalLabelingSolver.PricingResult lastHeuristicPricingResult,
                         long modelVersion, long solvedVersion,
                         int positiveArtificialColumns, double positiveArtificialMass,
                         int positiveRobustArtificialRows, double positiveRobustArtificialMass,
@@ -962,7 +1058,8 @@ public class ColumnGenerationSolver {
                         int numConstraints, List<SubsetRowCut> activeCuts,
                         List<CutManager.RobustRow> activeRobustRows,
                         List<BranchingRule> activeBranchingRules,
-                        PricingAggregate pricingAggregate) {
+                        PricingAggregate pricingAggregate,
+                        int heuristicGeneratedColumns, int heuristicDuplicateColumns) {
             this.objectiveValue = obj;
             this.iterations = iter;
             this.solveTime = time;
@@ -971,9 +1068,11 @@ public class ColumnGenerationSolver {
             this.dualPrices = duals != null ? duals.clone() : new double[0];
             this.cutManager = cm;
             this.pricingCalls = pricingCalls;
+            this.heuristicPricingCalls = heuristicPricingCalls;
             this.status = status;
             this.terminationDetail = terminationDetail;
             this.lastPricingResult = lastPricingResult;
+            this.lastHeuristicPricingResult = lastHeuristicPricingResult;
             this.modelVersion = modelVersion;
             this.solvedVersion = solvedVersion;
             this.positiveArtificialColumns = positiveArtificialColumns;
@@ -994,6 +1093,8 @@ public class ColumnGenerationSolver {
                     new ArrayList<>(activeBranchingRules));
             this.pricingAggregate = pricingAggregate == null
                     ? PricingAggregate.empty() : pricingAggregate;
+            this.heuristicGeneratedColumns = Math.max(0, heuristicGeneratedColumns);
+            this.heuristicDuplicateColumns = Math.max(0, heuristicDuplicateColumns);
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -1004,10 +1105,14 @@ public class ColumnGenerationSolver {
         public double[] getDualPrices() { return dualPrices.clone(); }
         public CutManager getCutManager() { return cutManager; }
         public int getPricingCalls() { return pricingCalls; }
+        public int getHeuristicPricingCalls() { return heuristicPricingCalls; }
         public CGStatus getStatus() { return status; }
         public String getTerminationDetail() { return terminationDetail; }
         public BidirectionalLabelingSolver.PricingResult getLastPricingResult() {
             return lastPricingResult;
+        }
+        public BidirectionalLabelingSolver.PricingResult getLastHeuristicPricingResult() {
+            return lastHeuristicPricingResult;
         }
         public long getModelVersion() { return modelVersion; }
         public long getSolvedVersion() { return solvedVersion; }
@@ -1037,5 +1142,10 @@ public class ColumnGenerationSolver {
         public PricingAggregate getPricingAggregate() { return pricingAggregate; }
         public long getGeneratedColumns() { return pricingAggregate.getGeneratedColumns(); }
         public long getDuplicateColumns() { return pricingAggregate.getDuplicateColumns(); }
+        public int getHeuristicGeneratedColumns() { return heuristicGeneratedColumns; }
+        public int getHeuristicDuplicateColumns() { return heuristicDuplicateColumns; }
+        public long getTotalGeneratedColumns() {
+            return pricingAggregate.getGeneratedColumns() + heuristicGeneratedColumns;
+        }
     }
 }
