@@ -33,7 +33,7 @@
 
 1. elementary strong/weak dominance、tiny exhaustive oracle、forward-only、backward-only
    与 static half-way 的 `SS`/`SW` 策略已完成交叉验证；dynamic `SS`/`SW` 也已在同一
-   solver 中实现并通过 336 次 tiny pricing 回归。
+   solver 中实现并通过 420 次 tiny pricing 回归。
 2. static half-way 和 dynamic half-way 已接入；dynamic 使用 Tilk et al. (2017) 的
    queue/bound 更新规则。最终 merge 的中点过滤已完成单调边界审计和专项路线 oracle；
    当前 immediate dominance 的触发时机与论文批量 dominance 统计不同，因此动态标签数
@@ -56,7 +56,7 @@
    cap=60 下的 K3+C5 真实 SR separation/child inheritance 证书。后者通过 chordless C5
    保证加 cut 后根仍为 4.5 车辆分数解，不依赖人为压制第二条 cut；仍缺默认 cap 下更深、
    多 cut 或更大实例的 active-cut 树，以及论文全量实验表。
-7. `Verify --tiny-oracle` 已用 4 个内存实例、48 组 dual 和 7 种策略独立校验
+7. `Verify --tiny-oracle` 已用 5 个内存实例、60 组 dual 和 7 种策略独立校验
    elementary pricing；incomplete 文件运行仍标为 `LIMITED` 并非 PASS。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
 
@@ -668,15 +668,15 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | 论文要求 | 当前实现 | 判定 | 主要修改位置 | 必须提供的证据 |
 |---|---|---|---|---|
 | set covering RMP + fleet row | 已实现 | 基本一致 | `MasterProblem` | tiny RMP primal/dual 对照 |
-| pricing 找负列或证明不存在 | elementary exact mode 已有显式证书 | 已完成基础闭环 | `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | 48 组 fixed-dual tiny oracle |
+| pricing 找负列或证明不存在 | elementary exact mode 已有显式证书 | 已完成基础闭环 | `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | 60 组 fixed-dual tiny oracle |
 | 前向 `alpha=1` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
 | 后向 `alpha=0` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
 | 前向 DTI / 后向 PTI | robust dual 后分别构造修复矩阵 | 已实现基础闭环 | pricing 成本构造 | 自动 DTI/PTI 全弧检查 |
 | strong/weak dominance | strong 为 completed/open 子集；weak 为 completed 子集、open 相等 | 已实现 | `Label.dominates` | dominance 合同与 exhaustive pricing |
-| bounded bidirectional labeling | static/dynamic SS/SW 已实现，FULL/单向作为基线 | 基础实现完成 | `BidirectionalLabelingSolver` | 336 次 tiny pricing + n=12 对照 |
+| bounded bidirectional labeling | static/dynamic SS/SW 已实现，FULL/单向作为基线 | 基础实现完成 | `BidirectionalLabelingSolver` | 420 次 tiny pricing + n=12 对照 |
 | static half-way | `h=(a0+b_end)/2`，跨界标签保留不扩展 | 已实现 SS/SW | `BidirectionalLabelingSolver`, `Verify` | 两策略均通过等号、pickup/delivery merge、early end 测试 |
-| dynamic half-way | `BIDIRECTIONAL_DYNAMIC` / `_SW` 已实现 | 最终中点 merge 已完成单调边界审计；统计口径仍待论文级复现 | `BidirectionalLabelingSolver`, `SolverConfig`, `Verify` | 336 次 tiny pricing、动态边界合同、唯一负 RC 非仓库 merge 证书、AA30_12 对照 |
-| merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 48 组 dual x 7 策略 exhaustive test |
+| dynamic half-way | `BIDIRECTIONAL_DYNAMIC` / `_SW` 已实现 | 最终中点 merge 已完成单调边界审计；统计口径仍待论文级复现 | `BidirectionalLabelingSolver`, `SolverConfig`, `Verify` | 420 次 tiny pricing、动态边界合同、唯一负 RC 非仓库 merge 证书、AA30_12 对照 |
+| merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 60 组 dual x 7 策略 exhaustive test |
 | merge reduced cost (5) | 请求、SR 和 robust repair 修正已实现 | 基本一致 | `mergeCorrection` | 701 条基线路线 + robust contract direct audit |
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
 | SR tailored dominance | Jepsen Proposition 6 residue/slack；elementary 默认启用，NG 回退 conservative | 已实现并有双模式 oracle | `Label.dominates`, pricing stats/config | 3 dual x 7 strategies x 2 modes；exact min RC、FULL route set、17 条被支配路线删除、双 backend |
@@ -716,7 +716,7 @@ Phase 2 已完成以下修复与验证：
 - SR 在 elementary 模式使用 tailored dominance；experimental NG 状态仍采用保守相等，
   且 NG pricing 强制使用 conservative SR mode。
 - 被支配标签标记为 inactive，queue poll 时不再扩展。
-- 固定 strong/weak dominance 反例和 48 组 dual x 5 策略 exhaustive pricing 全部通过。
+- 固定 strong/weak/duration dominance 反例和 60 组 dual x 7 策略 exhaustive pricing 全部通过。
 
 ### 7.2 pricing 完成性状态（Phase 1 已实现）
 
@@ -856,9 +856,9 @@ Phase 1 后 `Verify` 检查：
 
 `Verify --tiny-oracle` 现已检查：
 
-- 4 个 `n <= 4` 内存实例的全部 elementary feasible routes。
-- 48 组固定 dual x 5 种策略的 oracle 最小约化成本与 labeling 结果。
-- 548 条返回路线的可行性、原始成本、约化成本和重复情况。
+- 5 个 `n <= 4` 内存实例的全部 elementary feasible routes。
+- 60 组固定 dual x 7 种策略的 oracle 最小约化成本与 labeling 结果。
+- 743 条返回路线的可行性、原始成本、约化成本和重复情况。
 - duration-only binding 与 backward duration-slack 反例，锁定完整路线统一复查
   `maxRouteDuration`，且不能把终点调度 slack 误作实际路线时长。
 - 容差反例：真实最小约化成本位于 `[-1e-6,0)` 时，pricing 可按合同不返回该列。
@@ -1129,10 +1129,11 @@ wide 3-request:              111 feasible routes
 tight 4-request:              15 feasible routes
 duration 2-request:            1 feasible route
 backward duration-slack:       1 feasible route
-fixed dual cases:             48 / 48 passed
+backward duration-dominance:   3 feasible routes
+fixed dual cases:             60 / 60 passed
 pricing strategies:            7
-pricing runs:                336, 0 failures
-returned routes:             701 audited
+pricing runs:                420, 0 failures
+returned routes:             743 audited
 full-master obj:     18.000000000
 seven-strategy CG:   18.000000000
 certified LB:        17.999997000
@@ -1221,7 +1222,7 @@ forward/backward processed labels
 STATIC、DYNAMIC 与单向基线已完成证据：
 
 ```text
-tiny fixed duals: 48 cases x 7 strategies = 336 pricing runs, 0 failures
+tiny fixed duals: 60 cases x 7 strategies = 420 pricing runs, 0 failures
 dynamic contracts: 1066 direction selections, 130 ties, 422 boundary updates,
                    323 retained boundary labels
 boundary cases:   SS/SW 均通过 forward t==h、backward latest==h、pickup merge、
@@ -2349,7 +2350,7 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | 模块 | 当前状态 | 证据 | 不能声称 |
 |---|---|---|---|
 | 基础 RMP/CG | 严格词典序 Phase-I/II、显式 status/modelVersion/三类 artificial 门控 | build、tiny CG/Phase-I certificate | 所有大实例都 exact |
-| 七种 pricing | FULL、STATIC-SS/SW、DYNAMIC-SS/SW、FORWARD、BACKWARD | 48 dual x 7 strategies = 336 runs, 0 failures | 论文完整 workload 统计 |
+| 七种 pricing | FULL、STATIC-SS/SW、DYNAMIC-SS/SW、FORWARD、BACKWARD | 60 dual x 7 strategies = 420 runs, 0 failures | 论文完整 workload 统计 |
 | dynamic final merge | 最终 `H=(H_F+H_B)/2` 用于论文 forward-candidate test | 单调边界证明 + 3-route 专项 oracle；唯一负 RC 路线只能在 `H=15` 后的 delivery 合并 | 任意规模的性能统计 |
 | DTI/PTI | forward/backward repair 和 merge correction | tiny direct RC audit | 新 row family 仍需逐类 pricing-dual 审计 |
 | SR | l=2、三请求、cap=60、parity/merge、tailored dominance；NG 回退 conservative | 双模式 overlapping-SR oracle + direct label contract | 论文完整 workload 统计 |
@@ -2618,7 +2619,7 @@ fidelity，应在现有 `BranchAndPrice` 内补一个有限 label-setting/route-
 #### 17.8.5 已有证据与边界
 
 - `build.bat`：通过。
-- `verify.bat --tiny-oracle`：`48 dual cases x 7 strategies = 336 pricing runs, 0 failure(s)`。
+- `verify.bat --tiny-oracle`：`60 dual cases x 7 strategies = 420 pricing runs, 0 failure(s)`。
 - branching row contract：floor/ceil、directed coefficient、Master 行布局、pricing dual、DTI repair 全部通过。
 - branching CG contract：带 `SET_OUTFLOW` rule 的 elementary CG node 返回 `LP_OPTIMAL`，
   positive artificial mass 为 0，且 direct reduced-cost audit 无新增 mismatch。
@@ -2726,8 +2727,8 @@ src/main/java/pdp/Verify.java
 
 | 事实 | 证据 | 当前可以声称什么 |
 |---|---|---|
-| 项目可编译 | `cmd /c .\\build.bat` 返回 `Build done.` | Java 源码和已有依赖在当前环境可编译 |
-| 7 种 pricing tiny 等价 | `cmd /c .\\verify.bat --tiny-oracle` | 48 个 dual case、7 种策略、336 次运行、0 failure |
+| 项目可编译 | `& .\\build.bat` 返回 `Build done.` | Java 源码和已有依赖在当前环境可编译 |
+| 7 种 pricing tiny 等价 | `& .\\verify.bat --tiny-oracle` | 60 个 dual case、7 种策略、420 次运行、0 failure |
 | dynamic final merge | 同一 tiny oracle 的 `dynamic final-merge certificate` | 3-route oracle；唯一负 RC 路线 `rc=-0.1`，最终 `H=15`、末 delivery=16，DYNAMIC-SS/SW 只能经非仓库 merge 找到 |
 | fallback LP 后端 | `java -cp target\\classes pdp.Verify --tiny-oracle` 与 `--tiny-bp` | 不加载 CPLEX jar 时，同一 Phase-I/active-row/tree suite 均通过 |
 | SR/robust/2-path 接线 | 同一 tiny oracle 的 contract 行 | 行系数、sense、dual sign、Phase-I、DTI/PTI、merge repair 的小规模不变量成立 |
@@ -2867,12 +2868,12 @@ robust separation 本身仍是 deterministic heuristic；“行有效”与“�
 Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
 git status --short --branch
 git diff --check
-cmd /c .\build.bat
-cmd /c .\verify.bat --tiny-oracle
-cmd /c .\verify.bat --tiny-bp
+& .\build.bat
+& .\verify.bat --tiny-oracle
+& .\verify.bat --tiny-bp
 java -cp target\classes pdp.Verify --tiny-oracle
 java -cp target\classes pdp.Verify --tiny-bp
-cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nocuts --nong --pricing=dynamic
+& .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nocuts --nong --pricing=dynamic
 git diff --stat
 git add -- <本轮明确修改的文件>
 git diff --cached --check
@@ -2916,7 +2917,7 @@ tree 和 dynamic final-boundary route certificate 已复现；默认 cut 配置�
 ```text
 project: G:\optbp\PDPTW20260528\PDPTW20260528
 branch: codex/pdptw-paper-reproduction
-implementation checkpoint: 3fb6bc8 feat: expose branch-and-price experiment statistics
+implementation checkpoint: b1c5207 fix: preserve duration-feasible backward suffixes
 paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
 forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
 paper scope: main paper PDF and papers already supplied in paper_required/ only
@@ -2960,14 +2961,16 @@ README.md
     时，才能声称 integer optimal；
 12. 实验统计比较的是 labeling strategies，而不是只比较最终路线可行性。
 
-当前项目已经实现了 1-10 的主体接线；第 11 项已经有 vehicle-count、preloaded active-row、
+当前项目已经实现了 1-10 的主体接线；最大路线时长不再只在完整路线 merge 后重放，
+backward label 已维护精确 suffix arrival function 并把它纳入 dominance。第 11 项已经有 vehicle-count、preloaded active-row、
 default-cap K3+C5 真实 separation/child inheritance 和 SET_OUTFLOW -> vehicle-count 等 tiny
 tree 代表性闭环，但尚不能外推到更深/多 cut、任意规模和所有大实例节点。第 12 项的 node/tree
 统计管线、固定 schema 和代表性实例输出已经闭合，但论文全量 strategy/workload 表尚未批量
 复现。SR tailored dominance 已按 Jepsen Proposition 6 在 elementary 模式闭合。未知 robust
 row 的 exact gate 已 fail closed：validity 与 pricing-dual capability 必须分别认证。当前最危险
-的剩余缺口转为：默认 cut 配置下的更广 fractional tree、新 row family 的 validity 证明，
-以及如何在不把 tiny/n=12/n=14/n=16 外推为论文全量结论的前提下复现原文实验表。
+的剩余缺口转为：arc-reduced heuristic pricer、论文 Table 3 使用的 heuristic dominance、
+大规模 SR separation、默认 cut 配置下的更广 fractional tree、新 row family 的 validity
+证明，以及如何在不把 tiny/n=12/n=14/n=16 外推为论文全量结论的前提下复现原文实验表。
 
 ### 18.2 当前可声称事实
 
@@ -2975,13 +2978,13 @@ row 的 exact gate 已 fail closed：validity 与 pricing-dual capability 必须
 
 ```powershell
 Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
-cmd /c .\build.bat
-cmd /c .\verify.bat --tiny-oracle
-cmd /c .\verify.bat --tiny-bp
+& .\build.bat
+& .\verify.bat --tiny-oracle
+& .\verify.bat --tiny-bp
 java -cp target\classes pdp.Verify --tiny-oracle
 java -cp target\classes pdp.Verify --tiny-bp
-cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
-cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
+& .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
+& .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
 ```
 
 当前结果：
@@ -2989,7 +2992,8 @@ cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
 | 命令/场景 | 当前结果 | 说明 |
 |---|---|---|
 | build | `Build done.` | 编译通过 |
-| `--tiny-oracle` | 48 dual cases x 7 strategies = 336 pricing runs, 0 failures | 基础 pricing、SR、robust、branch、DTI/PTI、merge 小规模合同通过 |
+| `--tiny-oracle` | 60 dual cases x 7 strategies = 420 pricing runs, 0 failures | 基础 pricing、SR、robust、branch、DTI/PTI、merge 和 backward duration dominance 小规模合同通过 |
+| backward duration dominance | unsafe cost-42 route 因等待在 145 结束，超过 maxDuration=110；cost-44 route 在 105 结束且为唯一负列 | 七种策略均保留 `[0,3,4,1,2,5]`，CPLEX/fallback 同时通过；证明 suffix arrival function 进入 backward dominance |
 | fallback `--tiny-oracle/--tiny-bp` | `java -cp target\\classes ...` 均为 0 failures / `OPTIMAL` | 两阶段 master、active-row snapshots 和三棵 fractional tree 同时通过自研 LPSolver |
 | cut-aware fixed dual | 4 combined cases x 7 strategies, 0 failures | SR + GE robust + LE robust + SET_OUTFLOW 组合 arithmetic contract |
 | multi-row cut-aware | 3 combined cases x 7 strategies, 0 failures | 2 overlapping SR + 4 GE/LE robust + vehicle-count + 2 SET_OUTFLOW；full baseline route-set 与 exhaustive oracle 一致，其余策略保持 exact min RC |
@@ -3058,7 +3062,7 @@ foreach ($strategy in 'full','static','static-sw','dynamic','dynamic-sw','forwar
 | SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、完整计数 merge correction、residue dominance | 强：3 dual x 7 strategies x 2 modes；双 backend | NG 保持 conservative；不外推非 elementary 证明 |
 | Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation；validity/pricing-dual 双认证；未知 row 默认 fail closed | 强：Phase-I/II blocker、2-path certified factory、等价行保守合并 | separation 仍是 deterministic variant；新 family 需单独 validity 证明 |
 | Static half-way | `BidirectionalLabelingSolver` | time midpoint and merge candidate filter | 中强：tiny boundary cases | paper Table 1/2 统计 |
-| Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向，`H_F` 单调下降、`H_B` 单调上升，最终 midpoint merge | 强：336-run oracle + 唯一负 RC 非仓库 boundary merge | 论文 workload/批量 dominance 统计 |
+| Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向，`H_F` 单调下降、`H_B` 单调上升，最终 midpoint merge | 强：420-run oracle + 唯一负 RC 非仓库 boundary merge | 论文 workload/批量 dominance 统计 |
 | Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
 | Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits + Phase-I proof kind + exact blocker detail | 强：mixed-row + active-row master/child + Phase-I validity/pricing-dual 反例 | 扩大默认 active-cut tree 覆盖 |
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 允许已认证 SR、validity+pricing-dual 双认证 robust、additive branch rows；拒绝 NG/未认证 rows/unsupported branch | 强：full-master、n=12 60-SR root、fractional cut-aware child、Phase-I/II fail-closed | 新 row family 逐类证明 validity |
@@ -3066,6 +3070,41 @@ foreach ($strategy in 'full','static','static-sw','dynamic','dynamic-sw','forwar
 | B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：三棵 `--tiny-bp` tree + n=12/n=14 | 维持 validator 回归并累计统计 |
 | B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；每个实际 CG 节点保存不可变 NodeRunStats，整树累计 PricingAggregate | 强：四类 tiny tree（含 default-cap K3+C5 真实 separation）node-sum/tree invariants + n=12/n=14/n=16 rows | 默认 cap 下更深、多 cut 或更大非整数 active-cut tree |
 | Experiment tables | `PricingAggregate`, `NodeRunStats`, `ExperimentStatsRow` | LP 输出 node/tree 两行；B&P 输出每个 CG node + tree；64-key `PAPER_STATS` 固定 schema | 强：双 backend tiny contract + n=12/n=14/n=16 实际输出 | 尚未批量复现论文全部 strategy/workload 表 |
+
+#### 18.3.1 论文逐页复审后的真实剩余实现队列
+
+本表只记录会改变“论文算法是否已经实现”的事项，不把单纯代码美化、全量跑表或
+未来研究方向混入 correctness 队列。来源以主论文期刊页码为主，robust separation 和
+branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
+
+| 优先级 | 论文来源与要求 | 当前源码事实 | 尚缺实现 | 必须修改的现有位置 | 验收证据 |
+|---|---|---|---|---|---|
+| 已关闭 P0 | PDPTW pricing 的时间资源必须在标签支配前保持可延伸性 | 旧实现 backward label 只有 latest-time，最大路线时长只在 merge 后重放 | `b1c5207` 已加入 `F(t)=max(t+a,b)` 的 exact suffix arrival function；只有 `a,b` 同时不劣才允许 backward dominance | `Label`, `ResourceExtensionFunction`, `BidirectionalLabelingSolver`, `Verify` | cost-42 路线结束于145并超时；cost-44 路线结束于105且为唯一负列；7策略、CPLEX/fallback、完整路线 oracle 全通过 |
+| P1 | 主论文期刊526 Computational setup：heuristic pricer 使用 arc-reduced networks，最终仍需 exact pricing 收口 | 当前只有静态 `PDPTWInstance.isFeasibleArc`，没有按当前 dual 缩减网络的 heuristic pass | 增加 heuristic arc mask、启发式 pricing 结果状态和“无新列后强制 exact rerun”；heuristic pass 永远不能给 lower bound | 优先放入 `BidirectionalLabelingSolver` 和 `ColumnGenerationSolver`，不得新建平行 pricer | tiny exact route set 不变；故意删掉一条负列时 heuristic 标 limited，exact rerun 找回；n=12 最终 LB 不变并输出两级 workload |
+| P1 | 主论文期刊527：完整 BCP 实验的 heuristic pricing 额外使用忽略 open requests 的 heuristic dominance | `Label` 只有 WEAK/STRONG 和 SR CONSERVATIVE/TAILORED | 新模式只能用于 heuristic pass；exact pass 必须恢复论文强/弱 dominance 与完整 open-state 条件 | `Label.DominanceMode`, `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | 构造 open-set 反例证明 heuristic 可删 label，但最终 exact pass 找回最小 RC；任何仅 heuristic 的节点不得 `LP_OPTIMAL` |
+| P1 | 主论文期刊525：SR 仅取 `l=2, |U|=3` 并直接枚举分离 | `CutManager.separateCuts` 在 `avail.size()>40` 时完全跳过 | 支持全部请求规模；用 route served-mask 预计算 pair/triple activity，避免对每个 triple 重扫全部列 | 只改 `CutManager` 和 `Verify` | n>40 synthetic RMP 能找到已知 violated triple；重复、排序、cap=60 和 n=12 objective 不变 |
+| P1 | 主论文期刊525-526、Ropke 2009 §6.2.2：RCI 后 2-path；2-path 使用带 noise 的 greedy growth、flow>3 停止和 exact feasibility test | RCI/2-path 行、DTI/PTI repair 和 ordered feasibility 已接通；candidate growth 固定 noise=0，状态上限500000 | 明确配置论文随机参数/seed，并把 incomplete feasibility search 保持 fail-closed；不要把确定性 variant 写成原始随机实验 | `CutManager`, `SolverConfig`, `Verify` | 固定 seed 可复跑；同候选的 row validity/arc coefficient/dual repair 不变；状态限额不能产生 cut |
+| P1 | 主论文期刊526 §2.4：先 vehicle-count，再 set-outflow；实验中 cuts 在所有节点分离，RC 系列先 vehicle branch 再 cuts | 数学 branch rows 已闭合；当前树使用 best-bound 和统一 cut 顺序，未复现论文实验控制流 | 增加明确 paper profile：elementary、robust+SR、论文分支优先级、可选 depth-first；不能改变默认工程模式的语义 | `Main`, `PDPTWSolver`, `BranchAndPrice`, `SolverConfig` | 启动日志打印完整 profile；n=12/一个 fractional tiny tree 的 selector、cut order、TreeStatus 可审计 |
+| P1 | exact BCP 的每个 prune/global LB 节点都必须有 exhaustive pricing | tiny 四类树和 root-integral n=12/14/16 已有证书 | 默认 cap 下更深、多 cut 或更大非整数树仍未覆盖；limited child 必须保留 open | `BranchAndPrice`, `Verify` | 至少一棵 depth>=2 且 active cuts>1 的树关闭；每个 prune 节点有 NodeRunStats exact snapshot |
+| P2 | Righini-Salani 2006 HalfWay 规则用 critical-resource 距离避免同一路线多次 join | 当前按 merge candidate 条件生成，再按完整路径字符串去重 | 结果正确性已有 oracle，但生成唯一性机制与来源论文不同；只在 profiling 表明重复 join 成为瓶颈后实现 | `BidirectionalLabelingSolver.finishPricing` | exact 最小 RC、FULL negative route set 不变；merge pairs 和 duplicate join 明确下降 |
+| P2 | 主论文六组 RC/RC+/LL 与反向实例、220-instance Table 3 | 默认目录入口不收集 `*_reverse`，也没有固定论文实例 manifest；会混入 `t_`/probe 文件 | 用户当前只要求1-2个算例，因此不阻塞算法实现；若做论文表，必须增加显式 profile/filter，不能用目录全扫冒充论文矩阵 | `Main.collectInstanceFiles`、现有 CLI；除非老师要求，不新增 manifest 文件 | 同一 profile 精确列出实例数和组名；当前阶段仅保留 n=12 加一个稍大实例 |
+| 非目标 | 主论文结论把 ng-path 列为未来研究，且警告 PDP 非 elementary dominance 异常 | 当前 `NGRouteManager` 仍由 `completed` 永久禁止重访，不是标准 ng-route relaxation | 不得把它计入主论文已复现比例；paper exact profile 必须 `--nong` | `Main`, `ColumnGenerationSolver`, README | n>12 paper profile 的 exact gate 不再被 `ngEffective` 阻断 |
+
+下一轮按以下顺序快速推进，每项仍独立提交：
+
+1. **SR scale-up**：去掉 `avail.size<=40` 的功能断点，用 pair/triple activity 预计算恢复
+   100-request 规模的论文 triple separation；这是当前最小、最明确的算法缺口。
+2. **paper exact profile**：在现有 CLI/配置类内固化 `--bp --nong --robust`、cuts、论文策略、
+   pricing 限额和 branch/cut 顺序的可见配置，避免默认 NG/robust-off 被误当论文 BCP。
+3. **two-level pricing**：arc-reduced heuristic network + heuristic dominance，只负责尽快找列；
+   每个 lower-bound 节点最后必须进入 unrestricted exact pass。
+4. **树级扩大证书**：只选一个 depth>=2、多 active cut 的实例，不跑论文全量算例；保存
+   node/tree `PAPER_STATS`、active-row snapshot、incumbent audit 和 global LB。
+5. **实验对照**：在 n=12 和一个稍大实例上跑六种论文策略；FULL 继续作为诊断基线，
+   但不能混入论文 Table 1 的六策略名称。
+
+每个 Agent 开始前必须先回答：本轮修改关闭上表哪一行、exact/heuristic 边界在哪里、
+哪个命令能证伪错误实现、会修改哪些已有文件。若回答不清楚，不得先写代码。
 
 ### 18.4 当前源码职责边界
 
@@ -3433,13 +3472,13 @@ tree sum。`maxArtificialMass` 是单个 node 的三类人工质量之和的最�
 
 ```powershell
 Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
-cmd /c .\build.bat
-cmd /c .\verify.bat --tiny-oracle
-cmd /c .\verify.bat --tiny-bp
+& .\build.bat
+& .\verify.bat --tiny-oracle
+& .\verify.bat --tiny-bp
 java -cp target\classes pdp.Verify --tiny-oracle
 java -cp target\classes pdp.Verify --tiny-bp
-cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
-cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
+& .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
+& .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
 ```
 
 不要把 n=12/n=14 的 `PAPER_STATS` 时间直接写进论文对比表：它们依赖本机、JVM 和当前
@@ -3481,6 +3520,7 @@ docs: close tailored subset-row reproduction gap
 feat: accumulate paper-style pricing statistics
 feat: expose branch-and-price experiment statistics
 docs: close paper-style experiment statistics gap
+fix: preserve duration-feasible backward suffixes
 ```
 
 每轮只显式暂存本轮文件，禁止 `git add .`。提交前使用 PowerShell 执行：
@@ -3488,9 +3528,9 @@ docs: close paper-style experiment statistics gap
 ```powershell
 git diff --check
 git status --short --branch
-cmd /c .\build.bat
-cmd /c .\verify.bat --tiny-oracle
-cmd /c .\verify.bat --tiny-bp
+& .\build.bat
+& .\verify.bat --tiny-oracle
+& .\verify.bat --tiny-bp
 ```
 
 高风险改动再补 n=12 和 n=14 的 no-cuts/no-NG dynamic B&P；cut-aware 改动补 n=12
@@ -3502,7 +3542,7 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 “完整复现”要求同时满足：
 
 1. 七种 pricing strategy 在代表性 fixed-dual elementary oracle 上得到相同 exact 最小 RC，
-   并覆盖 static/dynamic half-way、SS/SW dominance 和 merge；
+   并覆盖 static/dynamic half-way、SS/SW dominance、merge 和最大路线时长；
 2. SR、robust、branch rows 的 coefficient、sense、dual sign、DTI/PTI repair、merge
    correction 和 Phase-I 状态均有独立合同；
 3. 所有用于 prune 或 global lower bound 的 B&P nodes 都有 exact certificate；
@@ -3513,16 +3553,18 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
    已复现；
 7. README 的差距、证据和限制与当前 HEAD 同步。
 
-当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance 也已在 elementary
-模式闭合。第 3 项已在四类 tiny tree（含真实 SR separation/child inheritance 与
+当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance 和 backward suffix
+arrival-function dominance 已在 elementary 模式闭合。第 3 项已在四类 tiny tree（含真实 SR separation/child inheritance 与
 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14/n=16 上成立，但尚未覆盖
 默认 cut cap 下的任意规模非整数树；第 6 项的实例稳定性已具备，论文策略
-统计基础设施和代表性输出已完成，但论文全量 strategy/workload 矩阵仍未运行。因此现阶段
+统计基础设施和代表性输出已完成，但论文 arc-reduced heuristic pricer、忽略 open-state 的
+heuristic dominance、n>40 SR separation 和全量 strategy/workload 矩阵仍未完成。因此现阶段
 应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
 root-level cut-aware B&P、一个 active-row fractional child tree、一个无 cuts 两层
 SET_OUTFLOW tree、一个 default-cap K3+C5 真实 SR lifecycle、dynamic final-boundary 路线证书、
-elementary SR tailored dominance 和 node/tree `PAPER_STATS` 管线已闭合；默认 cut 配置下
-更广树级证书、新 row family validity 证明和论文全量实验表尚未完成。
+backward duration arrival-function、elementary SR tailored dominance 和 node/tree
+`PAPER_STATS` 管线已闭合；默认 cut 配置下更广树级证书、两级 heuristic/exact pricing、
+大规模 SR separation、新 row family validity 证明和论文实验配置仍未完成。
 
 ## 19. Codenote/优化空间（文档最终章节）
 
@@ -3563,6 +3605,18 @@ elementary SR tailored dominance 和 node/tree `PAPER_STATS` 管线已闭合；�
 15. 深树逐 node 输出 64-key 行会放大 console；可在不改变 `Solution` 内不可变 rows 和
     solution 文件的前提下增加显式 quiet-console 选项。不能默认只输出 tree row，因为这会
     丢失 child-specific Phase-I、cut-family 和 workload 证据。
+16. backward suffix 已有 `F(t)=max(t+a,b)` 两参数资源；merge 性能优化可以先用它做 O(1)
+    duration filter，但在移除完整路径 replay 前必须保留资源值与 replay 的一致性回归，不能
+    为省一次路径扫描重新引入错误支配。
+17. n>40 SR separation 应预计算每对请求和每个已服务 triple 的 fractional activity，再按
+    `pair(a,b)+pair(a,c)+pair(b,c)-2*triple(a,b,c)` 计算 elementary triple coefficient；
+    这既恢复论文规模，又避免 `C(n,3) * columns` 的重复扫描。
+18. arc-reduced heuristic pricer 应复用现有可行弧矩阵和标签队列，只增加可版本化 arc mask；
+    mask 必须绑定当前 dual/model version。heuristic dominance、arc mask 和 route cap 的结果
+    只能生成列，不能缓存成 exact no-negative-column 证明。
+19. paper exact profile 应把 NG、robust/SR、strategy、branch/cut order 和所有 pricing limit
+    一次性打印为结构化配置；性能比较必须把该配置和 Git commit 一起保存，避免不同默认值
+    的运行被错误放在同一论文表格中。
 
 总原则：先证明节点和路线没有被错误接受或遗漏，再优化内存、队列、merge 和 RMP。任何
 会减少可搜索路线但缺少等价性证明的优化，都只能作为 heuristic 选项，不能进入 exact
