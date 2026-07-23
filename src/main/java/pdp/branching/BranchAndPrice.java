@@ -3,6 +3,7 @@ package pdp.branching;
 import pdp.colgen.*;
 import pdp.cuts.*;
 import pdp.data.*;
+import pdp.solver.RouteChecker;
 
 import java.util.*;
 
@@ -18,6 +19,8 @@ import java.util.*;
  * The tree is explored using best-bound-first search.
  */
 public class BranchAndPrice {
+
+    private static final double INTEGER_TOLERANCE = 1e-6;
 
     public enum TreeStatus {
         OPTIMAL,
@@ -143,10 +146,11 @@ public class BranchAndPrice {
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
 
-        if (isIntegerFeasible(rootNode.getSolution())) {
+        IntegerIncumbentValidation rootValidation = validateIntegerIncumbent(rootNode);
+        if (rootValidation.valid()) {
             System.out.println("Root LP solution is integer feasible!");
-            bestIntegerObjective = integerSolutionObjective(rootNode);
-            bestIntegerColumns = extractIntegerColumns(rootNode);
+            bestIntegerObjective = rootValidation.objective();
+            bestIntegerColumns = rootValidation.columns();
             boolean rootOptimal = bestIntegerObjective
                     <= rootNode.getLpObjective() + boundTolerance();
             if (!rootOptimal) {
@@ -167,6 +171,18 @@ public class BranchAndPrice {
                     rootOptimal ? rootNode.getLpObjective() : Double.NaN, rootOptimal
                             ? "root LP integer and bound-certified"
                             : "root LP integer but bound tolerance was insufficient",
+                    totalCgIterations, totalColumns, lastRmpObjective);
+        }
+
+        if (rootValidation.thetaIntegral()) {
+            System.out.printf("Root theta vector is integral but incumbent validation failed: %s%n",
+                    rootValidation.reason());
+            return new BranchAndPriceResult(
+                    Double.NaN, false, exploredNodes, bestIntegerColumns,
+                    (System.currentTimeMillis() - startTime) / 1000.0,
+                    TreeStatus.PRICING_LIMITED, openNodes.size(), prunedByBound,
+                    prunedByInfeasibility, Double.NaN,
+                    "integral theta vector failed incumbent validation: " + rootValidation.reason(),
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
 
@@ -220,15 +236,26 @@ public class BranchAndPrice {
             } else if (node.getLpObjective() >= bestIntegerObjective - boundTolerance()) {
                 node.setPrunedByBound(true);
                 prunedByBound++;
-            } else if (isIntegerFeasible(node.getSolution())) {
-                node.setExplored(true);
-                double obj = integerSolutionObjective(node);
-                if (obj < bestIntegerObjective - 1e-6) {
-                    bestIntegerObjective = obj;
-                    bestIntegerColumns = extractIntegerColumns(node);
-                    System.out.printf("  *** New best integer solution: %.4f ***%n", obj);
-                }
             } else {
+                IntegerIncumbentValidation validation = validateIntegerIncumbent(node);
+                if (validation.valid()) {
+                    node.setExplored(true);
+                    double obj = validation.objective();
+                    if (obj < bestIntegerObjective - 1e-6) {
+                        bestIntegerObjective = obj;
+                        bestIntegerColumns = validation.columns();
+                        System.out.printf("  *** New best integer solution: %.4f ***%n", obj);
+                    }
+                    exploredNodes++;
+                    elapsed = System.currentTimeMillis() - startTime;
+                    continue;
+                }
+                if (validation.thetaIntegral()) {
+                    incompleteRelaxation = true;
+                    System.out.printf("  Node %d theta vector is integral but incumbent validation failed: %s%n",
+                            node.getNodeId(), validation.reason());
+                    break;
+                }
                 List<BranchingRule> candBranches = selectBranchingCandidates(node);
                 if (candBranches.size() < 2) {
                     incompleteRelaxation = true;
@@ -534,42 +561,220 @@ public class BranchAndPrice {
     }
 
     /**
-     * Check if the LP solution is integer feasible (all θ_k ≈ 0 or 1).
+     * Validate a candidate integer master solution before it can become an incumbent.
+     * This audit deliberately mirrors the master row semantics instead of trusting
+     * the LP vector alone.
      */
-    private boolean isIntegerFeasible(double[] solution) {
-        if (solution == null) return false;
-        for (double v : solution) {
-            if (v > 1e-6 && v < 1 - 1e-6) return false;
+    public IntegerIncumbentValidation validateIntegerIncumbent(BranchNode node) {
+        double[] solution = node == null ? null : node.getSolution();
+        List<Column> columns = node == null ? null : node.getColumns();
+        if (solution == null || columns == null) {
+            return IntegerIncumbentValidation.invalid(false, "missing solution or columns");
         }
-        return true;
-    }
+        if (solution.length != columns.size()) {
+            return IntegerIncumbentValidation.invalid(false,
+                    "solution/column length mismatch: " + solution.length + " vs " + columns.size());
+        }
 
-    /**
-     * Extract integer feasible columns from a branch node's solution.
-     */
-    private List<Column> extractIntegerColumns(BranchNode node) {
-        List<Column> intCols = new ArrayList<>();
-        double[] sol = node.getSolution();
-        List<Column> cols = node.getColumns();
-        if (sol == null || cols == null) return intCols;
+        boolean thetaIntegral = true;
+        List<Column> selected = new ArrayList<>();
+        Set<Integer> covered = new HashSet<>();
+        double objective = 0.0;
+        double fleetUsage = 0.0;
 
-        for (int k = 0; k < sol.length && k < cols.size(); k++) {
-            if (sol[k] > 0.5) {
-                intCols.add(cols.get(k));
+        for (int k = 0; k < solution.length; k++) {
+            double theta = solution[k];
+            if (!Double.isFinite(theta)) {
+                return IntegerIncumbentValidation.invalid(false, "theta[" + k + "] is not finite");
+            }
+            if (Math.abs(theta - Math.rint(theta)) > INTEGER_TOLERANCE) {
+                thetaIntegral = false;
+            }
+            if (theta < -INTEGER_TOLERANCE || theta > 1.0 + INTEGER_TOLERANCE
+                    || (theta > INTEGER_TOLERANCE && theta < 1.0 - INTEGER_TOLERANCE)) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral,
+                        "theta[" + k + "] is not binary: " + theta);
+            }
+            if (theta <= 0.5) continue;
+
+            Column column = columns.get(k);
+            if (column.isArtificial()) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral,
+                        "selected artificial column " + column.getId());
+            }
+            if (!Double.isFinite(column.getCost())) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral,
+                        "selected column " + column.getId() + " has non-finite cost");
+            }
+            RouteValidation routeValidation = validateSelectedRoute(column, covered);
+            if (!routeValidation.valid()) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral, routeValidation.reason());
+            }
+            if (!Double.isFinite(column.getFleetCoefficient())
+                    || column.getFleetCoefficient() < -INTEGER_TOLERANCE) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral,
+                        "selected column " + column.getId() + " has invalid fleet coefficient");
+            }
+            selected.add(column);
+            objective += routeValidation.cost();
+            fleetUsage += column.getFleetCoefficient();
+        }
+
+        if (selected.size() > instance.getNumVehicles()
+                || fleetUsage > instance.getNumVehicles() + INTEGER_TOLERANCE) {
+            return IntegerIncumbentValidation.invalid(thetaIntegral,
+                    String.format(Locale.ROOT,
+                            "selected routes exceed fleet: count=%d usage=%.6f limit=%d",
+                            selected.size(), fleetUsage, instance.getNumVehicles()));
+        }
+        if (covered.size() != instance.getNumRequests()) {
+            return IntegerIncumbentValidation.invalid(thetaIntegral,
+                    "request coverage is incomplete: " + covered.size()
+                            + " / " + instance.getNumRequests());
+        }
+        for (int requestId = 0; requestId < instance.getNumRequests(); requestId++) {
+            if (!covered.contains(requestId)) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral,
+                        "request " + requestId + " is not covered exactly once");
             }
         }
-        return intCols;
+
+        for (BranchingRule rule : node.getBranchingRules()) {
+            double lhs = 0.0;
+            for (Column column : selected) {
+                lhs += branchCoefficient(rule, column);
+            }
+            if (!satisfiesBranchingRule(rule, lhs)) {
+                return IntegerIncumbentValidation.invalid(thetaIntegral,
+                        "branch row violated: " + rule.getDescription() + " lhs=" + lhs);
+            }
+        }
+
+        if (!Double.isFinite(node.getLpObjective())
+                || Math.abs(objective - node.getLpObjective()) > objectiveTolerance()) {
+            return IntegerIncumbentValidation.invalid(thetaIntegral,
+                    String.format(Locale.ROOT,
+                            "objective mismatch: routes=%.9f node=%.9f",
+                            objective, node.getLpObjective()));
+        }
+        return IntegerIncumbentValidation.accepted(selected, objective);
     }
 
-    private double integerSolutionObjective(BranchNode node) {
-        double[] sol = node.getSolution();
-        List<Column> cols = node.getColumns();
-        if (sol == null || cols == null) return Double.NaN;
-        double objective = 0.0;
-        for (int k = 0; k < sol.length && k < cols.size(); k++) {
-            if (sol[k] > 0.5) objective += cols.get(k).getCost();
+    private RouteValidation validateSelectedRoute(Column column, Set<Integer> covered) {
+        int[] sequence = column.getNodeSequence();
+        if (sequence == null || sequence.length < 2) {
+            return RouteValidation.invalid(
+                    "selected column " + column.getId() + " has an invalid sequence");
         }
-        return objective;
+        List<Integer> path = new ArrayList<>(sequence.length);
+        Map<Integer, int[]> requestCounts = new HashMap<>();
+        double routeCost = 0.0;
+        for (int position = 0; position < sequence.length; position++) {
+            int nodeIndex = sequence[position];
+            if (nodeIndex < 0 || nodeIndex >= instance.getNumNodes()) {
+                return RouteValidation.invalid(
+                        "selected column " + column.getId() + " references node " + nodeIndex);
+            }
+            path.add(nodeIndex);
+            if (position > 0) {
+                routeCost += instance.getTravelTime(sequence[position - 1], nodeIndex);
+            }
+            if (position > 0 && position < sequence.length - 1) {
+                Node node = instance.getNode(nodeIndex);
+                if (node.isDepot()) {
+                    return RouteValidation.invalid(
+                            "selected column " + column.getId() + " has an internal depot");
+                }
+                int requestId = node.getRequestId();
+                if (requestId < 0 || requestId >= instance.getNumRequests()) {
+                    return RouteValidation.invalid(
+                            "selected column " + column.getId() + " has invalid request " + requestId);
+                }
+                int[] counts = requestCounts.computeIfAbsent(requestId, ignored -> new int[2]);
+                if (node.isPickup()) counts[0]++;
+                if (node.isDelivery()) counts[1]++;
+            }
+        }
+        if (!RouteChecker.isRouteFeasible(instance, path)) {
+            return RouteValidation.invalid(
+                    "selected column " + column.getId() + " fails RouteChecker");
+        }
+        if (Math.abs(routeCost - column.getCost()) > routeCostTolerance(column.getCost())) {
+            return RouteValidation.invalid(String.format(Locale.ROOT,
+                    "selected column %d cost mismatch: route=%.9f column=%.9f",
+                    column.getId(), routeCost, column.getCost()));
+        }
+
+        Set<Integer> routeRequests = new HashSet<>();
+        for (Map.Entry<Integer, int[]> entry : requestCounts.entrySet()) {
+            int[] counts = entry.getValue();
+            if (counts[0] != 1 || counts[1] != 1) {
+                return RouteValidation.invalid(
+                        "selected column " + column.getId()
+                                + " does not contain exactly one pickup/delivery for request "
+                                + entry.getKey());
+            }
+            routeRequests.add(entry.getKey());
+        }
+        if (!routeRequests.equals(column.getServedRequests())) {
+            return RouteValidation.invalid(
+                    "selected column " + column.getId()
+                            + " served-request metadata disagrees with route");
+        }
+        for (int requestId : routeRequests) {
+            if (!covered.add(requestId)) {
+                return RouteValidation.invalid(
+                        "request " + requestId + " is covered by multiple selected routes");
+            }
+        }
+        return RouteValidation.valid(routeCost);
+    }
+
+    private double branchCoefficient(BranchingRule rule, Column column) {
+        if (column.isArtificial()) return 0.0;
+        if (rule.getType() == BranchingRule.BranchType.PRECEDENCE) {
+            return rule.isSatisfiedBy(column.getNodeSequence()) ? 1.0 : 0.0;
+        }
+        if (rule.getType() == BranchingRule.BranchType.VEHICLE_COUNT) {
+            return column.getFleetCoefficient();
+        }
+        if (rule.getType() == BranchingRule.BranchType.ARC_FORBID
+                || rule.getType() == BranchingRule.BranchType.ARC_FORCE) {
+            int[] sequence = column.getNodeSequence();
+            for (int i = 1; i < sequence.length; i++) {
+                if (sequence[i - 1] == rule.getNodeA() && sequence[i] == rule.getNodeB()) {
+                    return 1.0;
+                }
+            }
+            return 0.0;
+        }
+        return rule.getRouteCoefficient(column.getNodeSequence(), instance);
+    }
+
+    private boolean satisfiesBranchingRule(BranchingRule rule, double lhs) {
+        double rhs = rule.getRowRhs();
+        switch (rule.getType()) {
+            case VEHICLE_COUNT:
+            case SET_OUTFLOW:
+                return rule.isLeftBranch()
+                        ? lhs <= rhs + INTEGER_TOLERANCE
+                        : lhs >= rhs - INTEGER_TOLERANCE;
+            case ARC_FORBID:
+                return Math.abs(lhs) <= INTEGER_TOLERANCE;
+            case ARC_FORCE:
+            case PRECEDENCE:
+                return lhs >= 1.0 - INTEGER_TOLERANCE;
+            default:
+                return false;
+        }
+    }
+
+    private double objectiveTolerance() {
+        return boundTolerance();
+    }
+
+    private static double routeCostTolerance(double cost) {
+        return Math.max(1e-6, Math.abs(cost) * 1e-9);
     }
 
     public int getExploredNodes() { return exploredNodes; }
@@ -594,6 +799,35 @@ public class BranchAndPrice {
                 instance.getNumVehicles()
                         * pdp.labeling.BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE
                         + 1e-9);
+    }
+
+    private record RouteValidation(boolean valid, double cost, String reason) {
+        private static RouteValidation valid(double cost) {
+            return new RouteValidation(true, cost, "ok");
+        }
+
+        private static RouteValidation invalid(String reason) {
+            return new RouteValidation(false, Double.NaN, reason);
+        }
+    }
+
+    public record IntegerIncumbentValidation(boolean valid, boolean thetaIntegral,
+                                             double objective, List<Column> columns,
+                                             String reason) {
+        public IntegerIncumbentValidation {
+            columns = List.copyOf(columns);
+        }
+
+        private static IntegerIncumbentValidation accepted(List<Column> columns,
+                                                            double objective) {
+            return new IntegerIncumbentValidation(true, true, objective, columns, "ok");
+        }
+
+        private static IntegerIncumbentValidation invalid(boolean thetaIntegral,
+                                                           String reason) {
+            return new IntegerIncumbentValidation(
+                    false, thetaIntegral, Double.NaN, Collections.emptyList(), reason);
+        }
     }
 
     /**

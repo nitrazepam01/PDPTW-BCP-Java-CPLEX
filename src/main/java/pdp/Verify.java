@@ -7,6 +7,9 @@ import pdp.colgen.Column;
 import pdp.colgen.MasterProblem;
 import pdp.cuts.CutManager;
 import pdp.cuts.SubsetRowCut;
+import pdp.branching.BranchNode;
+import pdp.branching.BranchAndPrice;
+import pdp.branching.BranchingRule;
 import pdp.labeling.BidirectionalLabelingSolver;
 import pdp.labeling.Label;
 import pdp.labeling.ResourceExtensionFunction;
@@ -141,6 +144,9 @@ public class Verify {
         System.out.println("TINY BRANCH-AND-PRICE TREE PROBE");
         System.out.println("==================================================");
 
+        int validationFailures = checkIntegerIncumbentValidationContract();
+        if (validationFailures > 0) return validationFailures;
+
         PDPTWInstance instance = buildFractionalThreeRequestInstance();
         pdp.branching.BranchAndPrice bap = new pdp.branching.BranchAndPrice(
                 instance, null, 30, 30.0);
@@ -195,6 +201,117 @@ public class Verify {
                     treeClosed, incumbentValid);
         }
         return 2;
+    }
+
+    private static int checkIntegerIncumbentValidationContract() {
+        PDPTWInstance instance = buildWideThreeRequestInstance();
+        BranchAndPrice bap = new BranchAndPrice(instance, null, 30, 30.0);
+        int[] route01 = routeForRequests(instance, 0, 1);
+        int[] route2 = routeForRequests(instance, 2);
+        double cost01 = routeCost(instance, route01);
+        double cost2 = routeCost(instance, route2);
+        Column col01 = new Column(100, route01, cost01, 0.0, instance);
+        Column col2 = new Column(101, route2, cost2, 0.0, instance);
+        List<Column> legalColumns = Arrays.asList(col01, col2);
+        double legalObjective = cost01 + cost2;
+        int failures = 0;
+
+        failures += expectIncumbentValidation(bap, instance, legalColumns,
+                new double[]{1.0, 1.0}, legalObjective, List.of(), true, "legal incumbent");
+        failures += expectIncumbentValidation(bap, instance, legalColumns,
+                new double[]{1.1, 1.0}, legalObjective, List.of(), false, "theta above one");
+        BranchAndPrice.IntegerIncumbentValidation thetaTwo = validateIncumbent(
+                bap, instance, legalColumns, new double[]{2.0, 0.0}, cost01,
+                List.of());
+        if (thetaTwo.valid() || !thetaTwo.thetaIntegral()) {
+            System.out.println("[FAIL] incumbent validator: theta=2 must be rejected as integral-looking");
+            failures++;
+        }
+        failures += expectIncumbentValidation(bap, instance, legalColumns,
+                new double[]{-0.1, 1.0}, legalObjective, List.of(), false, "negative theta");
+        failures += expectIncumbentValidation(bap, instance, legalColumns,
+                new double[]{Double.NaN, 1.0}, legalObjective, List.of(), false, "NaN theta");
+
+        Column artificial = new Column(102, 0, 1000.0, instance);
+        failures += expectIncumbentValidation(bap, instance,
+                Arrays.asList(artificial, col2), new double[]{1.0, 1.0},
+                1000.0 + cost2, List.of(), false, "artificial selected");
+
+        Column duplicate01 = new Column(103, route01, cost01, 0.0, instance);
+        failures += expectIncumbentValidation(bap, instance,
+                Arrays.asList(col01, duplicate01, col2),
+                new double[]{1.0, 1.0, 1.0}, legalObjective * 2.0,
+                List.of(), false, "duplicate request coverage");
+
+        Column emptyRoute = new Column(104,
+                new int[]{instance.getStartDepotIndex(), instance.getEndDepotIndex()},
+                routeCost(instance, new int[]{instance.getStartDepotIndex(), instance.getEndDepotIndex()}),
+                0.0, instance);
+        failures += expectIncumbentValidation(bap, instance,
+                Arrays.asList(col01, col2, emptyRoute, new Column(105,
+                        new int[]{instance.getStartDepotIndex(), instance.getEndDepotIndex()},
+                        0.0, 0.0, instance)),
+                new double[]{1.0, 1.0, 1.0, 1.0}, legalObjective,
+                List.of(), false, "fleet exceeded");
+
+        int[] infeasibleRoute = {
+                instance.getStartDepotIndex(), instance.getDeliveryIndex(0),
+                instance.getPickupIndex(0), instance.getEndDepotIndex()};
+        Column infeasibleColumn = new Column(106, infeasibleRoute,
+                routeCost(instance, infeasibleRoute), 0.0, instance);
+        failures += expectIncumbentValidation(bap, instance,
+                List.of(infeasibleColumn, col2), new double[]{1.0, 1.0},
+                routeCost(instance, infeasibleRoute) + cost2,
+                List.of(), false, "infeasible route");
+
+        BitSet requestZeroVertices = bitSet(instance.getPickupIndex(0), instance.getDeliveryIndex(0));
+        BranchingRule violatedBranch = BranchingRule.createSetOutflowUp(
+                900, requestZeroVertices, 1.1, 1, null);
+        failures += expectIncumbentValidation(bap, instance, legalColumns,
+                new double[]{1.0, 1.0}, legalObjective,
+                List.of(violatedBranch), false, "branch row violation");
+        failures += expectIncumbentValidation(bap, instance, legalColumns,
+                new double[]{1.0, 1.0}, legalObjective + 1.0,
+                List.of(), false, "objective mismatch");
+
+        if (failures == 0) {
+            System.out.println("[OK] incumbent validation contract: binary theta, route, coverage, "
+                    + "fleet, branch rows and objective audit");
+        }
+        return failures;
+    }
+
+    private static int expectIncumbentValidation(BranchAndPrice bap, PDPTWInstance instance,
+                                                   List<Column> columns, double[] theta,
+                                                   double objective, List<BranchingRule> rules,
+                                                   boolean expectedValid, String label) {
+        BranchAndPrice.IntegerIncumbentValidation validation = validateIncumbent(
+                bap, instance, columns, theta, objective, rules);
+        if (validation.valid() != expectedValid) {
+            System.out.printf("[FAIL] incumbent validator: %s -> valid=%b reason=%s%n",
+                    label, validation.valid(), validation.reason());
+            return 1;
+        }
+        return 0;
+    }
+
+    private static BranchAndPrice.IntegerIncumbentValidation validateIncumbent(
+            BranchAndPrice bap, PDPTWInstance instance, List<Column> columns,
+            double[] theta, double objective, List<BranchingRule> rules) {
+        BranchNode node = new BranchNode(0, 0, null);
+        node.setColumns(columns);
+        node.setSolution(theta);
+        node.setLpObjective(objective);
+        for (BranchingRule rule : rules) node.addBranchingRule(rule);
+        return bap.validateIntegerIncumbent(node);
+    }
+
+    private static double routeCost(PDPTWInstance instance, int[] route) {
+        double cost = 0.0;
+        for (int i = 1; i < route.length; i++) {
+            cost += instance.getTravelTime(route[i - 1], route[i]);
+        }
+        return cost;
     }
 
     private static int checkSubsetRowCutContract() {
