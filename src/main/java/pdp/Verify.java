@@ -156,6 +156,10 @@ public class Verify {
                 "pdp.pricing.heuristic.enabled",
                 "pdp.pricing.heuristic.maxArcsPerNode",
                 "pdp.pricing.heuristic.ignoreOpen",
+                "pdp.cuts.twoPath.randomSeed",
+                "pdp.cuts.twoPath.trialsPerStart",
+                "pdp.cuts.twoPath.noiseMax",
+                "pdp.cuts.twoPath.maxStates",
                 "pdp.paper.instanceGroup"
         };
         Map<String, String> old = new LinkedHashMap<>();
@@ -214,6 +218,14 @@ public class Verify {
                             "pdp.pricing.heuristic.maxArcsPerNode"))
                     || !"true".equals(System.getProperty(
                             "pdp.pricing.heuristic.ignoreOpen"))
+                    || !"2009".equals(System.getProperty(
+                            "pdp.cuts.twoPath.randomSeed"))
+                    || !"5".equals(System.getProperty(
+                            "pdp.cuts.twoPath.trialsPerStart"))
+                    || !"0.3".equals(System.getProperty(
+                            "pdp.cuts.twoPath.noiseMax"))
+                    || !"500000".equals(System.getProperty(
+                            "pdp.cuts.twoPath.maxStates"))
                     || !Integer.toString(Integer.MAX_VALUE).equals(
                             System.getProperty("pdp.cg.maxIterations"))) {
                 violations.add("two-level pricing defaults or exact fallback limits");
@@ -232,6 +244,12 @@ public class Verify {
                     || !config.contains("nodeSelection=DEPTH_FIRST")
                     || !config.contains("branchPriority=VEHICLE_THEN_SET_OUTFLOW")
                     || !config.contains("cutOrder=RCI_2PATH_SR")
+                    || !config.contains("twoPathRandomSeed=2009")
+                    || !config.contains("twoPathTrialsPerStart=5")
+                    || !config.contains("twoPathNoiseMax=0.3")
+                    || !config.contains("twoPathNoise=IID_UNIFORM_PER_TRIAL_ARC")
+                    || !config.contains("twoPathMaxStates=500000")
+                    || !config.contains("twoPathFlowStop=3.0")
                     || !config.contains("timeLimitSeconds=3600.00000")) {
                 violations.add("structured solver configuration line");
             }
@@ -1960,40 +1978,158 @@ public class Verify {
         BitSet twoPathSet = bitSet(twoPathInstance.getPickupIndex(0),
                 twoPathInstance.getDeliveryIndex(0), twoPathInstance.getPickupIndex(1),
                 twoPathInstance.getDeliveryIndex(1));
-        CutManager manager = new CutManager(twoPathInstance);
-        CutManager.TwoPathFeasibility ordered =
-                manager.checkTwoPathOrderedFeasibility(twoPathSet);
-        List<CutManager.RobustRow> first = manager.separateTwoPathCuts(columns, solution);
-        List<CutManager.RobustRow> duplicate = manager.separateTwoPathCuts(columns, solution);
-
+        Map<String, String> oldTwoPath = new LinkedHashMap<>();
+        CutManager.TwoPathFeasibility ordered;
+        List<CutManager.RobustRow> first;
+        List<CutManager.RobustRow> duplicate;
+        int robustRowsAfterDuplicate = -1;
         boolean exactTwoPathRow = false;
-        Map<Long, Double> expectedArcs = manager.getCutSetArcCoefficients(twoPathSet);
-        for (CutManager.RobustRow row : first) {
-            if ("2PATH".equals(row.getFamily())
-                    && row.getSense() == CutManager.RobustRow.Sense.GE
-                    && row.supportsExactPricingCertificate()
-                    && Math.abs(row.getRhs() - 2.0) <= TINY_TOL
-                    && row.getArcCoefficients().equals(expectedArcs)
-                    && row.getRouteCoefficient(columns.get(0).getNodeSequence())
-                        + row.getRouteCoefficient(columns.get(1).getNodeSequence())
-                        < 4.0 - TINY_TOL) {
-                exactTwoPathRow = true;
-                break;
+        boolean randomizedReplay = false;
+        boolean differentSeedTrace = false;
+        boolean feasibilityCache = false;
+        boolean duplicateRowsFiltered = false;
+        boolean deterministicFallback = false;
+        boolean limitedFailClosed = false;
+        boolean strictFlowStop = false;
+        try {
+            setProperty(oldTwoPath, "pdp.cuts.twoPath.randomSeed", "2009");
+            setProperty(oldTwoPath, "pdp.cuts.twoPath.trialsPerStart", "5");
+            setProperty(oldTwoPath, "pdp.cuts.twoPath.noiseMax", "0.3");
+            setProperty(oldTwoPath, "pdp.cuts.twoPath.maxStates", "500000");
+
+            CutManager manager = new CutManager(twoPathInstance);
+            ordered = manager.checkTwoPathOrderedFeasibility(twoPathSet);
+            first = manager.separateTwoPathCuts(columns, solution);
+            CutManager.TwoPathSeparationStats firstStats =
+                    manager.getLastTwoPathSeparationStats();
+            duplicate = manager.separateTwoPathCuts(columns, solution);
+            robustRowsAfterDuplicate = manager.getNumRobustRows();
+            duplicateRowsFiltered = robustRowsAfterDuplicate
+                        == first.size() + duplicate.size()
+                    && new HashSet<>(manager.getRobustRows()).size()
+                        == robustRowsAfterDuplicate;
+            CutManager.TwoPathSeparationStats duplicateStats =
+                    manager.getLastTwoPathSeparationStats();
+            Map<Long, Double> expectedArcs =
+                    manager.getCutSetArcCoefficients(twoPathSet);
+
+            CutManager replayManager = new CutManager(twoPathInstance);
+            List<CutManager.RobustRow> replay =
+                    replayManager.separateTwoPathCuts(columns, solution);
+            CutManager.TwoPathSeparationStats replayStats =
+                    replayManager.getLastTwoPathSeparationStats();
+            randomizedReplay = first.equals(replay)
+                    && firstStats.growthTraceHash() == replayStats.growthTraceHash()
+                    && firstStats.growthTraceHash() == 0xE025F963C0F443B9L
+                    && firstStats.randomSeed() == 2009L
+                    && firstStats.trialsPerStart() == 5
+                    && Math.abs(firstStats.noiseMax() - 0.3) <= TINY_TOL
+                    && firstStats.maxStates() == 500000
+                    && firstStats.trials() == (twoPathInstance.getNumNodes() - 2) * 5;
+
+            System.setProperty("pdp.cuts.twoPath.randomSeed", "2010");
+            CutManager otherSeedManager = new CutManager(twoPathInstance);
+            otherSeedManager.separateTwoPathCuts(columns, solution);
+            differentSeedTrace = firstStats.growthTraceHash()
+                    != otherSeedManager.getLastTwoPathSeparationStats().growthTraceHash();
+
+            feasibilityCache = firstStats.exactChecks() > 0
+                    && manager.getTwoPathFeasibilityCacheSize() > 0
+                    && duplicateStats.cacheHits() > 0
+                    && duplicateStats.exactChecks() < firstStats.exactChecks();
+
+            System.setProperty("pdp.cuts.twoPath.randomSeed", "2009");
+            System.setProperty("pdp.cuts.twoPath.trialsPerStart", "1");
+            System.setProperty("pdp.cuts.twoPath.noiseMax", "0.0");
+            CutManager deterministicManager = new CutManager(twoPathInstance);
+            List<CutManager.RobustRow> deterministicRows =
+                    deterministicManager.separateTwoPathCuts(columns, solution);
+            deterministicFallback = deterministicRows.size() == 3
+                    && deterministicManager.getLastTwoPathSeparationStats()
+                        .growthTraceHash() == 0x01BEBADC46FFABD5L
+                    && deterministicRows.stream().anyMatch(row ->
+                        row.getArcCoefficients().equals(expectedArcs));
+
+            System.setProperty("pdp.cuts.twoPath.trialsPerStart", "1");
+            System.setProperty("pdp.cuts.twoPath.noiseMax", "0.0");
+            System.setProperty("pdp.cuts.twoPath.maxStates", "1");
+            CutManager limitedManager = new CutManager(twoPathInstance);
+            List<CutManager.RobustRow> limited =
+                    limitedManager.separateTwoPathCuts(columns, solution);
+            CutManager.TwoPathSeparationStats limitedFirst =
+                    limitedManager.getLastTwoPathSeparationStats();
+            List<CutManager.RobustRow> limitedAgain =
+                    limitedManager.separateTwoPathCuts(columns, solution);
+            CutManager.TwoPathSeparationStats limitedSecond =
+                    limitedManager.getLastTwoPathSeparationStats();
+            limitedFailClosed = limited.isEmpty()
+                    && limitedAgain.isEmpty()
+                    && limitedFirst.incompleteChecks() > 0
+                    && limitedFirst.exactChecks() > 0
+                    && limitedSecond.exactChecks() == 0
+                    && limitedSecond.cacheHits() > 0;
+
+            System.setProperty("pdp.cuts.twoPath.trialsPerStart", "1");
+            System.setProperty("pdp.cuts.twoPath.noiseMax", "0.0");
+            System.setProperty("pdp.cuts.twoPath.maxStates", "500000");
+            CutManager flowThreeManager = new CutManager(twoPathInstance);
+            flowThreeManager.separateTwoPathCuts(columns, new double[]{3.0, 3.0});
+            CutManager.TwoPathSeparationStats flowThree =
+                    flowThreeManager.getLastTwoPathSeparationStats();
+            CutManager flowAboveThreeManager = new CutManager(twoPathInstance);
+            flowAboveThreeManager.separateTwoPathCuts(
+                    columns, new double[]{3.0001, 3.0001});
+            CutManager.TwoPathSeparationStats flowAboveThree =
+                    flowAboveThreeManager.getLastTwoPathSeparationStats();
+            strictFlowStop = flowThree.growthSteps() > flowThree.startNodes()
+                    && flowAboveThree.growthSteps() == flowAboveThree.startNodes();
+
+            for (CutManager.RobustRow row : first) {
+                if ("2PATH".equals(row.getFamily())
+                        && row.getSense() == CutManager.RobustRow.Sense.GE
+                        && row.supportsExactPricingCertificate()
+                        && Math.abs(row.getRhs() - 2.0) <= TINY_TOL
+                        && row.getArcCoefficients().equals(expectedArcs)
+                        && row.getRouteCoefficient(columns.get(0).getNodeSequence())
+                            + row.getRouteCoefficient(columns.get(1).getNodeSequence())
+                            < 4.0 - TINY_TOL) {
+                    exactTwoPathRow = true;
+                    break;
+                }
             }
+        } finally {
+            restoreProperties(oldTwoPath);
         }
+
         if (!ordered.complete() || ordered.feasible()) {
             violations.add("ordered pred(S)->S->succ(S) infeasibility oracle");
         }
         if (!exactTwoPathRow || first.isEmpty()) {
             violations.add("violated two-path row separation");
         }
-        if (!duplicate.isEmpty() || manager.getNumRobustRows() != first.size()) {
+        if (!duplicateRowsFiltered || robustRowsAfterDuplicate < first.size()) {
             violations.add("two-path duplicate filtering");
+        }
+        if (!randomizedReplay || !differentSeedTrace) {
+            violations.add("randomized two-path seed/replay growth trace");
+        }
+        if (!feasibilityCache) {
+            violations.add("two-path complete-feasibility cache");
+        }
+        if (!deterministicFallback) {
+            violations.add("two-path noise=0 single-trial fallback");
+        }
+        if (!limitedFailClosed) {
+            violations.add("two-path state-limit fail-closed separation");
+        }
+        if (!strictFlowStop) {
+            violations.add("two-path strict flow>3 growth stop");
         }
 
         if (violations.isEmpty()) {
             System.out.println("[OK] robust separation contract: RCI kappa/delta+, "
-                    + "ordered two-path feasibility, row sense/rhs, violation and duplicate");
+                    + "randomized/replayable two-path growth, cache, fail-closed ordered "
+                    + "feasibility, row sense/rhs, violation and duplicate");
             return 0;
         }
         for (String violation : violations) {

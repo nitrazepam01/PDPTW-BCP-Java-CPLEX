@@ -19,7 +19,10 @@ public class CutManager {
     public static final int DEFAULT_MAX_CUTS = 60;
     public static final int DEFAULT_MAX_ROBUST_ROWS = 60;
     private static final double TWO_PATH_FLOW_STOP = 3.0;
-    private static final int TWO_PATH_MAX_STATES = 500_000;
+    private static final long DEFAULT_TWO_PATH_RANDOM_SEED = 2009L;
+    private static final int DEFAULT_TWO_PATH_TRIALS_PER_START = 1;
+    private static final double DEFAULT_TWO_PATH_NOISE_MAX = 0.0;
+    private static final int DEFAULT_TWO_PATH_MAX_STATES = 500_000;
 
     private final PDPTWInstance instance;
     private final int numRequests;
@@ -36,6 +39,12 @@ public class CutManager {
     private int robustSeparationRounds;
     private int twoPathSeparationRounds;
     private int nextRobustRowId;
+    private final long twoPathRandomSeed;
+    private final int twoPathTrialsPerStart;
+    private final double twoPathNoiseMax;
+    private final int twoPathMaxStates;
+    private final Map<String, TwoPathFeasibility> twoPathFeasibilityCache;
+    private TwoPathSeparationStats lastTwoPathSeparationStats;
 
     public CutManager(PDPTWInstance instance) {
         this(instance, 3, 1e-3, DEFAULT_MAX_CUTS);
@@ -60,6 +69,18 @@ public class CutManager {
         this.robustSeparationRounds = 0;
         this.twoPathSeparationRounds = 0;
         this.nextRobustRowId = 0;
+        this.twoPathRandomSeed = longProperty(
+                "pdp.cuts.twoPath.randomSeed", DEFAULT_TWO_PATH_RANDOM_SEED);
+        this.twoPathTrialsPerStart = positiveIntProperty(
+                "pdp.cuts.twoPath.trialsPerStart", DEFAULT_TWO_PATH_TRIALS_PER_START);
+        this.twoPathNoiseMax = nonNegativeDoubleProperty(
+                "pdp.cuts.twoPath.noiseMax", DEFAULT_TWO_PATH_NOISE_MAX);
+        this.twoPathMaxStates = nonNegativeIntProperty(
+                "pdp.cuts.twoPath.maxStates", DEFAULT_TWO_PATH_MAX_STATES);
+        this.twoPathFeasibilityCache = new HashMap<>();
+        this.lastTwoPathSeparationStats = TwoPathSeparationStats.empty(
+                twoPathRandomSeed, twoPathTrialsPerStart,
+                twoPathNoiseMax, twoPathMaxStates);
     }
 
     public List<SubsetRowCut> getCuts() { return Collections.unmodifiableList(cuts); }
@@ -144,11 +165,11 @@ public class CutManager {
     }
 
     /**
-     * Deterministic two-path separation.  A candidate S is accepted only when
-     * its fractional outflow is below two and no feasible ordered path exists
-     * for pred(S)\\S -> S -> succ(S)\\S.  The paper uses randomized noise in
-     * this constructive heuristic; this implementation fixes that noise to
-     * zero so a run is reproducible and never claims a paper-specific seed.
+     * Randomized greedy two-path separation from Ropke and Cordeau (2009).
+     * The paper fixes the noise interval at [0, 0.3] but does not publish the
+     * PRNG seed, trial count, distribution, or resampling schedule. This
+     * implementation uses a reproducible iid uniform perturbation matrix for
+     * each start-node trial and records those choices in the solver config.
      */
     public List<RobustRow> separateTwoPathCuts(List<Column> columns,
                                                double[] solution) {
@@ -158,14 +179,26 @@ public class CutManager {
         twoPathSeparationRounds++;
 
         int lastCustomer = instance.getNumNodes() - 1;
-        List<TwoPathCandidate> candidates = new ArrayList<>();
-        Set<String> checkedSets = new HashSet<>();
-        for (int seed = 1; seed < lastCustomer; seed++) {
-            BitSet set = new BitSet(instance.getNumNodes());
-            set.set(seed);
-            growTwoPathCandidate(set, columns, solution, candidates, checkedSets);
+        double[][] fractionalArcFlow = fractionalArcFlow(columns, solution);
+        Map<String, TwoPathCandidate> candidatesByKey = new LinkedHashMap<>();
+        Set<String> checkedThisRound = new HashSet<>();
+        TwoPathStatsAccumulator stats = new TwoPathStatsAccumulator();
+        for (int startNode = 1; startNode < lastCustomer; startNode++) {
+            stats.startNodes++;
+            for (int trial = 0; trial < twoPathTrialsPerStart; trial++) {
+                stats.trials++;
+                BitSet set = new BitSet(instance.getNumNodes());
+                set.set(startNode);
+                long trialSeed = twoPathTrialSeed(
+                        twoPathSeparationRounds, startNode, trial);
+                double[][] randomizedArcFlow = randomizedArcFlow(
+                        fractionalArcFlow, trialSeed);
+                growTwoPathCandidate(set, fractionalArcFlow, randomizedArcFlow,
+                        candidatesByKey, checkedThisRound, stats, startNode, trial);
+            }
         }
 
+        List<TwoPathCandidate> candidates = new ArrayList<>(candidatesByKey.values());
         candidates.sort(Comparator
                 .comparingDouble(TwoPathCandidate::violation).reversed()
                 .thenComparing(TwoPathCandidate::key));
@@ -181,11 +214,27 @@ public class CutManager {
             }
         }
 
+        stats.candidates = candidates.size();
+        stats.rowsAdded = newRows.size();
+        lastTwoPathSeparationStats = stats.snapshot(
+                twoPathRandomSeed, twoPathTrialsPerStart,
+                twoPathNoiseMax, twoPathMaxStates);
+
         if (twoPathSeparationRounds == 1) {
-            System.out.printf("  [RobustCuts] 2-path separation: deterministic noise=0.0, "
-                    + "flowStop=%.1f, maxStates=%d%n",
-                    TWO_PATH_FLOW_STOP, TWO_PATH_MAX_STATES);
+            System.out.printf(Locale.ROOT,
+                    "  [RobustCuts] 2-path separation: iidUniformPerTrialArc, "
+                            + "seed=%d, trialsPerStart=%d, noiseMax=%.3f, "
+                            + "flowStop=%.1f, maxStates=%d%n",
+                    twoPathRandomSeed, twoPathTrialsPerStart, twoPathNoiseMax,
+                    TWO_PATH_FLOW_STOP, twoPathMaxStates);
         }
+        System.out.printf(Locale.ROOT,
+                "  [RobustCuts] 2-path stats: trials=%d, growthSteps=%d, "
+                        + "exactChecks=%d, cacheHits=%d, incomplete=%d, "
+                        + "candidates=%d, traceHash=%016x%n",
+                stats.trials, stats.growthSteps, stats.exactChecks,
+                stats.cacheHits, stats.incompleteChecks, stats.candidates,
+                stats.growthTraceHash);
         if (!newRows.isEmpty()) {
             System.out.printf("  [RobustCuts] Round %d: added %d two-path rows "
                             + "(total %d)%n",
@@ -195,31 +244,53 @@ public class CutManager {
     }
 
     private void growTwoPathCandidate(BitSet seed,
-                                      List<Column> columns,
-                                      double[] solution,
-                                      List<TwoPathCandidate> candidates,
-                                      Set<String> checkedSets) {
+                                      double[][] fractionalArcFlow,
+                                      double[][] randomizedArcFlow,
+                                      Map<String, TwoPathCandidate> candidates,
+                                      Set<String> checkedThisRound,
+                                      TwoPathStatsAccumulator stats,
+                                      int startNode,
+                                      int trial) {
         BitSet current = (BitSet) seed.clone();
+        DirectedCutFlow trueFlow = new DirectedCutFlow(current, fractionalArcFlow);
+        DirectedCutFlow randomizedFlow = new DirectedCutFlow(current, randomizedArcFlow);
         int customerCount = instance.getNumNodes() - 2;
         for (int step = 0; step <= customerCount; step++) {
-            double flow = cutSetFlow(current, columns, solution);
+            stats.growthSteps++;
+            double flow = trueFlow.currentFlow();
             String key = bitSetKey(current);
-            if (checkedSets.add(key) && flow < 2.0 - violationThreshold) {
-                TwoPathFeasibility check = checkTwoPathOrderedFeasibility(current);
-                if (check.complete() && !check.feasible()) {
-                    candidates.add(new TwoPathCandidate(key, 2.0 - flow,
-                            cutSetArcCoefficients(current)));
+            if (flow < 2.0) {
+                if (checkedThisRound.add(key)) {
+                    TwoPathFeasibility check = twoPathFeasibilityCache.get(key);
+                    if (check == null) {
+                        stats.exactChecks++;
+                        check = checkTwoPathOrderedFeasibility(current);
+                        twoPathFeasibilityCache.put(key, check);
+                    } else {
+                        stats.cacheHits++;
+                    }
+                    if (!check.complete()) {
+                        stats.incompleteChecks++;
+                    } else if (check.feasible()) {
+                        stats.completeFeasibleChecks++;
+                    } else {
+                        stats.completeInfeasibleChecks++;
+                        if (2.0 - flow > violationThreshold) {
+                            candidates.putIfAbsent(key, new TwoPathCandidate(
+                                    key, 2.0 - flow, cutSetArcCoefficients(current)));
+                        }
+                    }
+                } else {
+                    stats.duplicateSetSkips++;
                 }
             }
-            if (flow > TWO_PATH_FLOW_STOP + 1e-9) break;
+            if (flow > TWO_PATH_FLOW_STOP) break;
 
             int bestNode = -1;
             double bestFlow = Double.POSITIVE_INFINITY;
             for (int node = 1; node < instance.getNumNodes() - 1; node++) {
                 if (current.get(node)) continue;
-                BitSet expanded = (BitSet) current.clone();
-                expanded.set(node);
-                double expandedFlow = cutSetFlow(expanded, columns, solution);
+                double expandedFlow = randomizedFlow.expandedFlow(node);
                 if (expandedFlow < bestFlow - 1e-9
                         || (Math.abs(expandedFlow - bestFlow) <= 1e-9
                             && (bestNode < 0 || node < bestNode))) {
@@ -228,8 +299,60 @@ public class CutManager {
                 }
             }
             if (bestNode < 0) break;
+            stats.trace(startNode, trial, step, bestNode);
             current.set(bestNode);
+            trueFlow.addNode(bestNode);
+            randomizedFlow.addNode(bestNode);
         }
+    }
+
+    private double[][] fractionalArcFlow(List<Column> columns, double[] solution) {
+        double[][] flow = new double[instance.getNumNodes()][instance.getNumNodes()];
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            double value = solution[k];
+            if (value <= 1e-9) continue;
+            int[] route = columns.get(k).getNodeSequence();
+            for (int i = 1; i < route.length; i++) {
+                flow[route[i - 1]][route[i]] += value;
+            }
+        }
+        return flow;
+    }
+
+    private double[][] randomizedArcFlow(double[][] base, long trialSeed) {
+        if (twoPathNoiseMax <= 0.0) return base;
+        int nodes = instance.getNumNodes();
+        double[][] randomized = new double[nodes][nodes];
+        SplittableRandom random = new SplittableRandom(trialSeed);
+        for (int from = 0; from < nodes; from++) {
+            for (int to = 0; to < nodes; to++) {
+                randomized[from][to] = base[from][to];
+                if (from != to && routeArcAllowed(from, to)
+                        && instance.isFeasibleArc(from, to)) {
+                    randomized[from][to] += random.nextDouble() * twoPathNoiseMax;
+                }
+            }
+        }
+        return randomized;
+    }
+
+    private boolean routeArcAllowed(int from, int to) {
+        return from != instance.getEndDepotIndex()
+                && to != instance.getStartDepotIndex();
+    }
+
+    private long twoPathTrialSeed(int round, int startNode, int trial) {
+        long value = twoPathRandomSeed;
+        value ^= 0x9E3779B97F4A7C15L * round;
+        value ^= 0xBF58476D1CE4E5B9L * startNode;
+        value ^= 0x94D049BB133111EBL * (trial + 1L);
+        return mix64(value);
+    }
+
+    private static long mix64(long value) {
+        value = (value ^ (value >>> 30)) * 0xBF58476D1CE4E5B9L;
+        value = (value ^ (value >>> 27)) * 0x94D049BB133111EBL;
+        return value ^ (value >>> 31);
     }
 
     /**
@@ -276,7 +399,7 @@ public class CutManager {
             groupMasks[2].set(predecessors.size() + middle.size() + i);
         }
 
-        TwoPathSearchContext context = new TwoPathSearchContext(TWO_PATH_MAX_STATES);
+        TwoPathSearchContext context = new TwoPathSearchContext(twoPathMaxStates);
         Map<TwoPathStateKey, Double> bestTimes = new HashMap<>();
         boolean feasible = searchOrderedPath(instance.getStartDepotIndex(),
                 instance.getStartDepot().getReadyTime(), 0.0, new BitSet(required.size()),
@@ -297,7 +420,8 @@ public class CutManager {
         Double previous = bestTimes.get(stateKey);
         if (previous != null && currentTime >= previous - 1e-9) return false;
         bestTimes.put(stateKey, currentTime);
-        if (++context.states > context.maxStates) {
+        context.states++;
+        if (context.maxStates > 0 && context.states > context.maxStates) {
             context.limitExceeded = true;
             return false;
         }
@@ -675,6 +799,12 @@ public class CutManager {
     public int getSeparationRounds() { return separationRounds; }
     public int getRobustSeparationRounds() { return robustSeparationRounds; }
     public int getTwoPathSeparationRounds() { return twoPathSeparationRounds; }
+    public TwoPathSeparationStats getLastTwoPathSeparationStats() {
+        return lastTwoPathSeparationStats;
+    }
+    public int getTwoPathFeasibilityCacheSize() {
+        return twoPathFeasibilityCache.size();
+    }
 
     private record RobustCandidate(String key, double violation, int rhs,
                                    Map<Long, Double> arcCoefficients) {}
@@ -682,10 +812,119 @@ public class CutManager {
     private record TwoPathCandidate(String key, double violation,
                                     Map<Long, Double> arcCoefficients) {}
 
-
     public record TwoPathFeasibility(boolean feasible, boolean complete, int states) {}
 
+    public record TwoPathSeparationStats(
+            long randomSeed,
+            int trialsPerStart,
+            double noiseMax,
+            int maxStates,
+            int startNodes,
+            int trials,
+            int growthSteps,
+            int exactChecks,
+            int cacheHits,
+            int duplicateSetSkips,
+            int completeFeasibleChecks,
+            int completeInfeasibleChecks,
+            int incompleteChecks,
+            int candidates,
+            int rowsAdded,
+            long growthTraceHash) {
+
+        private static TwoPathSeparationStats empty(
+                long randomSeed, int trialsPerStart,
+                double noiseMax, int maxStates) {
+            return new TwoPathSeparationStats(randomSeed, trialsPerStart,
+                    noiseMax, maxStates, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0L);
+        }
+    }
+
     private record TwoPathStateKey(int lastNode, String visitedKey) {}
+
+    private static final class TwoPathStatsAccumulator {
+        int startNodes;
+        int trials;
+        int growthSteps;
+        int exactChecks;
+        int cacheHits;
+        int duplicateSetSkips;
+        int completeFeasibleChecks;
+        int completeInfeasibleChecks;
+        int incompleteChecks;
+        int candidates;
+        int rowsAdded;
+        long growthTraceHash = 0xCBF29CE484222325L;
+
+        void trace(int startNode, int trial, int step, int chosenNode) {
+            growthTraceHash ^= startNode;
+            growthTraceHash *= 0x100000001B3L;
+            growthTraceHash ^= trial;
+            growthTraceHash *= 0x100000001B3L;
+            growthTraceHash ^= step;
+            growthTraceHash *= 0x100000001B3L;
+            growthTraceHash ^= chosenNode;
+            growthTraceHash *= 0x100000001B3L;
+        }
+
+        TwoPathSeparationStats snapshot(
+                long randomSeed, int trialsPerStart,
+                double noiseMax, int maxStates) {
+            return new TwoPathSeparationStats(randomSeed, trialsPerStart,
+                    noiseMax, maxStates, startNodes, trials, growthSteps,
+                    exactChecks, cacheHits, duplicateSetSkips,
+                    completeFeasibleChecks, completeInfeasibleChecks,
+                    incompleteChecks, candidates, rowsAdded, growthTraceHash);
+        }
+    }
+
+    private static final class DirectedCutFlow {
+        private final double[][] weights;
+        private final boolean[] inSet;
+        private final double[] inboundFromSet;
+        private final double[] outboundToOutside;
+        private double currentFlow;
+
+        DirectedCutFlow(BitSet initialSet, double[][] weights) {
+            this.weights = weights;
+            this.inSet = new boolean[weights.length];
+            this.inboundFromSet = new double[weights.length];
+            this.outboundToOutside = new double[weights.length];
+            for (int node = initialSet.nextSetBit(0); node >= 0;
+                 node = initialSet.nextSetBit(node + 1)) {
+                inSet[node] = true;
+            }
+            for (int from = 0; from < weights.length; from++) {
+                for (int to = 0; to < weights.length; to++) {
+                    double value = weights[from][to];
+                    if (inSet[from]) inboundFromSet[to] += value;
+                    if (!inSet[to] && from != to) outboundToOutside[from] += value;
+                    if (inSet[from] && !inSet[to]) currentFlow += value;
+                }
+            }
+        }
+
+        double currentFlow() {
+            return currentFlow;
+        }
+
+        double expandedFlow(int node) {
+            return currentFlow - inboundFromSet[node] + outboundToOutside[node];
+        }
+
+        void addNode(int node) {
+            if (inSet[node]) return;
+            double expanded = expandedFlow(node);
+            for (int other = 0; other < weights.length; other++) {
+                if (inSet[other] || other == node) continue;
+                inboundFromSet[other] += weights[node][other];
+                outboundToOutside[other] -= weights[other][node];
+            }
+            inSet[node] = true;
+            currentFlow = expanded;
+        }
+    }
 
     private static final class TwoPathSearchContext {
         final int maxStates;
@@ -695,6 +934,40 @@ public class CutManager {
         TwoPathSearchContext(int maxStates) {
             this.maxStates = maxStates;
         }
+    }
+
+    private static long longProperty(String key, long defaultValue) {
+        String value = System.getProperty(key);
+        if (value == null || value.isBlank()) return defaultValue;
+        return Long.parseLong(value.trim());
+    }
+
+    private static int positiveIntProperty(String key, int defaultValue) {
+        int value = nonNegativeIntProperty(key, defaultValue);
+        if (value <= 0) {
+            throw new IllegalArgumentException(key + " must be positive");
+        }
+        return value;
+    }
+
+    private static int nonNegativeIntProperty(String key, int defaultValue) {
+        String raw = System.getProperty(key);
+        if (raw == null || raw.isBlank()) return defaultValue;
+        int value = Integer.parseInt(raw.trim());
+        if (value < 0) {
+            throw new IllegalArgumentException(key + " must be non-negative");
+        }
+        return value;
+    }
+
+    private static double nonNegativeDoubleProperty(String key, double defaultValue) {
+        String raw = System.getProperty(key);
+        if (raw == null || raw.isBlank()) return defaultValue;
+        double value = Double.parseDouble(raw.trim());
+        if (!Double.isFinite(value) || value < 0.0) {
+            throw new IllegalArgumentException(key + " must be finite and non-negative");
+        }
+        return value;
     }
 
     /**

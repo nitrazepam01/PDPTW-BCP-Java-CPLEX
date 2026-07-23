@@ -57,6 +57,10 @@ public final class SolverConfig {
         setDefault("pdp.pricing.heuristic.enabled", "false");
         setDefault("pdp.pricing.heuristic.maxArcsPerNode", "8");
         setDefault("pdp.pricing.heuristic.ignoreOpen", "false");
+        setDefault("pdp.cuts.twoPath.randomSeed", "2009");
+        setDefault("pdp.cuts.twoPath.trialsPerStart", "1");
+        setDefault("pdp.cuts.twoPath.noiseMax", "0.0");
+        setDefault("pdp.cuts.twoPath.maxStates", "500000");
         setDefault("pdp.cg.maxIterations", "500");
     }
 
@@ -74,6 +78,10 @@ public final class SolverConfig {
         setDefault("pdp.pricing.heuristic.enabled", "true");
         setDefault("pdp.pricing.heuristic.maxArcsPerNode", "8");
         setDefault("pdp.pricing.heuristic.ignoreOpen", "true");
+        setDefault("pdp.cuts.twoPath.randomSeed", "2009");
+        setDefault("pdp.cuts.twoPath.trialsPerStart", "5");
+        setDefault("pdp.cuts.twoPath.noiseMax", "0.3");
+        setDefault("pdp.cuts.twoPath.maxStates", "500000");
         setDefault("pdp.cg.maxIterations", Integer.toString(Integer.MAX_VALUE));
     }
 
@@ -91,6 +99,10 @@ public final class SolverConfig {
         setDefault("pdp.pricing.heuristic.enabled", "false");
         setDefault("pdp.pricing.heuristic.maxArcsPerNode", "8");
         setDefault("pdp.pricing.heuristic.ignoreOpen", "false");
+        setDefault("pdp.cuts.twoPath.randomSeed", "2009");
+        setDefault("pdp.cuts.twoPath.trialsPerStart", "1");
+        setDefault("pdp.cuts.twoPath.noiseMax", "0.0");
+        setDefault("pdp.cuts.twoPath.maxStates", "500000");
         setDefault("pdp.cg.maxIterations", "12");
     }
 
@@ -166,7 +178,11 @@ public final class SolverConfig {
                         + "paperIgnoreOpen=%b,paperHeuristic=%b,"
                         + "pricingStrategy=%s,srDominance=%s,"
                         + "nodeSelection=%s,branchPriority=VEHICLE_THEN_SET_OUTFLOW,"
-                        + "cutOrder=RCI_2PATH_SR,pricingTimeLimitMs=%s,maxLabels=%s,"
+                        + "cutOrder=RCI_2PATH_SR,"
+                        + "twoPathRandomSeed=%s,twoPathTrialsPerStart=%s,"
+                        + "twoPathNoiseMax=%s,twoPathNoise=IID_UNIFORM_PER_TRIAL_ARC,"
+                        + "twoPathMaxStates=%s,twoPathFlowStop=3.0,"
+                        + "pricingTimeLimitMs=%s,maxLabels=%s,"
                         + "mergeTimeLimitMs=%s,maxMergePairs=%s,maxRoutesPerIter=%s,"
                         + "cgMaxIterations=%s,maxBranchNodes=%d,timeLimitSeconds=%s",
                 currentProfile(), group, vehicleFixedCost,
@@ -179,6 +195,10 @@ public final class SolverConfig {
                 System.getProperty("pdp.pricing.strategy", "BIDIRECTIONAL_STATIC"),
                 System.getProperty("pdp.pricing.srDominance", "TAILORED"),
                 System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND"),
+                System.getProperty("pdp.cuts.twoPath.randomSeed", "2009"),
+                System.getProperty("pdp.cuts.twoPath.trialsPerStart", "5"),
+                System.getProperty("pdp.cuts.twoPath.noiseMax", "0.3"),
+                System.getProperty("pdp.cuts.twoPath.maxStates", "500000"),
                 System.getProperty("pdp.pricing.timeLimitMs", "20000"),
                 System.getProperty("pdp.pricing.maxLabels", "200000"),
                 System.getProperty("pdp.pricing.mergeTimeLimitMs", "8000"),
