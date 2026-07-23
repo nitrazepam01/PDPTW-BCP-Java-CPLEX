@@ -1281,6 +1281,8 @@ public class Verify {
     /**
      * Compare all seven pricing strategies against an independent route
      * enumeration with nonzero SR, robust-row and SET_OUTFLOW branch duals.
+     * The four cases vary magnitudes of this combined row family; the
+     * individual SR, robust and branch contracts are checked separately above.
      * This is deliberately a fixed-dual arithmetic contract; it does not
      * claim that the heuristic robust separation itself is exhaustive.
      */
@@ -1305,7 +1307,7 @@ public class Verify {
         BitSet branchSet = bitSet(instance.getPickupIndex(0), instance.getDeliveryIndex(0));
         pdp.branching.BranchingRule branch =
                 pdp.branching.BranchingRule.createSetOutflowUp(
-                        604, branchSet, 2.4, 1, null);
+                        604, branchSet, 0.4, 1, null);
         List<SubsetRowCut> cuts = List.of(sr);
         List<CutManager.RobustRow> robustRows = List.of(ge, le);
         List<pdp.branching.BranchingRule> branchingRules = List.of(branch);
@@ -1352,6 +1354,7 @@ public class Verify {
                         failures++;
                     }
                     double actualMin = 0.0;
+                    Set<String> seen = new HashSet<>();
                     for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
                         TinyRoute direct = oracle.evaluateRoute(route.nodes);
                         double directRc = direct == null ? Double.NaN : direct.reducedCost(
@@ -1362,6 +1365,11 @@ public class Verify {
                                 || Math.abs(route.cost - direct.cost) > TINY_TOL
                                 || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
                             System.out.printf("[FAIL] %s returned-route direct audit route=%s%n",
+                                    context, Arrays.toString(route.nodes));
+                            failures++;
+                        }
+                        if (!seen.add(Arrays.toString(route.nodes))) {
+                            System.out.printf("[FAIL] %s duplicate returned route=%s%n",
                                     context, Arrays.toString(route.nodes));
                             failures++;
                         }

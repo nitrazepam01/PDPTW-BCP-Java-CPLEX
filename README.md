@@ -2759,15 +2759,11 @@ incumbent=42.099751242, served=3
 当前 cut-aware lower-bound gate 必须继续保留。`Verify.java --tiny-oracle` 已经加入一组
 固定非零行对偶组合，但这只是 arithmetic contract，不足以解除 gate。当前已覆盖：
 
-```text
-case A: one SR dual, no robust/branch dual
-case B: one GE robust dual and one LE robust dual
-case C: SR + robust dual together
-case D: each case plus vehicle/SET_OUTFLOW branch dual
-```
-
-当前实测为 4 fixed dual cases x 7 strategies，0 failures。每个 case 对 7 种 strategy
-比较：
+当前实测为 4 个“SR + 两条 robust（GE/LE）+ SET_OUTFLOW branch”固定 dual 组合
+× 7 strategies，0 failures；SR-only、robust-only、branch-only 的 row 合同仍由前面的
+独立检查覆盖。组合中的 SET_OUTFLOW_UP 右端为 0.4（取整后为 1），因此该 contract
+对应一个可行的 tiny branch child；前面的 branching row contract 另行保留 2.4 的取整
+测试。每个组合对 7 种 strategy 比较：
 
 1. exhaustive elementary route enumeration 的最小 direct reduced cost；
 2. labeling 返回的最小 direct reduced cost；
