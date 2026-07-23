@@ -12,6 +12,7 @@ public final class SolverConfig {
     public static final String PAPER_EXACT_PROFILE = "PAPER_EXACT_BCP";
     public static final int PAPER_EXACT_MAX_BRANCH_NODES = Integer.MAX_VALUE;
     public static final double PAPER_EXACT_TIME_LIMIT_SECONDS = 3600.0;
+    public static final double RC_VEHICLE_FIXED_COST = 10_000.0;
 
     public enum PaperInstanceGroup {
         UNSPECIFIED,
@@ -25,6 +26,10 @@ public final class SolverConfig {
         public boolean usesVehicleBranchBeforeCuts() {
             return this == RC || this == RC_PLUS
                     || this == RC_REVERSE || this == RC_PLUS_REVERSE;
+        }
+
+        public double vehicleFixedCost() {
+            return usesVehicleBranchBeforeCuts() ? RC_VEHICLE_FIXED_COST : 0.0;
         }
 
         public static PaperInstanceGroup parse(String value) {
@@ -106,11 +111,13 @@ public final class SolverConfig {
     public static PaperInstanceGroup inferPaperInstanceGroup(String filePath) {
         if (filePath == null || filePath.isBlank()) return PaperInstanceGroup.UNSPECIFIED;
         String normalized = filePath.replace('\\', '/').toLowerCase(Locale.ROOT);
-        boolean reverse = normalized.contains("_reverse");
-        if (normalized.contains("/pdptw_instances/rc/")) {
+        String name = normalized.substring(normalized.lastIndexOf('/') + 1);
+        boolean reverse = name.contains("_reverse");
+        if (name.matches("^(aa|bb|cc|dd)(30|35|40|45|50|55|60|65|70|75)"
+                + "(?:_[0-9]+(?:v[0-9]+)?)?(?:_reverse)?\\.ll$")) {
             return reverse ? PaperInstanceGroup.RC_REVERSE : PaperInstanceGroup.RC;
         }
-        if (normalized.contains("/pdptw_instances/ll/")) {
+        if (name.matches("^(lc|lr|lrc)[0-9]{3}(?:_reverse)?\\.txt$")) {
             return reverse ? PaperInstanceGroup.LL_REVERSE : PaperInstanceGroup.LL;
         }
         return PaperInstanceGroup.UNSPECIFIED;
@@ -127,6 +134,17 @@ public final class SolverConfig {
                                            boolean robustCuts, boolean ngRoutes, int ngK,
                                            int maxBranchNodes, double timeLimitSeconds,
                                            PaperInstanceGroup paperInstanceGroup) {
+        PaperInstanceGroup group = paperInstanceGroup == null
+                ? PaperInstanceGroup.UNSPECIFIED : paperInstanceGroup;
+        return configurationLine(branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
+                maxBranchNodes, timeLimitSeconds, group, group.vehicleFixedCost());
+    }
+
+    public static String configurationLine(boolean branchAndPrice, boolean cuts,
+                                           boolean robustCuts, boolean ngRoutes, int ngK,
+                                           int maxBranchNodes, double timeLimitSeconds,
+                                           PaperInstanceGroup paperInstanceGroup,
+                                           double vehicleFixedCost) {
         String timeLimit = Double.isInfinite(timeLimitSeconds)
                 ? "INF" : String.format(Locale.ROOT, "%.9g", timeLimitSeconds);
         PaperInstanceGroup group = paperInstanceGroup == null
@@ -139,7 +157,8 @@ public final class SolverConfig {
         String pricingPipeline = heuristicPricing
                 ? "ARC_REDUCED_THEN_EXACT" : "EXACT_ONLY";
         return String.format(Locale.ROOT,
-                "SOLVER_CONFIG,profile=%s,paperGroup=%s,vehicleBranchBeforeCuts=%b,"
+                "SOLVER_CONFIG,profile=%s,paperGroup=%s,vehicleFixedCost=%.9g,"
+                        + "vehicleBranchBeforeCuts=%b,"
                         + "branchAndPrice=%b,cuts=%b,robustCuts=%b,"
                         + "ngRoutes=%b,ngK=%d,pricingPipeline=%s,heuristicPricing=%b,"
                         + "heuristicMaxArcsPerNode=%s,heuristicIgnoreOpen=%b,"
@@ -150,7 +169,8 @@ public final class SolverConfig {
                         + "cutOrder=RCI_2PATH_SR,pricingTimeLimitMs=%s,maxLabels=%s,"
                         + "mergeTimeLimitMs=%s,maxMergePairs=%s,maxRoutesPerIter=%s,"
                         + "cgMaxIterations=%s,maxBranchNodes=%d,timeLimitSeconds=%s",
-                currentProfile(), group, group.usesVehicleBranchBeforeCuts(),
+                currentProfile(), group, vehicleFixedCost,
+                group.usesVehicleBranchBeforeCuts(),
                 branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
                 pricingPipeline, heuristicPricing,
                 System.getProperty("pdp.pricing.heuristic.maxArcsPerNode", "8"),

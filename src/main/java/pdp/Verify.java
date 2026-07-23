@@ -107,6 +107,7 @@ public class Verify {
         int failures = 0;
         try {
             failures += checkPaperExactProfileContract();
+            failures += checkPaperVehicleFixedCostContract();
             failures += checkSubsetRowCutContract();
             failures += checkRobustRowContract();
             failures += checkRobustSeparationContract();
@@ -262,6 +263,61 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] paper exact profile: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkPaperVehicleFixedCostContract() {
+        List<String> violations = new ArrayList<>();
+        if (SolverConfig.inferPaperInstanceGroup(
+                    "PDPTW_instances/RC/AA30_12.ll")
+                    != SolverConfig.PaperInstanceGroup.RC
+                || SolverConfig.inferPaperInstanceGroup(
+                    "PDPTW_instances/RC/probe18.ll")
+                    != SolverConfig.PaperInstanceGroup.UNSPECIFIED
+                || SolverConfig.inferPaperInstanceGroup(
+                    "PDPTW_instances/RC/t_AA30_12.ll")
+                    != SolverConfig.PaperInstanceGroup.UNSPECIFIED) {
+            violations.add("strict RC filename inference");
+        }
+
+        PDPTWInstance instance = buildWideThreeRequestInstance()
+                .withVehicleFixedCost(SolverConfig.RC_VEHICLE_FIXED_COST);
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        double[] requestDuals = {4_000.0, 4_000.0, 4_000.0};
+        double expected = oracle.enumerateAllRoutes().stream()
+                .mapToDouble(route -> route.reducedCost(requestDuals, 0.0))
+                .min().orElse(Double.POSITIVE_INFINITY);
+        BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance);
+        pricing.setPricingStrategy(
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC);
+        pricing.setDualPrices(requestDuals, 0.0);
+        int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+        BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+        if (!result.isExhaustive()
+                || BidirectionalLabelingSolver.auditMismatchCount != auditBefore
+                || Math.abs(result.getBestReducedCost() - expected) > TINY_TOL
+                || result.getRoutes().stream().anyMatch(route ->
+                    route.cost < SolverConfig.RC_VEHICLE_FIXED_COST - TINY_TOL)) {
+            violations.add("fixed vehicle cost in exact pricing and RC audit");
+        }
+
+        String config = SolverConfig.configurationLine(true, true, true, false, 6,
+                10, 30.0, SolverConfig.PaperInstanceGroup.RC,
+                instance.getVehicleFixedCost());
+        if (!config.contains("paperGroup=RC")
+                || !config.contains("vehicleFixedCost=10000.0000")
+                || !config.contains("vehicleBranchBeforeCuts=true")) {
+            violations.add("vehicle fixed cost in structured configuration");
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] RC vehicle fixed cost: strict group inference, "
+                    + "exact pricing and config audit");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] RC vehicle fixed cost: " + violation);
         }
         return violations.size();
     }
@@ -5253,7 +5309,8 @@ public class Verify {
                     int[] nodes = Arrays.copyOf(path, depth + 1);
                     nodes[depth] = end;
                     routes.add(new TinyRoute(nodes,
-                            cost + instance.getTravelTime(current, end), deliveredMask));
+                            cost + instance.getTravelTime(current, end)
+                                    + instance.getVehicleFixedCost(), deliveredMask));
                 }
             }
 
@@ -5330,7 +5387,8 @@ public class Verify {
                 load = nextLoad;
             }
             if (Math.abs(load) > EPS) return null;
-            return new TinyRoute(nodes.clone(), cost, deliveredMask);
+            return new TinyRoute(nodes.clone(),
+                    cost + instance.getVehicleFixedCost(), deliveredMask);
         }
 
         private double nextServiceStart(int current, int next, double currentTime) {

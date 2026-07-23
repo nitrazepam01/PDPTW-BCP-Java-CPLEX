@@ -762,7 +762,7 @@ public class BranchAndPrice {
         }
         List<Integer> path = new ArrayList<>(sequence.length);
         Map<Integer, int[]> requestCounts = new HashMap<>();
-        double routeCost = 0.0;
+        double routeCost = sequence.length > 2 ? instance.getVehicleFixedCost() : 0.0;
         for (int position = 0; position < sequence.length; position++) {
             int nodeIndex = sequence[position];
             if (nodeIndex < 0 || nodeIndex >= instance.getNumNodes()) {

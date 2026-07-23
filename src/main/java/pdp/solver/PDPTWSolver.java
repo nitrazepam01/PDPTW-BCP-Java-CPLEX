@@ -113,9 +113,11 @@ public class PDPTWSolver {
         System.out.println("  - Tree node selection: "
                 + System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND"));
         System.out.println("  - Paper instance group: " + paperInstanceGroup);
+        System.out.println("  - Vehicle fixed cost: " + instance.getVehicleFixedCost());
         System.out.println(SolverConfig.configurationLine(
                 enableBranchAndPrice, enableCuts, enableRobustCuts, enableNGRoutes,
-                ngKSize, maxBranchNodes, timeLimit, paperInstanceGroup));
+                ngKSize, maxBranchNodes, timeLimit, paperInstanceGroup,
+                instance.getVehicleFixedCost()));
         System.out.println();
 
         // Initialize cut manager

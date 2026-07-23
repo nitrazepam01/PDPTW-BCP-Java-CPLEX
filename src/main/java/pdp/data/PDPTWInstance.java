@@ -16,6 +16,7 @@ public class PDPTWInstance {
     private final double vehicleCapacity;   // Q
     private final double maxRouteDuration;  // Maximum route duration (optional)
     private final int numVehicles;          // Available vehicles
+    private final double vehicleFixedCost;  // Charged once for every non-empty route
 
     // Convenience: all nodes (0 = startDepot, ... , N-1 = endDepot)
     private final List<Node> allNodes;
@@ -27,6 +28,14 @@ public class PDPTWInstance {
     public PDPTWInstance(String name, Node startDepot, Node endDepot,
                          List<Request> requests, double vehicleCapacity,
                          double maxRouteDuration, int numVehicles) {
+        this(name, startDepot, endDepot, requests, vehicleCapacity,
+                maxRouteDuration, numVehicles, 0.0);
+    }
+
+    public PDPTWInstance(String name, Node startDepot, Node endDepot,
+                         List<Request> requests, double vehicleCapacity,
+                         double maxRouteDuration, int numVehicles,
+                         double vehicleFixedCost) {
         this.name = name;
         this.startDepot = startDepot;
         this.endDepot = endDepot;
@@ -34,6 +43,7 @@ public class PDPTWInstance {
         this.vehicleCapacity = vehicleCapacity;
         this.maxRouteDuration = maxRouteDuration;
         this.numVehicles = numVehicles;
+        this.vehicleFixedCost = vehicleFixedCost;
 
         // Build allNodes list: [startDepot, pickup1, delivery1, pickup2, delivery2, ..., endDepot]
         this.allNodes = new ArrayList<>();
@@ -83,6 +93,7 @@ public class PDPTWInstance {
     public double getVehicleCapacity() { return vehicleCapacity; }
     public double getMaxRouteDuration() { return maxRouteDuration; }
     public int getNumVehicles() { return numVehicles; }
+    public double getVehicleFixedCost() { return vehicleFixedCost; }
     public int getNumRequests() { return requests.size(); }
     public List<Node> getAllNodes() { return allNodes; }
     public int getNumNodes() { return allNodes.size(); }
@@ -122,6 +133,12 @@ public class PDPTWInstance {
     /** Check if node is a delivery in the allNodes list. */
     public boolean isDelivery(int nodeIndex) {
         return allNodes.get(nodeIndex).isDelivery();
+    }
+
+    public PDPTWInstance withVehicleFixedCost(double fixedCost) {
+        if (Double.compare(vehicleFixedCost, fixedCost) == 0) return this;
+        return new PDPTWInstance(name, startDepot, endDepot, requests,
+                vehicleCapacity, maxRouteDuration, numVehicles, fixedCost);
     }
 
     /**

@@ -207,9 +207,6 @@ public class Main {
                     return;
                 }
             }
-            PDPTWInstance instance = PDPTWInstance.loadFromFile(filePath);
-            System.out.println("Loaded: " + instance);
-
             SolverConfig.PaperInstanceGroup effectiveGroup = requestedGroup;
             if (effectiveGroup == SolverConfig.PaperInstanceGroup.UNSPECIFIED
                     && SolverConfig.isPaperExactProfile()) {
@@ -219,6 +216,10 @@ public class Main {
                             + effectiveGroup + " from path: " + filePath);
                 }
             }
+
+            PDPTWInstance instance = PDPTWInstance.loadFromFile(filePath)
+                    .withVehicleFixedCost(effectiveGroup.vehicleFixedCost());
+            System.out.println("Loaded: " + instance);
 
             PDPTWSolver solver = new PDPTWSolver(instance);
             solver.setPaperInstanceGroup(effectiveGroup);
@@ -238,7 +239,7 @@ public class Main {
                         solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
                          solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(),
                          ngK, solver.getMaxBranchNodes(), solver.getTimeLimit(),
-                         solver.getPaperInstanceGroup()));
+                         solver.getPaperInstanceGroup(), instance.getVehicleFixedCost()));
                 out.println(solution);
             }
             System.out.println("\nSolution saved to: " + outputPath);

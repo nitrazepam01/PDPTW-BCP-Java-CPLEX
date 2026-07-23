@@ -188,7 +188,8 @@ public class ColumnGenerationSolver {
             int[] route = new int[]{instance.getStartDepotIndex(), pickup, delivery, instance.getEndDepotIndex()};
             double cost = instance.getTravelTime(instance.getStartDepotIndex(), pickup)
                     + instance.getTravelTime(pickup, delivery)
-                    + instance.getTravelTime(delivery, instance.getEndDepotIndex());
+                    + instance.getTravelTime(delivery, instance.getEndDepotIndex())
+                    + instance.getVehicleFixedCost();
             List<Integer> routeNodes = Arrays.stream(route).boxed().toList();
             if (RouteChecker.isRouteFeasible(instance, routeNodes)) {
                 addExistingColumn(new Column(nextColumnId++, route, cost, 0, instance));

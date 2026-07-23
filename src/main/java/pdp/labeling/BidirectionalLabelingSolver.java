@@ -1240,7 +1240,8 @@ public class BidirectionalLabelingSolver {
     }
 
     private double routeCost(int[] arr) {
-        double cost = 0.0;
+        double cost = arr != null && arr.length > 2
+                ? instance.getVehicleFixedCost() : 0.0;
         for (int i = 1; i < arr.length; i++) {
             cost += instance.getTravelTime(arr[i - 1], arr[i]);
         }

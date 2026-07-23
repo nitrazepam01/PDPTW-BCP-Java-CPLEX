@@ -113,7 +113,17 @@ public class ResourceExtensionFunction {
     }
 
     private double rawArcReducedCost(int from, int to, double alpha) {
-        double value = (zeroTravelCost ? 0.0 : instance.getTravelTime(from, to))
+        double objectiveArcCost = 0.0;
+        if (!zeroTravelCost) {
+            objectiveArcCost = instance.getTravelTime(from, to);
+            if (from == instance.getStartDepotIndex()) {
+                objectiveArcCost += 0.5 * instance.getVehicleFixedCost();
+            }
+            if (to == instance.getEndDepotIndex()) {
+                objectiveArcCost += 0.5 * instance.getVehicleFixedCost();
+            }
+        }
+        double value = objectiveArcCost
                 - 0.5 * splitVertexDual(from, alpha)
                 - 0.5 * splitVertexDual(to, alpha);
         for (CutManager.RobustRow row : robustRows) {
