@@ -23,6 +23,7 @@ public class PDPTWSolver {
     // Configuration
     private boolean enableBranchAndPrice;
     private boolean enableCuts;
+    private boolean enableRobustCuts;
     private boolean enableNGRoutes;
     private int ngKSize;
     private int maxBranchNodes;
@@ -40,6 +41,7 @@ public class PDPTWSolver {
         this.bestObjective = Double.MAX_VALUE;
         this.enableBranchAndPrice = false; // Default: LP relaxation only
         this.enableCuts = true;
+        this.enableRobustCuts = false;
         this.enableNGRoutes = true; // NG relaxation (Section 4.1) for tractability
         this.ngKSize = 6;
         this.maxBranchNodes = 100;
@@ -50,6 +52,7 @@ public class PDPTWSolver {
 
     public void setEnableBranchAndPrice(boolean val) { this.enableBranchAndPrice = val; }
     public void setEnableCuts(boolean val) { this.enableCuts = val; }
+    public void setEnableRobustCuts(boolean val) { this.enableRobustCuts = val; }
     public void setEnableNGRoutes(boolean val) { this.enableNGRoutes = val; }
     public void setNgKSize(int k) { this.ngKSize = k; }
     public void setMaxBranchNodes(int n) { this.maxBranchNodes = n; }
@@ -74,6 +77,8 @@ public class PDPTWSolver {
         System.out.println("  - Bidirectional labeling: YES");
         System.out.println("  - NG-route relaxation: " + (enableNGRoutes ? "YES (K=" + ngKSize + ")" : "NO"));
         System.out.println("  - Subset-Row cuts: " + (enableCuts ? "YES" : "NO"));
+        System.out.println("  - Rounded-capacity robust cuts: "
+                + (enableCuts && enableRobustCuts ? "YES" : "NO"));
         System.out.println("  - Branch-and-Price: " + (enableBranchAndPrice ? "YES" : "NO (LP only)"));
         System.out.println();
 
@@ -85,6 +90,7 @@ public class PDPTWSolver {
             System.out.println("--- Phase 1: Branch-and-Price ---");
             BranchAndPrice bap = new BranchAndPrice(instance, cutManager, maxBranchNodes, timeLimit);
             bap.setEnableCuts(enableCuts);
+            bap.setEnableRobustCuts(enableRobustCuts);
             bap.setUseNGRoutes(enableNGRoutes);
             bap.setNgKSize(ngKSize);
 
@@ -103,6 +109,7 @@ public class PDPTWSolver {
             ColumnGenerationSolver cgSolver = new ColumnGenerationSolver(instance);
             cgSolver.setCutManager(cutManager);
             cgSolver.setEnableCuts(enableCuts);
+            cgSolver.setEnableRobustSeparation(enableRobustCuts);
             cgSolver.setUseNGRoutes(enableNGRoutes);
             cgSolver.setNgKSize(ngKSize);
 

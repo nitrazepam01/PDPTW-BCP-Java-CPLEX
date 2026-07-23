@@ -42,6 +42,7 @@ public class BranchAndPrice {
 
     // Configuration flags
     private boolean enableCuts;
+    private boolean enableRobustCuts;
     private boolean useNGRoutes;
     private int ngKSize;
 
@@ -59,11 +60,13 @@ public class BranchAndPrice {
         this.openNodes = new PriorityQueue<>(
                 (a, b) -> Double.compare(a.getLpObjective(), b.getLpObjective()));
         this.enableCuts = true;
+        this.enableRobustCuts = false;
         this.useNGRoutes = true; // NG relaxation (Section 4.1) for tractability
         this.ngKSize = 6;
     }
 
     public void setEnableCuts(boolean val) { this.enableCuts = val; }
+    public void setEnableRobustCuts(boolean val) { this.enableRobustCuts = val; }
     public void setUseNGRoutes(boolean val) { this.useNGRoutes = val; }
     public void setNgKSize(int k) { this.ngKSize = k; }
 
@@ -193,6 +196,7 @@ public class BranchAndPrice {
         ColumnGenerationSolver cgSolver = new ColumnGenerationSolver(instance, this);
         cgSolver.setBranchingRules(node.getBranchingRules());
         cgSolver.setEnableCuts(enableCuts);
+        cgSolver.setEnableRobustSeparation(enableRobustCuts);
         cgSolver.setCutManager(cutManager);
         cgSolver.setUseNGRoutes(useNGRoutes);
         cgSolver.setNgKSize(ngKSize);

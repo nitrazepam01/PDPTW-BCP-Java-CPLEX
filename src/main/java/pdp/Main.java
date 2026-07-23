@@ -21,6 +21,7 @@ import java.util.*;
  *   Options:
  *     --bp           Enable Branch-and-Price (default: LP only)
  *     --nocuts       Disable Subset-Row cuts
+ *     --robust       Enable rounded-capacity robust-cut separation
  *     --nong         Disable NG-route relaxation
  *     --ngk=<int>    NG-set size (default: 6)
  *     --pricing=<full|static|static-sw|dynamic|dynamic-sw|forward|backward>
@@ -36,6 +37,7 @@ public class Main {
         String instanceFile = null;
         boolean branchAndPrice = false;
         boolean enableCuts = true;
+        boolean enableRobustCuts = false;
         boolean enableNGRoutes = true; // NG relaxation (Section 4.1) for tractability
         int ngKSize = 6;
         int maxBranchNodes = 100;
@@ -51,6 +53,7 @@ public class Main {
             switch (arg) {
                 case "--bp" -> branchAndPrice = true;
                 case "--nocuts" -> enableCuts = false;
+                case "--robust" -> enableRobustCuts = true;
                 case "--nong" -> enableNGRoutes = false;
                 default -> {
                     if (arg.startsWith("--ngk=")) {
@@ -88,26 +91,29 @@ public class Main {
 
         if (instanceFile != null) {
             solveFromFile(instanceFile, branchAndPrice, enableCuts,
-                    enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+                    enableRobustCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
         } else {
             // If a PDPTW_instances folder exists in the project root, run all instances
             File instDir = new File("PDPTW_instances");
             if (instDir.exists() && instDir.isDirectory()) {
                 System.out.println("Found PDPTW_instances folder. Running all instances inside...");
-                runInstancesFolder(instDir, branchAndPrice, enableCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+                runInstancesFolder(instDir, branchAndPrice, enableCuts, enableRobustCuts,
+                        enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
             } else {
-                runDemo(branchAndPrice, enableCuts, enableNGRoutes, ngKSize);
+                runDemo(branchAndPrice, enableCuts, enableRobustCuts, enableNGRoutes, ngKSize);
             }
         }
     }
 
     private static void runInstancesFolder(File folder, boolean branchAndPrice, boolean enableCuts,
-                                           boolean enableNGRoutes, int ngKSize, int maxBranchNodes, double timeLimit) {
+                                           boolean enableRobustCuts, boolean enableNGRoutes,
+                                           int ngKSize, int maxBranchNodes, double timeLimit) {
         List<File> toProcess = new ArrayList<>();
         collectInstanceFiles(folder, toProcess);
         for (File f : toProcess) {
             System.out.println("\n=== Running instance: " + f.getAbsolutePath() + " ===\n");
-            solveFromFile(f.getAbsolutePath(), branchAndPrice, enableCuts, enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
+            solveFromFile(f.getAbsolutePath(), branchAndPrice, enableCuts, enableRobustCuts,
+                    enableNGRoutes, ngKSize, maxBranchNodes, timeLimit);
         }
     }
 
@@ -132,7 +138,8 @@ public class Main {
     }
 
     private static void solveFromFile(String filePath, boolean bp, boolean cuts,
-                                       boolean ng, int ngK, int maxNodes, double timeLim) {
+                                       boolean robustCuts, boolean ng, int ngK,
+                                       int maxNodes, double timeLim) {
         try {
             System.out.println("Loading instance from: " + filePath);
             // Quick sanity check: skip files that are solver outputs (start with 'Instance:' or 'PDPTW SOLUTION')
@@ -165,6 +172,7 @@ public class Main {
             PDPTWSolver solver = new PDPTWSolver(instance);
             solver.setEnableBranchAndPrice(bp);
             solver.setEnableCuts(cuts);
+            solver.setEnableRobustCuts(robustCuts);
             solver.setEnableNGRoutes(ng);
             solver.setNgKSize(ngK);
             solver.setMaxBranchNodes(maxNodes);
@@ -185,7 +193,7 @@ public class Main {
     }
 
     private static void runDemo(boolean branchAndPrice, boolean enableCuts,
-                                boolean enableNGRoutes, int ngKSize) {
+                                boolean enableRobustCuts, boolean enableNGRoutes, int ngKSize) {
         System.out.println("╔══════════════════════════════════════════════╗");
         System.out.println("║  PDPTW Demo - Full Algorithm Implementation ║");
         System.out.println("║  Gschwind, Irnich, Rothenbächer, Tilk 2018  ║");
@@ -229,6 +237,7 @@ public class Main {
         PDPTWSolver solver = new PDPTWSolver(instance);
         solver.setEnableBranchAndPrice(branchAndPrice);
         solver.setEnableCuts(enableCuts);
+        solver.setEnableRobustCuts(enableRobustCuts);
         solver.setEnableNGRoutes(enableNGRoutes);
         solver.setNgKSize(ngKSize);
         solver.setMaxBranchNodes(50);

@@ -17,6 +17,7 @@ import java.util.*;
 public class CutManager {
 
     public static final int DEFAULT_MAX_CUTS = 60;
+    public static final int DEFAULT_MAX_ROBUST_ROWS = 60;
 
     private final PDPTWInstance instance;
     private final int numRequests;
@@ -27,8 +28,11 @@ public class CutManager {
 
     private final int maxSubsetSize;
     private final int maxCuts;
+    private final int maxRobustRows;
     private final double violationThreshold;
     private int separationRounds;
+    private int robustSeparationRounds;
+    private int nextRobustRowId;
 
     public CutManager(PDPTWInstance instance) {
         this(instance, 3, 1e-3, DEFAULT_MAX_CUTS);
@@ -45,10 +49,13 @@ public class CutManager {
         this.maxSubsetSize = maxSubsetSize;
         this.violationThreshold = violationThreshold;
         this.maxCuts = Math.max(0, maxCuts);
+        this.maxRobustRows = DEFAULT_MAX_ROBUST_ROWS;
         this.cuts = new ArrayList<>();
         this.robustRows = new ArrayList<>();
         this.nextCutId = 0;
         this.separationRounds = 0;
+        this.robustSeparationRounds = 0;
+        this.nextRobustRowId = 0;
     }
 
     public List<SubsetRowCut> getCuts() { return Collections.unmodifiableList(cuts); }
@@ -72,6 +79,167 @@ public class CutManager {
             if (robustRows.size() > before) added++;
         }
         return added;
+    }
+
+    /**
+     * Deterministic constructive separation for rounded-capacity inequalities.
+     * This method is intentionally separate from the default SR loop because
+     * the paper describes the robust separation as a heuristic rather than a
+     * uniquely reproducible exhaustive procedure.
+     */
+    public List<RobustRow> separateRoundedCapacityCuts(List<Column> columns,
+                                                        double[] solution) {
+        List<RobustRow> newRows = new ArrayList<>();
+        if (columns == null || solution == null || solution.length == 0
+                || robustRows.size() >= maxRobustRows) return newRows;
+        robustSeparationRounds++;
+
+        int lastCustomer = instance.getNumNodes() - 1;
+        List<RobustCandidate> candidates = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        for (int seed = 1; seed < lastCustomer; seed++) {
+            BitSet set = new BitSet(instance.getNumNodes());
+            set.set(seed);
+            growRoundedCapacityCandidate(set, columns, solution, candidates, seen);
+        }
+        for (int r = 0; r < numRequests; r++) {
+            BitSet set = new BitSet(instance.getNumNodes());
+            set.set(instance.getPickupIndex(r));
+            set.set(instance.getDeliveryIndex(r));
+            growRoundedCapacityCandidate(set, columns, solution, candidates, seen);
+        }
+
+        candidates.sort(Comparator
+                .comparingDouble(RobustCandidate::violation).reversed()
+                .thenComparing(RobustCandidate::key));
+        int remaining = maxRobustRows - robustRows.size();
+        for (int i = 0; i < candidates.size() && newRows.size() < remaining; i++) {
+            RobustCandidate candidate = candidates.get(i);
+            RobustRow row = new RobustRow(nextRobustRowId++, "RCI",
+                    RobustRow.Sense.GE, candidate.arcCoefficients(), candidate.rhs());
+            if (!robustRows.contains(row)) {
+                robustRows.add(row);
+                newRows.add(row);
+            }
+        }
+
+        if (!newRows.isEmpty()) {
+            System.out.printf("  [RobustCuts] Round %d: added %d rounded-capacity rows "
+                            + "(total %d)%n",
+                    robustSeparationRounds, newRows.size(), robustRows.size());
+        }
+        return newRows;
+    }
+
+    private void growRoundedCapacityCandidate(BitSet seed,
+                                              List<Column> columns,
+                                              double[] solution,
+                                              List<RobustCandidate> candidates,
+                                              Set<String> seen) {
+        BitSet current = (BitSet) seed.clone();
+        int customerCount = instance.getNumNodes() - 2;
+        for (int step = 0; step < customerCount; step++) {
+            addRoundedCapacityCandidate(current, columns, solution, candidates, seen);
+            int bestNode = -1;
+            double bestFlow = Double.POSITIVE_INFINITY;
+            for (int node = 1; node < instance.getNumNodes() - 1; node++) {
+                if (current.get(node)) continue;
+                BitSet expanded = (BitSet) current.clone();
+                expanded.set(node);
+                double flow = cutSetFlow(expanded, columns, solution);
+                if (flow < bestFlow - 1e-9
+                        || (Math.abs(flow - bestFlow) <= 1e-9 && node < bestNode)) {
+                    bestFlow = flow;
+                    bestNode = node;
+                }
+            }
+            if (bestNode < 0) break;
+            current.set(bestNode);
+        }
+    }
+
+    private void addRoundedCapacityCandidate(BitSet set,
+                                             List<Column> columns,
+                                             double[] solution,
+                                             List<RobustCandidate> candidates,
+                                             Set<String> seen) {
+        int customerCount = instance.getNumNodes() - 2;
+        if (set.isEmpty() || set.cardinality() >= customerCount) return;
+        String key = bitSetKey(set);
+        if (!seen.add(key)) return;
+
+        int rhs = roundedCapacityRhs(set);
+        Map<Long, Double> arcs = cutSetArcCoefficients(set);
+        double lhs = 0.0;
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            if (solution[k] <= 1e-9) continue;
+            lhs += solution[k] * routeCoefficient(arcs, columns.get(k).getNodeSequence());
+        }
+        double violation = rhs - lhs;
+        if (violation > violationThreshold) {
+            candidates.add(new RobustCandidate(key, violation, rhs, arcs));
+        }
+    }
+
+    private int roundedCapacityRhs(BitSet set) {
+        double predecessorLoad = 0.0;
+        double successorLoad = 0.0;
+        double capacity = instance.getVehicleCapacity();
+        for (int r = 0; r < numRequests; r++) {
+            int pickup = instance.getPickupIndex(r);
+            int delivery = instance.getDeliveryIndex(r);
+            if (set.get(delivery) && !set.get(pickup)) {
+                predecessorLoad += instance.getNode(pickup).getLoad();
+            }
+            if (set.get(pickup) && !set.get(delivery)) {
+                successorLoad -= instance.getNode(delivery).getLoad();
+            }
+        }
+        int a = capacity > 1e-9
+                ? (int) Math.ceil(Math.max(0.0, predecessorLoad) / capacity - 1e-9) : 0;
+        int b = capacity > 1e-9
+                ? (int) Math.ceil(Math.max(0.0, successorLoad) / capacity - 1e-9) : 0;
+        return Math.max(1, Math.max(a, b));
+    }
+
+    private Map<Long, Double> cutSetArcCoefficients(BitSet set) {
+        Map<Long, Double> arcs = new LinkedHashMap<>();
+        for (int from = 0; from < instance.getNumNodes(); from++) {
+            if (!set.get(from)) continue;
+            for (int to = 0; to < instance.getNumNodes(); to++) {
+                if (set.get(to) || !instance.isFeasibleArc(from, to)) continue;
+                arcs.put(RobustRow.arcKey(from, to), 1.0);
+            }
+        }
+        return arcs;
+    }
+
+    private static double routeCoefficient(Map<Long, Double> arcs, int[] route) {
+        double value = 0.0;
+        for (int i = 1; i < route.length; i++) {
+            value += arcs.getOrDefault(RobustRow.arcKey(route[i - 1], route[i]), 0.0);
+        }
+        return value;
+    }
+
+    private double cutSetFlow(BitSet set, List<Column> columns, double[] solution) {
+        Map<Long, Double> arcs = cutSetArcCoefficients(set);
+        double flow = 0.0;
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            if (solution[k] <= 1e-9) continue;
+            flow += solution[k] * routeCoefficient(arcs, columns.get(k).getNodeSequence());
+        }
+        return flow;
+    }
+
+    private static String bitSetKey(BitSet set) {
+        StringBuilder key = new StringBuilder();
+        for (int node = set.nextSetBit(0); node >= 0; node = set.nextSetBit(node + 1)) {
+            if (key.length() > 0) key.append(',');
+            key.append(node);
+        }
+        return key.toString();
     }
 
     public void addCut(SubsetRowCut cut) {
@@ -234,8 +402,13 @@ public class CutManager {
 
     public int getNumCuts() { return cuts.size(); }
     public int getNumRobustRows() { return robustRows.size(); }
+    public int getMaxRobustRows() { return maxRobustRows; }
     public int getMaxCuts() { return maxCuts; }
     public int getSeparationRounds() { return separationRounds; }
+    public int getRobustSeparationRounds() { return robustSeparationRounds; }
+
+    private record RobustCandidate(String key, double violation, int rhs,
+                                   Map<Long, Double> arcCoefficients) {}
 
     /**
      * Robust master row. Coefficients are stored per directed arc and

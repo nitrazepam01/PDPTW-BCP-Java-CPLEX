@@ -51,6 +51,7 @@ public class ColumnGenerationSolver {
 
     // Configuration
     private boolean enableCuts;
+    private boolean enableRobustSeparation;
     private boolean useNGRoutes;
     private int ngKSize;
     private boolean enableBranching;
@@ -77,6 +78,7 @@ public class ColumnGenerationSolver {
         this.iterationCount = 0;
         this.pricingCallCount = 0;
         this.enableCuts = true;
+        this.enableRobustSeparation = false;
         this.useNGRoutes = true;    // NG relaxation (Section 4.1) for tractability
         this.ngKSize = 6;
         this.enableBranching = false;
@@ -102,6 +104,8 @@ public class ColumnGenerationSolver {
     }
 
     public void setEnableCuts(boolean val) { this.enableCuts = val; }
+
+    public void setEnableRobustSeparation(boolean val) { this.enableRobustSeparation = val; }
 
     public void setUseNGRoutes(boolean val) { this.useNGRoutes = val; }
 
@@ -222,6 +226,17 @@ public class ColumnGenerationSolver {
             // === Step 2: Separate cuts from this exact RMP version ===
             if (enableCuts && cutManager != null
                     && master.getPositiveRobustArtificialMass() <= ARTIFICIAL_TOL) {
+                if (enableRobustSeparation) {
+                    int robustRowsAdded = separateAndAddRobustCuts();
+                    if (robustRowsAdded > 0) {
+                        System.out.printf("  CG Iter %d: RMP=%.4f, added %d rounded-capacity "
+                                        + "rows; re-solving model v%d%n",
+                                iterationCount, rmpValue, robustRowsAdded,
+                                master.getModelVersion());
+                        pricingSolver.setRobustRows(master.getActiveRobustRows());
+                        continue;
+                    }
+                }
                 int robustRowsAdded = master.addRobustRows(cutManager.getRobustRows());
                 if (robustRowsAdded > 0) {
                     pricingSolver.setRobustRows(master.getActiveRobustRows());
@@ -414,6 +429,15 @@ public class ColumnGenerationSolver {
             return added;
         }
         return 0;
+    }
+
+    private int separateAndAddRobustCuts() {
+        if (cutManager == null) return 0;
+        double[] sol = master.getSolution();
+        List<CutManager.RobustRow> newRows =
+                cutManager.separateRoundedCapacityCuts(columns, sol);
+        if (newRows.isEmpty()) return 0;
+        return master.addRobustRows(newRows);
     }
 
     // === Query ===

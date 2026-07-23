@@ -650,7 +650,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
 | SR tailored dominance | visit count 必须相等 | 保守 correctness 版本 | `Label.dominates` | 与保守版本结果一致；tailored 仍待性能实现 |
 | robust arc row plumbing | 逐弧 coefficient、GE/LE sense、Phase-I、master dual、pricing arc cost | 已实现 | `CutManager`, `MasterProblem`, pricing | row order、dual sign、Phase-I、direct RC audit |
-| rounded-capacity robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
+| rounded-capacity robust cuts | 确定性候选扩展、kappa(S)、delta+(S) row separation 已实现 | 已实现工程化版本 | `CutManager`, `MasterProblem`, pricing | 2-path separation 和更完整的 cut regression |
 | 2-path robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | 同上 | ordered feasibility + separation test |
 | robust dual 后修复 DTI/PTI | forward DTI、backward PTI 和 merge repair 已实现 | 已实现基础闭环 | pricing cost preparation | 7 策略 exhaustive oracle、路线 RC 不变性 |
 | 车辆数优先分支 | 有初步实现 | 不闭环 | `BranchAndPrice`, `MasterProblem` | branch dual 进入 pricing |
@@ -658,7 +658,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | 不对单弧直接分支 | 当前恰好使用弧分支 | 与论文冲突 | `BranchAndPrice` | exact path 不再产生 arc branch |
 | 节点上精确 CG | pricing 可截断 | 未实现 | CG + pricing status | 每个节点有 exact/incomplete 状态 |
 | 完整 BCP 最优性判断 | 找到 incumbent 即可能 true | 错误 | `BranchAndPriceResult` | open tree 清空和全节点 exact |
-| robust cuts 后 SR cuts | 只有 SR | 未实现 | cut loop | 日志顺序和节点级测试 |
+| robust cuts 后 SR cuts | robust separation 先于 SR separation | 已实现基础顺序 | cut loop | 节点级继承与全局有效性测试 |
 | 全节点分离 cuts | 共享 manager，语义不清 | 部分实现 | B&P / CutManager | 节点继承与全局有效性测试 |
 | 6 种 labeling 策略 | 六种论文策略均已接入，FULL 作为基线 | 结果已回归，论文级统计待补 | `SolverConfig`, pricing | 策略逐项运行和同 dual 对比 |
 | 论文实验统计 | 统计很少 | 未实现 | pricing/CG/B&P result | 标签、支配、pricing time、nodes、cuts |
@@ -2085,15 +2085,26 @@ boundary label 的更新语义以及 tie 选择完全不变。
 ## 16. 当前最优先的下一项工作
 
 Phase 0、Phase 1、Phase 2、Phase 3、Phase 4A，以及 Phase 4B 的 robust arc row/DTI-PTI
-基础闭环已完成。当前优先任务是完成 Phase 4B 的两类 separation；branching 必须等 robust
-cut separation 通过后再推进：
+基础闭环已完成。rounded-capacity separation 已完成一个确定性、可回归的工程化版本；当前
+优先任务是完成 2-path separation，branching 仍应等 robust cut separation 回归充分后再推进：
 
 ```text
-实现 rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation
+rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation（已完成）
 实现 2-path 的 pred(S)\S -> S -> succ(S)\S ordered feasibility test
 固定并打印 separation seed、重复次数和阈值，不猜测论文未给出的随机参数
 保持 robust cuts 先于 SR cuts 的分离顺序
 ```
+
+本次 n=14 实测（`PDPTW_instances/RC/t_AA40_14.ll`，命令
+`run.bat ... --robust --nong --pricing=dynamic`）：6 次 CG，1167 列，1168 行模型，
+RMP=498.4906，SR cuts=60，robust Phase-I mass=0，artificial mass=0，3 辆车的可行启发式解，
+耗时约 1.75 s（无 robust 对照约 1.22 s）。该实例本轮没有触发新增 rounded-capacity row；这不代表 separation 对所有实例
+都为空。当前结果是 `PRICING_COMPLETE` 的 LP/启发式状态，不是完整 BCP 最优性证明。
+
+rounded-capacity 工程化规则固定为：从单客户节点和 pickup-delivery 对生成候选，按 fractional
+outflow 最小节点扩展，按 violation 降序和节点字典序稳定排序，使用
+`kappa(S)=max(1,ceil(q(pred(S)\\S)/Q),ceil(-q(succ(S)\\S)/Q))`，并限制 active robust rows 为 60。
+这些候选扩展和上限是可重复实现参数，不应表述为论文唯一规定的随机参数。
 
 `paper_required/` 已包含 Ropke 2009、Kohl 1999、Jepsen 2008、Righini-Salani 2006 等本阶段
 所需原文。后续来源边界必须保持：Ropke 2009 支持 robust row、RCI/2-path、forward DTI
