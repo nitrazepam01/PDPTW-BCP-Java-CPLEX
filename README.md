@@ -59,6 +59,11 @@
 7. `Verify --tiny-oracle` 已用 5 个内存实例、60 组 dual 和 7 种策略独立校验
    elementary pricing；incomplete 文件运行仍标为 `LIMITED` 并非 PASS。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
+9. `dfa6330` 已加入 `--paper-exact` / `--profile=paper-exact`：默认启用 elementary
+   Branch-Cut-and-Price、SR + robust cuts、`BIDIRECTIONAL_DYNAMIC`（Bi-Dy-SS）、TAILORED
+   SR dominance、NG off 和 depth-first，并用单行 `SOLVER_CONFIG` 输出最终配置。该 profile
+   当前明确标为 `EXACT_ONLY,paperHeuristic=false`，不能冒充论文尚未实现的两级 heuristic/exact
+   pricing。
 
 后续工作必须遵守以下规则：
 
@@ -87,6 +92,7 @@ Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
 & .\run.bat PDPTW_instances\RC\AA30_12.ll
 & .\verify.bat PDPTW_instances\RC\AA30_12.ll
 & .\run.bat PDPTW_instances\RC\AA30_12.ll --bp --nodes=100 --time=120
+& .\run.bat PDPTW_instances\RC\AA30_12.ll --paper-exact --time=120
 ```
 
 独立弧流 MILP：
@@ -3066,7 +3072,7 @@ foreach ($strategy in 'full','static','static-sw','dynamic','dynamic-sw','forwar
 | Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
 | Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits + Phase-I proof kind + exact blocker detail | 强：mixed-row + active-row master/child + Phase-I validity/pricing-dual 反例 | 扩大默认 active-cut tree 覆盖 |
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 允许已认证 SR、validity+pricing-dual 双认证 robust、additive branch rows；拒绝 NG/未认证 rows/unsupported branch | 强：full-master、n=12 60-SR root、fractional cut-aware child、Phase-I/II fail-closed | 新 row family 逐类证明 validity |
-| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil；BranchEvent 保存实际 selector 决策 | 强：row/CG contract + 真实两层 SET_OUTFLOW tree | 论文 >= branch priority/depth-first 不同 |
+| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil；BranchEvent 保存实际 selector 决策；paper profile 默认 depth-first，工程 profile 保持 best-bound | 强：row/CG contract + 真实两层 SET_OUTFLOW tree + profile/node-selection contract | RC/RC+ 系列“先 vehicle branch、再 cuts”的实例组特殊调度仍未实现 |
 | B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：三棵 `--tiny-bp` tree + n=12/n=14 | 维持 validator 回归并累计统计 |
 | B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；每个实际 CG 节点保存不可变 NodeRunStats，整树累计 PricingAggregate | 强：四类 tiny tree（含 default-cap K3+C5 真实 separation）node-sum/tree invariants + n=12/n=14/n=16 rows | 默认 cap 下更深、多 cut 或更大非整数 active-cut tree |
 | Experiment tables | `PricingAggregate`, `NodeRunStats`, `ExperimentStatsRow` | LP 输出 node/tree 两行；B&P 输出每个 CG node + tree；64-key `PAPER_STATS` 固定 schema | 强：双 backend tiny contract + n=12/n=14/n=16 实际输出 | 尚未批量复现论文全部 strategy/workload 表 |
@@ -3082,9 +3088,9 @@ branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
 | 已关闭 P0 | PDPTW pricing 的时间资源必须在标签支配前保持可延伸性 | 旧实现 backward label 只有 latest-time，最大路线时长只在 merge 后重放 | `b1c5207` 已加入 `F(t)=max(t+a,b)` 的 exact suffix arrival function；只有 `a,b` 同时不劣才允许 backward dominance | `Label`, `ResourceExtensionFunction`, `BidirectionalLabelingSolver`, `Verify` | cost-42 路线结束于145并超时；cost-44 路线结束于105且为唯一负列；7策略、CPLEX/fallback、完整路线 oracle 全通过 |
 | P1 | 主论文期刊526 Computational setup：heuristic pricer 使用 arc-reduced networks，最终仍需 exact pricing 收口 | 当前只有静态 `PDPTWInstance.isFeasibleArc`，没有按当前 dual 缩减网络的 heuristic pass | 增加 heuristic arc mask、启发式 pricing 结果状态和“无新列后强制 exact rerun”；heuristic pass 永远不能给 lower bound | 优先放入 `BidirectionalLabelingSolver` 和 `ColumnGenerationSolver`，不得新建平行 pricer | tiny exact route set 不变；故意删掉一条负列时 heuristic 标 limited，exact rerun 找回；n=12 最终 LB 不变并输出两级 workload |
 | P1 | 主论文期刊527：完整 BCP 实验的 heuristic pricing 额外使用忽略 open requests 的 heuristic dominance | `Label` 只有 WEAK/STRONG 和 SR CONSERVATIVE/TAILORED | 新模式只能用于 heuristic pass；exact pass 必须恢复论文强/弱 dominance 与完整 open-state 条件 | `Label.DominanceMode`, `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | 构造 open-set 反例证明 heuristic 可删 label，但最终 exact pass 找回最小 RC；任何仅 heuristic 的节点不得 `LP_OPTIMAL` |
-| P1 | 主论文期刊525：SR 仅取 `l=2, |U|=3` 并直接枚举分离 | `CutManager.separateCuts` 在 `avail.size()>40` 时完全跳过 | 支持全部请求规模；用 route served-mask 预计算 pair/triple activity，避免对每个 triple 重扫全部列 | 只改 `CutManager` 和 `Verify` | n>40 synthetic RMP 能找到已知 violated triple；重复、排序、cap=60 和 n=12 objective 不变 |
+| 已关闭 P1 | 主论文期刊525：SR 仅取 `l=2, |U|=3` 并直接枚举分离 | `35ca554` 已移除 `avail.size()>40` 断点，用 pair/triple activity 精确计算 `pair(a,b)+pair(a,c)+pair(b,c)-2*triple(a,b,c)`，并只保留剩余 cap 所需的最佳候选 | 已支持全部请求规模；后续只需在真实大列池上继续观察分离耗时 | `CutManager`, `Verify` | 41-request synthetic RMP 唯一分离已知 violated triple；重复、排序、cap=60、CPLEX/fallback tiny oracle 均通过 |
 | P1 | 主论文期刊525-526、Ropke 2009 §6.2.2：RCI 后 2-path；2-path 使用带 noise 的 greedy growth、flow>3 停止和 exact feasibility test | RCI/2-path 行、DTI/PTI repair 和 ordered feasibility 已接通；candidate growth 固定 noise=0，状态上限500000 | 明确配置论文随机参数/seed，并把 incomplete feasibility search 保持 fail-closed；不要把确定性 variant 写成原始随机实验 | `CutManager`, `SolverConfig`, `Verify` | 固定 seed 可复跑；同候选的 row validity/arc coefficient/dual repair 不变；状态限额不能产生 cut |
-| P1 | 主论文期刊526 §2.4：先 vehicle-count，再 set-outflow；实验中 cuts 在所有节点分离，RC 系列先 vehicle branch 再 cuts | 数学 branch rows 已闭合；当前树使用 best-bound 和统一 cut 顺序，未复现论文实验控制流 | 增加明确 paper profile：elementary、robust+SR、论文分支优先级、可选 depth-first；不能改变默认工程模式的语义 | `Main`, `PDPTWSolver`, `BranchAndPrice`, `SolverConfig` | 启动日志打印完整 profile；n=12/一个 fractional tiny tree 的 selector、cut order、TreeStatus 可审计 |
+| 已关闭 P1（通用 paper exact profile） | 主论文期刊526 §2.4：先 vehicle-count，再 set-outflow；实验中 cuts 在所有节点分离，RC 系列先 vehicle branch 再 cuts | `dfa6330` 已提供 `--paper-exact` / `--profile=paper-exact`：elementary BCP、SR+robust、Bi-Dy-SS、NG off、depth-first、vehicle 后 SET_OUTFLOW、`RCI_2PATH_SR`，并保留工程默认 best-bound；`SOLVER_CONFIG` 显式声明 `EXACT_ONLY,paperHeuristic=false` | 通用、可审计 profile 已闭合；RC/RC+ 实例组特有的“先 vehicle branch、再 cuts”调度仍未实现；arc-reduced/ignore-open 仍属于上两行 heuristic pricing 缺口 | `Main`, `PDPTWSolver`, `BranchAndPrice`, `SolverConfig`, `Verify` | CPLEX 与 fallback 的 tiny oracle、tiny B&P 均通过；profile contract 检查 BCP/cuts/NG/strategy/depth-first/unrestricted limits 和结构化配置行 |
 | P1 | exact BCP 的每个 prune/global LB 节点都必须有 exhaustive pricing | tiny 四类树和 root-integral n=12/14/16 已有证书 | 默认 cap 下更深、多 cut 或更大非整数树仍未覆盖；limited child 必须保留 open | `BranchAndPrice`, `Verify` | 至少一棵 depth>=2 且 active cuts>1 的树关闭；每个 prune 节点有 NodeRunStats exact snapshot |
 | P2 | Righini-Salani 2006 HalfWay 规则用 critical-resource 距离避免同一路线多次 join | 当前按 merge candidate 条件生成，再按完整路径字符串去重 | 结果正确性已有 oracle，但生成唯一性机制与来源论文不同；只在 profiling 表明重复 join 成为瓶颈后实现 | `BidirectionalLabelingSolver.finishPricing` | exact 最小 RC、FULL negative route set 不变；merge pairs 和 duplicate join 明确下降 |
 | P2 | 主论文六组 RC/RC+/LL 与反向实例、220-instance Table 3 | 默认目录入口不收集 `*_reverse`，也没有固定论文实例 manifest；会混入 `t_`/probe 文件 | 用户当前只要求1-2个算例，因此不阻塞算法实现；若做论文表，必须增加显式 profile/filter，不能用目录全扫冒充论文矩阵 | `Main.collectInstanceFiles`、现有 CLI；除非老师要求，不新增 manifest 文件 | 同一 profile 精确列出实例数和组名；当前阶段仅保留 n=12 加一个稍大实例 |
@@ -3092,10 +3098,10 @@ branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
 
 下一轮按以下顺序快速推进，每项仍独立提交：
 
-1. **SR scale-up**：去掉 `avail.size<=40` 的功能断点，用 pair/triple activity 预计算恢复
-   100-request 规模的论文 triple separation；这是当前最小、最明确的算法缺口。
-2. **paper exact profile**：在现有 CLI/配置类内固化 `--bp --nong --robust`、cuts、论文策略、
-   pricing 限额和 branch/cut 顺序的可见配置，避免默认 NG/robust-off 被误当论文 BCP。
+1. **已关闭：SR scale-up**：`35ca554` 已去掉 `avail.size<=40` 的功能断点，并用
+   pair/triple activity 预计算恢复论文 triple separation。
+2. **已关闭：paper exact profile**：`dfa6330` 已固化 BP、elementary、SR+robust、Bi-Dy-SS、
+   depth-first 和全部 pricing 限额，并输出结构化 `SOLVER_CONFIG`。
 3. **two-level pricing**：arc-reduced heuristic network + heuristic dominance，只负责尽快找列；
    每个 lower-bound 节点最后必须进入 unrestricted exact pass。
 4. **树级扩大证书**：只选一个 depth>=2、多 active cut 的实例，不跑论文全量算例；保存
@@ -3105,6 +3111,64 @@ branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
 
 每个 Agent 开始前必须先回答：本轮修改关闭上表哪一行、exact/heuristic 边界在哪里、
 哪个命令能证伪错误实现、会修改哪些已有文件。若回答不清楚，不得先写代码。
+
+#### 18.3.2 `dfa6330` paper exact profile 合同
+
+两个等价入口为：
+
+```powershell
+& .\run.bat .\PDPTW_instances\RC\AA30_12.ll --paper-exact
+& .\run.bat .\PDPTW_instances\RC\AA30_12.ll --profile=paper-exact
+```
+
+没有额外 JVM 属性或 CLI 覆盖时，profile 的默认合同为：
+
+```text
+profile=PAPER_EXACT_BCP
+branchAndPrice=true
+cuts=true
+robustCuts=true
+ngRoutes=false
+pricingPipeline=EXACT_ONLY
+paperHeuristic=false
+pricingStrategy=BIDIRECTIONAL_DYNAMIC
+srDominance=TAILORED
+nodeSelection=DEPTH_FIRST
+branchPriority=VEHICLE_THEN_SET_OUTFLOW
+cutOrder=RCI_2PATH_SR
+pricingTimeLimitMs=-1
+maxLabels=0
+mergeTimeLimitMs=-1
+maxMergePairs=0
+maxRoutesPerIter=0
+cgMaxIterations=2147483647
+maxBranchNodes=2147483647
+timeLimitSeconds=3600
+```
+
+`BIDIRECTIONAL_DYNAMIC` 对应论文六策略中的 Bi-Dy-SS，而不是诊断基线 `FULL`。profile
+拒绝 CLI `--pricing=full`、`--nocuts`、非 TAILORED SR dominance 和未知参数；仍允许显式选择
+其余六种论文策略、`--nodes`、`--time`、`--depth-first` 或 `--best-bound`。系统属性和 CLI
+覆盖后的实际值必须以启动时打印的单行 `SOLVER_CONFIG` 为准，正式实验应将该行与 Git commit
+一起保存。
+
+当前 profile 只选择现有 unrestricted exact pricing 管线。`EXACT_ONLY` 和
+`paperHeuristic=false` 是有意的真实性标记：论文第 526 页的 dual-dependent arc-reduced
+heuristic network，以及第 527 页忽略 open requests 的 heuristic dominance 仍未实现；它们
+只能负责找列，未来接入后仍必须由 unrestricted exact pass 收口。另一个独立缺口是 RC/RC+
+系列先做 vehicle-count branching、再分离 cuts 的特殊控制流；当前通用节点顺序仍是
+`RCI -> 2-path -> SR -> branching`，不能把该 profile 写成论文全部实例组调度的逐项复刻。
+
+`Verify.checkPaperExactProfileContract` 已检查 profile 默认值、Bi-Dy-SS、TAILORED、depth-first、
+unrestricted pricing limits 和 `SOLVER_CONFIG` 字段。`dfa6330` 后以下四个 PowerShell 工作流
+在 CPLEX 与 fallback 两个 backend 均已通过：
+
+```powershell
+& .\verify.bat --tiny-oracle
+& .\verify.bat --tiny-bp
+java -cp target\classes pdp.Verify --tiny-oracle
+java -cp target\classes pdp.Verify --tiny-bp
+```
 
 ### 18.4 当前源码职责边界
 
@@ -3557,8 +3621,9 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 arrival-function dominance 已在 elementary 模式闭合。第 3 项已在四类 tiny tree（含真实 SR separation/child inheritance 与
 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14/n=16 上成立，但尚未覆盖
 默认 cut cap 下的任意规模非整数树；第 6 项的实例稳定性已具备，论文策略
-统计基础设施和代表性输出已完成，但论文 arc-reduced heuristic pricer、忽略 open-state 的
-heuristic dominance、n>40 SR separation 和全量 strategy/workload 矩阵仍未完成。因此现阶段
+统计基础设施、代表性输出、n>40 SR separation 和可审计 paper exact profile 已完成，但论文
+arc-reduced heuristic pricer、忽略 open-state 的 heuristic dominance、RC/RC+ 特殊
+branch-before-cuts 调度和全量 strategy/workload 矩阵仍未完成。因此现阶段
 应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
 root-level cut-aware B&P、一个 active-row fractional child tree、一个无 cuts 两层
 SET_OUTFLOW tree、一个 default-cap K3+C5 真实 SR lifecycle、dynamic final-boundary 路线证书、
@@ -3614,9 +3679,9 @@ backward duration arrival-function、elementary SR tailored dominance 和 node/t
 18. arc-reduced heuristic pricer 应复用现有可行弧矩阵和标签队列，只增加可版本化 arc mask；
     mask 必须绑定当前 dual/model version。heuristic dominance、arc mask 和 route cap 的结果
     只能生成列，不能缓存成 exact no-negative-column 证明。
-19. paper exact profile 应把 NG、robust/SR、strategy、branch/cut order 和所有 pricing limit
-    一次性打印为结构化配置；性能比较必须把该配置和 Git commit 一起保存，避免不同默认值
-    的运行被错误放在同一论文表格中。
+19. `dfa6330` 已用 `SOLVER_CONFIG` 一次性打印 paper exact profile 的 NG、robust/SR、strategy、
+    branch/cut order 和所有 pricing limit；性能比较仍必须把该配置和 Git commit 一起保存，
+    避免不同默认值的运行被错误放在同一论文表格中。
 
 总原则：先证明节点和路线没有被错误接受或遗漏，再优化内存、队列、merge 和 RMP。任何
 会减少可搜索路线但缺少等价性证明的优化，都只能作为 heuristic 选项，不能进入 exact
