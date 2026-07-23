@@ -1,5 +1,6 @@
 package pdp.labeling;
 
+import pdp.cuts.SubsetRowCut;
 import pdp.data.*;
 
 import java.util.*;
@@ -28,6 +29,11 @@ public class Label {
     public enum DominanceMode {
         WEAK,
         STRONG
+    }
+
+    public enum SrDominanceMode {
+        CONSERVATIVE,
+        TAILORED
     }
 
     private final boolean isForward;
@@ -88,14 +94,48 @@ public class Label {
     }
 
     public boolean dominates(Label other, DominanceMode mode) {
+        return dominates(other, mode, SrDominanceMode.CONSERVATIVE,
+                Collections.emptyList());
+    }
+
+    /**
+     * Dominance with the SR-resource comparison of Jepsen et al. (2008,
+     * Proposition 6).  The tailored rule compares the residual visit count
+     * {@code visits mod l}; if this label is closer to the next SR penalty,
+     * its reduced cost must absorb at most one additional {@code -sigma}.
+     */
+    public boolean dominates(Label other, DominanceMode mode,
+                             SrDominanceMode srMode, List<SubsetRowCut> cuts) {
         Objects.requireNonNull(mode, "mode");
+        Objects.requireNonNull(srMode, "srMode");
         if (this.isForward != other.isForward) return false;
         if (this.currentNode != other.currentNode) return false;
         if (this.srVisits.length != other.srVisits.length) return false;
-        for (int i = 0; i < this.srVisits.length; i++) {
-            if (this.srVisits[i] != other.srVisits[i]) return false;
+
+        double dominanceReducedCost = this.reducedCost;
+        if (srMode == SrDominanceMode.CONSERVATIVE) {
+            for (int i = 0; i < this.srVisits.length; i++) {
+                if (this.srVisits[i] != other.srVisits[i]) return false;
+            }
+        } else {
+            if (cuts == null || cuts.size() != this.srVisits.length) return false;
+            for (int i = 0; i < this.srVisits.length; i++) {
+                SubsetRowCut cut = cuts.get(i);
+                int l = cut.getL();
+                if (l <= 0) return false;
+                double sigma = cut.getSigma();
+                if (sigma > 1e-9) {
+                    // A <= SR row in this minimization model must have sigma <= 0.
+                    // Fall back to the conservative comparison under a bad sign.
+                    if (this.srVisits[i] != other.srVisits[i]) return false;
+                } else if (sigma < -1e-9
+                        && Math.floorMod(this.srVisits[i], l)
+                        > Math.floorMod(other.srVisits[i], l)) {
+                    dominanceReducedCost -= sigma;
+                }
+            }
         }
-        if (this.reducedCost > other.reducedCost + 1e-9) return false;
+        if (dominanceReducedCost > other.reducedCost + 1e-9) return false;
         if (this.isForward) {
             if (this.time > other.time + 1e-9) return false;
         } else {

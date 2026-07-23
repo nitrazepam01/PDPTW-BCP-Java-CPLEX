@@ -12,6 +12,7 @@ import pdp.branching.BranchAndPrice;
 import pdp.branching.BranchingRule;
 import pdp.labeling.BidirectionalLabelingSolver;
 import pdp.labeling.Label;
+import pdp.labeling.NGRouteManager;
 import pdp.labeling.ResourceExtensionFunction;
 import pdp.solver.PDPTWSolver;
 import pdp.solver.RouteChecker;
@@ -1715,6 +1716,102 @@ public class Verify {
                 smallerCompleted, empty, empty, new int[]{1});
         dominanceCheck(violations, "different SR state",
                 !srZero.dominates(srOne) && !srOne.dominates(srZero));
+
+        SubsetRowCut srA = new SubsetRowCut(1, Set.of(0, 1, 2), 2);
+        srA.setSigma(-2.0);
+        List<SubsetRowCut> oneSr = List.of(srA);
+        Label srOddCheap = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{1});
+        Label srEvenWithSlack = dominanceLabel(true, 1, 2.1, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{0});
+        Label srEvenWithoutSlack = dominanceLabel(true, 1, 1.9, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{0});
+        dominanceCheck(violations, "tailored SR one-cut penalty slack",
+                srOddCheap.dominates(srEvenWithSlack, Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr)
+                        && !srOddCheap.dominates(srEvenWithoutSlack,
+                            Label.DominanceMode.STRONG,
+                            Label.SrDominanceMode.TAILORED, oneSr)
+                        && !srOddCheap.dominates(srEvenWithSlack));
+        dominanceCheck(violations, "tailored SR favorable parity",
+                srZero.dominates(srOne, Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr));
+        Label srTwo = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{2});
+        dominanceCheck(violations, "tailored SR equal residue ignores full count",
+                !srTwo.dominates(srZero)
+                        && srTwo.dominates(srZero, Label.DominanceMode.STRONG,
+                            Label.SrDominanceMode.TAILORED, oneSr));
+
+        Label srOddOpenSmaller = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                empty, smallerOpen, empty, new int[]{1});
+        Label srEvenOpenLarger = dominanceLabel(true, 1, 2.1, 10.0, 0.0,
+                empty, largerOpen, empty, new int[]{0});
+        dominanceCheck(violations, "tailored SR with strong open subset",
+                srOddOpenSmaller.dominates(srEvenOpenLarger,
+                        Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr)
+                        && !srOddOpenSmaller.dominates(srEvenOpenLarger,
+                            Label.DominanceMode.WEAK,
+                            Label.SrDominanceMode.TAILORED, oneSr)
+                        && !srEvenOpenLarger.dominates(srOddOpenSmaller,
+                            Label.DominanceMode.STRONG,
+                            Label.SrDominanceMode.TAILORED, oneSr));
+
+        Label backwardOddCheap = dominanceLabel(false, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{1});
+        Label backwardEvenWithSlack = dominanceLabel(false, 1, 2.1, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{0});
+        dominanceCheck(violations, "tailored SR backward analogue",
+                backwardOddCheap.dominates(backwardEvenWithSlack,
+                        Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr));
+
+        SubsetRowCut srB = new SubsetRowCut(2, Set.of(1, 2, 3), 2);
+        srB.setSigma(-1.5);
+        List<SubsetRowCut> twoSr = List.of(srA, srB);
+        Label twoOddCheap = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{1, 1});
+        Label twoEvenWithSlack = dominanceLabel(true, 1, 3.6, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{0, 0});
+        Label twoEvenWithoutSlack = dominanceLabel(true, 1, 3.4, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[]{0, 0});
+        dominanceCheck(violations, "tailored SR multi-cut accumulated slack",
+                twoOddCheap.dominates(twoEvenWithSlack, Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, twoSr)
+                        && !twoOddCheap.dominates(twoEvenWithoutSlack,
+                            Label.DominanceMode.STRONG,
+                            Label.SrDominanceMode.TAILORED, twoSr));
+
+        srA.setSigma(0.0);
+        dominanceCheck(violations, "tailored SR zero dual ignores parity",
+                srZero.dominates(srOne, Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr));
+        srA.setSigma(0.25);
+        dominanceCheck(violations, "tailored SR invalid positive dual falls back",
+                !srZero.dominates(srOne, Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr));
+        srA.setSigma(-2.0);
+        Label srOneNgDifferent = dominanceLabel(true, 1, 2.1, 10.0, 0.0,
+                smallerCompleted, empty, differentNg, new int[]{1});
+        dominanceCheck(violations, "tailored SR retains NG equality guard",
+                !srZero.dominates(srOneNgDifferent, Label.DominanceMode.STRONG,
+                        Label.SrDominanceMode.TAILORED, oneSr)
+                        && !srOneNgDifferent.dominates(srZero,
+                            Label.DominanceMode.STRONG,
+                            Label.SrDominanceMode.TAILORED, oneSr));
+
+        PDPTWInstance ngInstance = buildWideThreeRequestInstance();
+        BidirectionalLabelingSolver ngPricing = new BidirectionalLabelingSolver(
+                ngInstance, new NGRouteManager(ngInstance, 2));
+        ngPricing.setPricingStrategy(
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL);
+        ngPricing.setSrDominanceMode(Label.SrDominanceMode.TAILORED);
+        ngPricing.setCuts(oneSr);
+        BidirectionalLabelingSolver.PricingResult ngResult = ngPricing.solvePricing();
+        dominanceCheck(violations, "NG pricing falls back from tailored SR",
+                ngResult.getStats().getSrDominanceMode()
+                        == Label.SrDominanceMode.CONSERVATIVE);
         Label ngDifferent = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
                 smallerCompleted, empty, differentNg, new int[0]);
         dominanceCheck(violations, "different NG state",
@@ -1727,7 +1824,8 @@ public class Verify {
                 !forwardBase.dominates(otherNode) && !otherNode.dominates(forwardBase));
 
         if (violations.isEmpty()) {
-            System.out.println("[OK] dominance contract: strong/weak paper rules and all resource/state guards");
+            System.out.println("[OK] dominance contract: strong/weak paper rules, Jepsen SR "
+                    + "tailored slack and all resource/state guards");
             return 0;
         }
         for (String violation : violations) {
@@ -2878,6 +2976,10 @@ public class Verify {
         List<BranchingRule> branchingRules = List.of(vehicleUp, pairDown, requestTwoUp);
 
         int failures = 0;
+        long tailoredRemovedRoutes = 0L;
+        long conservativeDominatedTotal = 0L;
+        long tailoredDominatedTotal = 0L;
+        int tailoredDominanceGainComparisons = 0;
         for (int caseId = 0; caseId < 3; caseId++) {
             srA.setSigma(-(0.55 + 0.35 * caseId));
             srB.setSigma(-(0.80 + 0.25 * caseId));
@@ -2906,78 +3008,143 @@ public class Verify {
 
             for (BidirectionalLabelingSolver.PricingStrategy strategy
                     : TINY_PRICING_STRATEGIES) {
-                BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
-                pricing.setPricingStrategy(strategy);
-                pricing.setDualPrices(requestDuals, fleetDual);
-                pricing.setCuts(cuts);
-                pricing.setRobustRows(robustRows);
-                pricing.setBranchingRules(branchingRules);
-                pricing.setBranchingDuals(branchDuals);
-                int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
-                BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
-                String context = String.format(Locale.ROOT,
-                        "multi-row case=%d strategy=%s", caseId, strategy);
+                Map<Label.SrDominanceMode, Set<String>> routeSets =
+                        new EnumMap<>(Label.SrDominanceMode.class);
+                Map<Label.SrDominanceMode, Double> minimumReducedCosts =
+                        new EnumMap<>(Label.SrDominanceMode.class);
+                Map<Label.SrDominanceMode, Long> dominatedLabels =
+                        new EnumMap<>(Label.SrDominanceMode.class);
 
-                if (!result.isExhaustive()
-                        || result.getTermination()
-                            != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
-                    System.out.printf("[FAIL] %s incomplete pricing: %s limits=%s%n",
-                            context, result.getTermination(), result.getTriggeredLimits());
-                    failures++;
-                }
-                if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
-                    System.out.printf("[FAIL] %s internal RC audit mismatch%n", context);
-                    failures++;
-                }
+                for (Label.SrDominanceMode srMode : Label.SrDominanceMode.values()) {
+                    BidirectionalLabelingSolver pricing =
+                            new BidirectionalLabelingSolver(instance, null);
+                    pricing.setPricingStrategy(strategy);
+                    pricing.setSrDominanceMode(srMode);
+                    pricing.setDualPrices(requestDuals, fleetDual);
+                    pricing.setCuts(cuts);
+                    pricing.setRobustRows(robustRows);
+                    pricing.setBranchingRules(branchingRules);
+                    pricing.setBranchingDuals(branchDuals);
+                    int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+                    BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+                    String context = String.format(Locale.ROOT,
+                            "multi-row case=%d strategy=%s sr=%s",
+                            caseId, strategy, srMode);
 
-                Map<String, Double> actualNegative = new LinkedHashMap<>();
-                double actualMin = 0.0;
-                for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
-                    String key = Arrays.toString(route.nodes);
-                    TinyRoute direct = oracle.evaluateRoute(route.nodes);
-                    double directRc = direct == null ? Double.NaN : direct.reducedCost(
-                            requestDuals, fleetDual, cuts, robustRows,
-                            branchingRules, branchDuals, instance);
-                    actualMin = Math.min(actualMin, route.reducedCost);
-                    if (direct == null
-                            || Math.abs(route.cost - direct.cost) > TINY_TOL
-                            || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
-                        System.out.printf("[FAIL] %s returned-route direct audit route=%s%n",
-                                context, key);
+                    if (!result.isExhaustive()
+                            || result.getTermination()
+                                != BidirectionalLabelingSolver.PricingTermination.COMPLETE) {
+                        System.out.printf("[FAIL] %s incomplete pricing: %s limits=%s%n",
+                                context, result.getTermination(), result.getTriggeredLimits());
                         failures++;
                     }
-                    if (actualNegative.put(key, route.reducedCost) != null) {
-                        System.out.printf("[FAIL] %s duplicate returned route=%s%n", context, key);
+                    if (result.getStats().getSrDominanceMode() != srMode) {
+                        System.out.printf("[FAIL] %s stats SR mode=%s%n",
+                                context, result.getStats().getSrDominanceMode());
                         failures++;
                     }
+                    if (BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+                        System.out.printf("[FAIL] %s internal RC audit mismatch%n", context);
+                        failures++;
+                    }
+
+                    Map<String, Double> actualNegative = new LinkedHashMap<>();
+                    double actualMin = 0.0;
+                    for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                        String key = Arrays.toString(route.nodes);
+                        TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                        double directRc = direct == null ? Double.NaN : direct.reducedCost(
+                                requestDuals, fleetDual, cuts, robustRows,
+                                branchingRules, branchDuals, instance);
+                        actualMin = Math.min(actualMin, route.reducedCost);
+                        if (direct == null
+                                || Math.abs(route.cost - direct.cost) > TINY_TOL
+                                || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
+                            System.out.printf("[FAIL] %s returned-route direct audit route=%s%n",
+                                    context, key);
+                            failures++;
+                        }
+                        if (actualNegative.put(key, route.reducedCost) != null) {
+                            System.out.printf("[FAIL] %s duplicate returned route=%s%n",
+                                    context, key);
+                            failures++;
+                        }
+                    }
+                    if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
+                        System.out.printf("[FAIL] %s min RC expected=%.12f actual=%.12f%n",
+                                context, expectedMin, actualMin);
+                        failures++;
+                    }
+                    Set<String> extra = new LinkedHashSet<>(actualNegative.keySet());
+                    extra.removeAll(expectedNegative.keySet());
+                    if (!extra.isEmpty()) {
+                        System.out.printf("[FAIL] %s returned %d routes outside exhaustive oracle%n",
+                                context, extra.size());
+                        failures++;
+                    }
+                    if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL
+                            && !expectedNegative.keySet().equals(actualNegative.keySet())) {
+                        Set<String> missing = new LinkedHashSet<>(expectedNegative.keySet());
+                        missing.removeAll(actualNegative.keySet());
+                        System.out.printf("[FAIL] %s full-baseline route-set mismatch expected=%d "
+                                        + "actual=%d missing=%d%n",
+                                context, expectedNegative.size(), actualNegative.size(), missing.size());
+                        failures++;
+                    }
+                    routeSets.put(srMode, new LinkedHashSet<>(actualNegative.keySet()));
+                    minimumReducedCosts.put(srMode, actualMin);
+                    dominatedLabels.put(srMode,
+                            result.getStats().getForwardLabelsDominated()
+                                    + result.getStats().getBackwardLabelsDominated());
                 }
-                if (Math.abs(expectedMin - actualMin) > TINY_TOL) {
-                    System.out.printf("[FAIL] %s min RC expected=%.12f actual=%.12f%n",
-                            context, expectedMin, actualMin);
+
+                Set<String> conservativeRoutes =
+                        routeSets.get(Label.SrDominanceMode.CONSERVATIVE);
+                Set<String> tailoredRoutes = routeSets.get(Label.SrDominanceMode.TAILORED);
+                Set<String> tailoredExtra = new LinkedHashSet<>(tailoredRoutes);
+                tailoredExtra.removeAll(conservativeRoutes);
+                if (!tailoredExtra.isEmpty()) {
+                    System.out.printf("[FAIL] multi-row case=%d strategy=%s tailored returned "
+                                    + "%d routes absent from conservative mode%n",
+                            caseId, strategy, tailoredExtra.size());
                     failures++;
                 }
-                Set<String> extra = new LinkedHashSet<>(actualNegative.keySet());
-                extra.removeAll(expectedNegative.keySet());
-                if (!extra.isEmpty()) {
-                    System.out.printf("[FAIL] %s returned %d routes outside exhaustive oracle%n",
-                            context, extra.size());
+                Set<String> removed = new LinkedHashSet<>(conservativeRoutes);
+                removed.removeAll(tailoredRoutes);
+                tailoredRemovedRoutes += removed.size();
+                if (Math.abs(minimumReducedCosts.get(Label.SrDominanceMode.CONSERVATIVE)
+                        - minimumReducedCosts.get(Label.SrDominanceMode.TAILORED)) > TINY_TOL) {
+                    System.out.printf("[FAIL] multi-row case=%d strategy=%s SR mode min-RC "
+                                    + "mismatch conservative=%.12f tailored=%.12f%n",
+                            caseId, strategy,
+                            minimumReducedCosts.get(Label.SrDominanceMode.CONSERVATIVE),
+                            minimumReducedCosts.get(Label.SrDominanceMode.TAILORED));
                     failures++;
                 }
-                if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL
-                        && !expectedNegative.keySet().equals(actualNegative.keySet())) {
-                    Set<String> missing = new LinkedHashSet<>(expectedNegative.keySet());
-                    missing.removeAll(actualNegative.keySet());
-                    System.out.printf("[FAIL] %s full-baseline route-set mismatch expected=%d "
-                                    + "actual=%d missing=%d%n",
-                            context, expectedNegative.size(), actualNegative.size(), missing.size());
-                    failures++;
+                long conservativeDominated =
+                        dominatedLabels.get(Label.SrDominanceMode.CONSERVATIVE);
+                long tailoredDominated = dominatedLabels.get(Label.SrDominanceMode.TAILORED);
+                conservativeDominatedTotal += conservativeDominated;
+                tailoredDominatedTotal += tailoredDominated;
+                if (tailoredDominated > conservativeDominated) {
+                    tailoredDominanceGainComparisons++;
                 }
             }
         }
+        if (tailoredRemovedRoutes == 0 || tailoredDominanceGainComparisons == 0) {
+            System.out.printf("[FAIL] multi-row tailored SR mode was not exercised: "
+                            + "removedRoutes=%d dominanceGainComparisons=%d%n",
+                    tailoredRemovedRoutes, tailoredDominanceGainComparisons);
+            failures++;
+        }
         if (failures == 0) {
             System.out.println("[OK] multi-row cut-aware pricing contract: 3 dual cases x 7 "
-                    + "strategies, full route-set + exact min RC under 2 overlapping SR, "
-                    + "4 robust GE/LE and vehicle/2 SET_OUTFLOW rows");
+                    + "strategies x 2 SR dominance modes, tailored subset + exact min RC "
+                    + "under 2 overlapping SR, 4 robust GE/LE and vehicle/2 SET_OUTFLOW "
+                    + String.format(Locale.ROOT,
+                        "rows; removedRoutes=%d dominated=%d/%d gainComparisons=%d",
+                        tailoredRemovedRoutes, conservativeDominatedTotal,
+                        tailoredDominatedTotal, tailoredDominanceGainComparisons));
         }
         return failures;
     }
