@@ -746,6 +746,10 @@ public class BidirectionalLabelingSolver {
         stats.backwardTimeMs = backwardNanos / 1_000_000L;
         stats.forwardHalfwayBoundary = forwardBound;
         stats.backwardHalfwayBoundary = backwardBound;
+        // H_B only increases and H_F only decreases. A forward label stopped at
+        // its boundary is therefore above final H_F, while a stopped backward
+        // label is at or below final H_B. Any H in [H_B, H_F] is a valid final
+        // half-way cut for the paper's forward-candidate merge test.
         stats.halfwayTime = 0.5 * (forwardBound + backwardBound);
         if (forwardBound < backwardBound - 1e-7) {
             triggeredLimits.add(PricingTermination.NUMERICAL_ERROR);

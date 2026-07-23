@@ -113,6 +113,7 @@ public class Verify {
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkDynamicHalfwayCases();
+            failures += checkDynamicHalfwayFinalMergeCertificate();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
@@ -1369,6 +1370,165 @@ public class Verify {
             System.out.println("[FAIL] dynamic half-way contract: " + violation);
         }
         return violations.size();
+    }
+
+    /**
+     * Route-level certificate for the final dynamic half-way merge. The target
+     * route has a single non-depot forward merge candidate after the final H,
+     * and its last delivery label is never expanded toward the end depot.
+     */
+    private static int checkDynamicHalfwayFinalMergeCertificate() {
+        PDPTWInstance instance = buildDynamicFinalMergeInstance();
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        double[] requestDuals = {3.9, 4.2};
+        double fleetDual = 0.0;
+        int[] target = {
+                instance.getStartDepotIndex(),
+                instance.getPickupIndex(0),
+                instance.getDeliveryIndex(0),
+                instance.getPickupIndex(1),
+                instance.getDeliveryIndex(1),
+                instance.getEndDepotIndex()
+        };
+        String targetKey = Arrays.toString(target);
+        List<TinyRoute> negativeRoutes = new ArrayList<>();
+        for (TinyRoute route : allRoutes) {
+            if (route.reducedCost(requestDuals, fleetDual) < -TINY_TOL) {
+                negativeRoutes.add(route);
+            }
+        }
+        TinyRoute targetDirect = oracle.evaluateRoute(target);
+        boolean oracleValid = allRoutes.size() == 3
+                && negativeRoutes.size() == 1
+                && Arrays.equals(negativeRoutes.get(0).nodes, target)
+                && targetDirect != null
+                && Math.abs(targetDirect.cost - 8.0) <= TINY_TOL
+                && Math.abs(targetDirect.reducedCost(requestDuals, fleetDual) + 0.1)
+                    <= TINY_TOL;
+
+        double[] targetTimes = routeServiceStartTimes(instance, target);
+        double expectedHalfway = 15.0;
+        double lastDeliveryTime = targetTimes[target.length - 2];
+        boolean uniqueFinalMergeVertex = Math.abs(lastDeliveryTime - 16.0) <= TINY_TOL;
+        for (int i = 1; i < target.length - 2; i++) {
+            uniqueFinalMergeVertex &= targetTimes[i] <= expectedHalfway + TINY_TOL;
+        }
+
+        BidirectionalLabelingSolver.PricingStrategy[] strategies = {
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL,
+                BidirectionalLabelingSolver.PricingStrategy.FORWARD_ONLY,
+                BidirectionalLabelingSolver.PricingStrategy.BACKWARD_ONLY,
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC,
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW
+        };
+        int failures = oracleValid && uniqueFinalMergeVertex ? 0 : 1;
+        if (!oracleValid || !uniqueFinalMergeVertex) {
+            System.out.printf("[FAIL] dynamic final-merge oracle: routes=%d negative=%d "
+                            + "target=%s cost=%s rc=%s times=%s%n",
+                    allRoutes.size(), negativeRoutes.size(), targetDirect != null,
+                    targetDirect == null ? "NaN" : Double.toString(targetDirect.cost),
+                    targetDirect == null ? "NaN" : Double.toString(
+                            targetDirect.reducedCost(requestDuals, fleetDual)),
+                    Arrays.toString(targetTimes));
+        }
+
+        long totalBoundaryLabels = 0;
+        long totalMergePairs = 0;
+        for (BidirectionalLabelingSolver.PricingStrategy strategy : strategies) {
+            BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+            pricing.setPricingStrategy(strategy);
+            pricing.setCuts(Collections.emptyList());
+            pricing.setBranchingRules(Collections.emptyList());
+            pricing.setDualPrices(requestDuals, fleetDual);
+            int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+            BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+            BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+            Map<String, BidirectionalLabelingSolver.PricingRoute> returned = new HashMap<>();
+            boolean routeAudit = true;
+            for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                String key = Arrays.toString(route.nodes);
+                TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                if (direct == null || returned.put(key, route) != null
+                        || Math.abs(route.cost - direct.cost) > TINY_TOL
+                        || Math.abs(route.reducedCost
+                            - direct.reducedCost(requestDuals, fleetDual)) > TINY_TOL) {
+                    routeAudit = false;
+                }
+            }
+            boolean commonValid = result.isExhaustive()
+                    && result.getTermination()
+                        == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                    && result.getTriggeredLimits().isEmpty()
+                    && BidirectionalLabelingSolver.auditMismatchCount == auditBefore
+                    && returned.size() == 1
+                    && returned.containsKey(targetKey)
+                    && routeAudit
+                    && Math.abs(result.getBestReducedCost() + 0.1) <= TINY_TOL;
+
+            boolean dynamicValid = true;
+            if (strategy == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC
+                    || strategy
+                    == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW) {
+                totalBoundaryLabels += stats.getForwardBoundaryLabelsAccepted()
+                        + stats.getBackwardBoundaryLabelsAccepted();
+                totalMergePairs += stats.getMergePairsChecked();
+                dynamicValid = Math.abs(stats.getForwardHalfwayBoundary()
+                                    - expectedHalfway) <= TINY_TOL
+                        && Math.abs(stats.getBackwardHalfwayBoundary()
+                                    - expectedHalfway) <= TINY_TOL
+                        && Math.abs(stats.getHalfwayTime() - expectedHalfway) <= TINY_TOL
+                        && stats.getMaxForwardExpandedTime() + TINY_TOL
+                            < lastDeliveryTime
+                        && stats.getForwardBoundaryLabelsAccepted() > 0
+                        && stats.getBackwardBoundaryLabelsAccepted() > 0
+                        && stats.getForwardMergeCandidates() > 0
+                        && stats.getMergePairsChecked() > 0
+                        && stats.getForwardDirectionSelections() > 0
+                        && stats.getBackwardDirectionSelections() > 0
+                        && stats.getDirectionSelectionTies() > 0
+                        && stats.getForwardHalfwayUpdates()
+                            + stats.getBackwardHalfwayUpdates() > 0;
+            }
+            if (commonValid && dynamicValid) continue;
+
+            System.out.printf("[FAIL] dynamic final-merge %s: routes=%s termination=%s "
+                            + "limits=%s best=%.12f H=%.6f HF=%.6f HB=%.6f "
+                            + "maxF=%.6f boundary=%d/%d merge=%d/%d dir=%d/%d ties=%d%n",
+                    strategy, returned.keySet(), result.getTermination(),
+                    result.getTriggeredLimits(), result.getBestReducedCost(),
+                    stats.getHalfwayTime(), stats.getForwardHalfwayBoundary(),
+                    stats.getBackwardHalfwayBoundary(), stats.getMaxForwardExpandedTime(),
+                    stats.getForwardBoundaryLabelsAccepted(),
+                    stats.getBackwardBoundaryLabelsAccepted(),
+                    stats.getForwardMergeCandidates(), stats.getMergePairsChecked(),
+                    stats.getForwardDirectionSelections(),
+                    stats.getBackwardDirectionSelections(),
+                    stats.getDirectionSelectionTies());
+            failures++;
+        }
+
+        if (failures == 0) {
+            System.out.printf("[OK] dynamic final-merge certificate: %d routes, unique "
+                            + "negative=%s rc=-0.100000000, H=15, lastDelivery=16, "
+                            + "dynamicBoundaryLabels=%d mergePairs=%d%n",
+                    allRoutes.size(), targetKey, totalBoundaryLabels, totalMergePairs);
+        }
+        return failures;
+    }
+
+    private static double[] routeServiceStartTimes(PDPTWInstance instance, int[] route) {
+        double[] times = new double[route.length];
+        times[0] = Math.max(0.0, instance.getNode(route[0]).getReadyTime());
+        for (int i = 1; i < route.length; i++) {
+            int previous = route[i - 1];
+            int current = route[i];
+            double arrival = times[i - 1]
+                    + instance.getNode(previous).getServiceTime()
+                    + instance.getTravelTime(previous, current);
+            times[i] = Math.max(arrival, instance.getNode(current).getReadyTime());
+        }
+        return times;
     }
 
     private static boolean checkSubsetRowMergeCase(SubsetRowCut cut,
@@ -3020,6 +3180,26 @@ public class Verify {
                         0, 20, 0, 20, 1));
         return new PDPTWInstance("tiny-halfway-early-closure", start, end,
                 requests, 1.0, 20.0, 1);
+    }
+
+    /**
+     * The two single-request routes have nonnegative reduced cost for duals
+     * (3.9, 4.2), while the only feasible combined route has reduced cost
+     * -0.1. Its last delivery starts at time 16, just beyond the final dynamic
+     * half-way point 15, so dynamic pricing must obtain it by a non-depot merge.
+     */
+    private static PDPTWInstance buildDynamicFinalMergeInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 30, 0, 0);
+        Node end = new Node(5, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 30, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 1, 0, 2, 0,
+                        0, 5, 2, 10, 1),
+                tinyRequest(1, 3, 4, 3, 0, 4, 0,
+                        10, 15, 16, 24, 1));
+        return new PDPTWInstance("tiny-dynamic-final-merge-2", start, end,
+                requests, 2.0, 30.0, 1);
     }
 
     private static PDPTWInstance buildBackwardDurationSlackInstance() {
