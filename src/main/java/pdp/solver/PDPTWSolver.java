@@ -117,7 +117,7 @@ public class PDPTWSolver {
         System.out.println(SolverConfig.configurationLine(
                 enableBranchAndPrice, enableCuts, enableRobustCuts, enableNGRoutes,
                 ngKSize, maxBranchNodes, timeLimit, paperInstanceGroup,
-                instance.getVehicleFixedCost()));
+                instance.getVehicleFixedCost(), instance.isRcPlusDerived()));
         System.out.println();
 
         // Initialize cut manager

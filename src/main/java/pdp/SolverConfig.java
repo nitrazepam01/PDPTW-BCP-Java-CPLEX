@@ -28,6 +28,14 @@ public final class SolverConfig {
                     || this == RC_REVERSE || this == RC_PLUS_REVERSE;
         }
 
+        public boolean usesRcPlusData() {
+            return this == RC_PLUS || this == RC_PLUS_REVERSE;
+        }
+
+        public boolean usesReversedInput() {
+            return this == RC_REVERSE || this == RC_PLUS_REVERSE || this == LL_REVERSE;
+        }
+
         public double vehicleFixedCost() {
             return usesVehicleBranchBeforeCuts() ? RC_VEHICLE_FIXED_COST : 0.0;
         }
@@ -157,6 +165,19 @@ public final class SolverConfig {
                                            int maxBranchNodes, double timeLimitSeconds,
                                            PaperInstanceGroup paperInstanceGroup,
                                            double vehicleFixedCost) {
+        PaperInstanceGroup group = paperInstanceGroup == null
+                ? PaperInstanceGroup.UNSPECIFIED : paperInstanceGroup;
+        return configurationLine(branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
+                maxBranchNodes, timeLimitSeconds, group, vehicleFixedCost,
+                false);
+    }
+
+    public static String configurationLine(boolean branchAndPrice, boolean cuts,
+                                           boolean robustCuts, boolean ngRoutes, int ngK,
+                                           int maxBranchNodes, double timeLimitSeconds,
+                                           PaperInstanceGroup paperInstanceGroup,
+                                           double vehicleFixedCost,
+                                           boolean rcPlusDerived) {
         String timeLimit = Double.isInfinite(timeLimitSeconds)
                 ? "INF" : String.format(Locale.ROOT, "%.9g", timeLimitSeconds);
         PaperInstanceGroup group = paperInstanceGroup == null
@@ -170,7 +191,7 @@ public final class SolverConfig {
                 ? "ARC_REDUCED_THEN_EXACT" : "EXACT_ONLY";
         return String.format(Locale.ROOT,
                 "SOLVER_CONFIG,profile=%s,paperGroup=%s,vehicleFixedCost=%.9g,"
-                        + "vehicleBranchBeforeCuts=%b,"
+                        + "vehicleBranchBeforeCuts=%b,rcPlusDerived=%b,reverseInput=%b,"
                         + "branchAndPrice=%b,cuts=%b,robustCuts=%b,"
                         + "ngRoutes=%b,ngK=%d,pricingPipeline=%s,heuristicPricing=%b,"
                         + "heuristicMaxArcsPerNode=%s,heuristicIgnoreOpen=%b,"
@@ -186,7 +207,8 @@ public final class SolverConfig {
                         + "mergeTimeLimitMs=%s,maxMergePairs=%s,maxRoutesPerIter=%s,"
                         + "cgMaxIterations=%s,maxBranchNodes=%d,timeLimitSeconds=%s",
                 currentProfile(), group, vehicleFixedCost,
-                group.usesVehicleBranchBeforeCuts(),
+                group.usesVehicleBranchBeforeCuts(), rcPlusDerived,
+                group.usesReversedInput(),
                 branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
                 pricingPipeline, heuristicPricing,
                 System.getProperty("pdp.pricing.heuristic.maxArcsPerNode", "8"),

@@ -266,9 +266,16 @@ public class Verify {
                     || !SolverConfig.PaperInstanceGroup.RC.usesVehicleBranchBeforeCuts()
                     || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE
                         .usesVehicleBranchBeforeCuts()
+                    || !SolverConfig.PaperInstanceGroup.RC_PLUS.usesRcPlusData()
+                    || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE.usesRcPlusData()
+                    || SolverConfig.PaperInstanceGroup.RC.usesRcPlusData()
+                    || !SolverConfig.PaperInstanceGroup.RC_REVERSE.usesReversedInput()
+                    || SolverConfig.PaperInstanceGroup.RC.usesReversedInput()
                     || SolverConfig.PaperInstanceGroup.LL.usesVehicleBranchBeforeCuts()
                     || !rcConfig.contains("paperGroup=RC")
-                    || !rcConfig.contains("vehicleBranchBeforeCuts=true")) {
+                    || !rcConfig.contains("vehicleBranchBeforeCuts=true")
+                    || !rcConfig.contains("rcPlusDerived=false")
+                    || !rcConfig.contains("reverseInput=false")) {
                 violations.add("paper instance-group configuration");
             }
         } finally {
@@ -408,6 +415,33 @@ public class Verify {
                 || fixedThenRc.getStartDepot().getDueTime()
                     != rcThenFixed.getStartDepot().getDueTime()) {
             violations.add("fixed-cost and RC+ derivation commutativity");
+        }
+
+        PDPTWInstance preparedRcPlus = Main.applyPaperInstanceGroup(
+                buildWideThreeRequestInstance(), SolverConfig.PaperInstanceGroup.RC_PLUS);
+        PDPTWInstance preparedReverse = Main.applyPaperInstanceGroup(
+                buildWideThreeRequestInstance(),
+                SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE);
+        PDPTWInstance preparedLl = Main.applyPaperInstanceGroup(
+                buildWideThreeRequestInstance(), SolverConfig.PaperInstanceGroup.LL);
+        if (!preparedRcPlus.isRcPlusDerived()
+                || !preparedReverse.isRcPlusDerived()
+                || preparedLl.isRcPlusDerived()
+                || Math.abs(preparedRcPlus.getVehicleFixedCost()
+                    - SolverConfig.RC_VEHICLE_FIXED_COST) > TINY_TOL
+                || Math.abs(preparedReverse.getVehicleFixedCost()
+                    - SolverConfig.RC_VEHICLE_FIXED_COST) > TINY_TOL
+                || Math.abs(preparedLl.getVehicleFixedCost()) > TINY_TOL) {
+            violations.add("paper-group preparation mapping");
+        }
+
+        String config = SolverConfig.configurationLine(true, true, true, false, 6,
+                10, 30.0, SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE,
+                preparedReverse.getVehicleFixedCost(), preparedReverse.isRcPlusDerived());
+        if (!config.contains("paperGroup=RC_PLUS_REVERSE")
+                || !config.contains("rcPlusDerived=true")
+                || !config.contains("reverseInput=true")) {
+            violations.add("RC+ transformation in structured configuration");
         }
 
         if (violations.isEmpty()) {
