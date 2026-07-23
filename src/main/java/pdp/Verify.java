@@ -106,6 +106,7 @@ public class Verify {
         Map<String, String> oldProperties = setUnlimitedTinyPricingProperties();
         int failures = 0;
         try {
+            failures += checkPaperExactProfileContract();
             failures += checkSubsetRowCutContract();
             failures += checkRobustRowContract();
             failures += checkRobustSeparationContract();
@@ -140,6 +141,84 @@ public class Verify {
                 dualCases * TINY_PRICING_STRATEGIES.length, failures);
         System.out.println("==================================================");
         return failures;
+    }
+
+    private static int checkPaperExactProfileContract() {
+        String[] keys = {
+                "pdp.solver.profile", "pdp.branching.nodeSelection",
+                "pdp.pricing.strategy", "pdp.pricing.srDominance",
+                "pdp.pricing.timeLimitMs", "pdp.pricing.maxLabels",
+                "pdp.pricing.mergeTimeLimitMs", "pdp.pricing.maxMergePairs",
+                "pdp.pricing.maxRoutesPerIter", "pdp.cg.maxIterations"
+        };
+        Map<String, String> old = new LinkedHashMap<>();
+        for (String key : keys) {
+            old.put(key, System.getProperty(key));
+            System.clearProperty(key);
+        }
+        List<String> violations = new ArrayList<>();
+        try {
+            SolverConfig.applyPaperExactProfile();
+            PDPTWInstance instance = buildWideThreeRequestInstance();
+            PDPTWSolver solver = new PDPTWSolver(instance);
+            BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance);
+            BranchAndPrice bap = new BranchAndPrice(
+                    instance, null, solver.getMaxBranchNodes(), solver.getTimeLimit());
+            String config = SolverConfig.configurationLine(
+                    solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
+                    solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(), 6,
+                    solver.getMaxBranchNodes(), solver.getTimeLimit());
+
+            if (!SolverConfig.isPaperExactProfile()
+                    || !solver.isBranchAndPriceEnabled()
+                    || !solver.areCutsEnabled()
+                    || !solver.areRobustCutsEnabled()
+                    || solver.areNGRoutesEnabled()) {
+                violations.add("BCP, cut-family, or elementary defaults");
+            }
+            if (pricing.getPricingStrategy()
+                    != BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC
+                    || pricing.getSrDominanceMode() != Label.SrDominanceMode.TAILORED) {
+                violations.add("paper pricing or SR dominance defaults");
+            }
+            if (bap.getNodeSelectionStrategy()
+                    != BranchAndPrice.NodeSelectionStrategy.DEPTH_FIRST) {
+                violations.add("depth-first paper tree selection");
+            }
+            if (!"-1".equals(System.getProperty("pdp.pricing.timeLimitMs"))
+                    || !"0".equals(System.getProperty("pdp.pricing.maxLabels"))
+                    || !"-1".equals(System.getProperty("pdp.pricing.mergeTimeLimitMs"))
+                    || !"0".equals(System.getProperty("pdp.pricing.maxMergePairs"))
+                    || !"0".equals(System.getProperty("pdp.pricing.maxRoutesPerIter"))
+                    || !Integer.toString(Integer.MAX_VALUE).equals(
+                            System.getProperty("pdp.cg.maxIterations"))) {
+                violations.add("unrestricted exact pricing limits");
+            }
+            if (!config.contains("profile=PAPER_EXACT_BCP")
+                    || !config.contains("branchAndPrice=true")
+                    || !config.contains("robustCuts=true")
+                    || !config.contains("ngRoutes=false")
+                    || !config.contains("pricingPipeline=EXACT_ONLY")
+                    || !config.contains("paperHeuristic=false")
+                    || !config.contains("nodeSelection=DEPTH_FIRST")
+                    || !config.contains("branchPriority=VEHICLE_THEN_SET_OUTFLOW")
+                    || !config.contains("cutOrder=RCI_2PATH_SR")
+                    || !config.contains("timeLimitSeconds=3600.00000")) {
+                violations.add("structured solver configuration line");
+            }
+        } finally {
+            restoreProperties(old);
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] paper exact profile: elementary BCP, SR+robust, "
+                    + "unrestricted pricing, depth-first tree and structured config");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] paper exact profile: " + violation);
+        }
+        return violations.size();
     }
 
     /**

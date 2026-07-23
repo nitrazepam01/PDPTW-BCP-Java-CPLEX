@@ -1,5 +1,6 @@
 package pdp.solver;
 
+import pdp.SolverConfig;
 import pdp.data.*;
 import pdp.colgen.*;
 import pdp.cuts.*;
@@ -39,13 +40,16 @@ public class PDPTWSolver {
     public PDPTWSolver(PDPTWInstance instance) {
         this.instance = instance;
         this.bestObjective = Double.MAX_VALUE;
-        this.enableBranchAndPrice = false; // Default: LP relaxation only
+        boolean paperExact = SolverConfig.isPaperExactProfile();
+        this.enableBranchAndPrice = paperExact;
         this.enableCuts = true;
-        this.enableRobustCuts = false;
-        this.enableNGRoutes = true; // NG relaxation (Section 4.1) for tractability
+        this.enableRobustCuts = paperExact;
+        this.enableNGRoutes = !paperExact;
         this.ngKSize = 6;
-        this.maxBranchNodes = 100;
-        this.timeLimit = 300.0; // 5 minutes
+        this.maxBranchNodes = paperExact
+                ? SolverConfig.PAPER_EXACT_MAX_BRANCH_NODES : 100;
+        this.timeLimit = paperExact
+                ? SolverConfig.PAPER_EXACT_TIME_LIMIT_SECONDS : 300.0;
     }
 
     // === Configuration ===
@@ -57,6 +61,12 @@ public class PDPTWSolver {
     public void setNgKSize(int k) { this.ngKSize = k; }
     public void setMaxBranchNodes(int n) { this.maxBranchNodes = n; }
     public void setTimeLimit(double sec) { this.timeLimit = sec; }
+    public boolean isBranchAndPriceEnabled() { return enableBranchAndPrice; }
+    public boolean areCutsEnabled() { return enableCuts; }
+    public boolean areRobustCutsEnabled() { return enableRobustCuts; }
+    public boolean areNGRoutesEnabled() { return enableNGRoutes; }
+    public int getMaxBranchNodes() { return maxBranchNodes; }
+    public double getTimeLimit() { return timeLimit; }
 
     // === Main solve method ===
 
@@ -74,12 +84,18 @@ public class PDPTWSolver {
         System.out.println("Instance: " + instance);
         System.out.println();
         System.out.println("Algorithm Configuration:");
+        System.out.println("  - Solver profile: " + SolverConfig.currentProfile());
         System.out.println("  - Bidirectional labeling: YES");
         System.out.println("  - NG-route relaxation: " + (enableNGRoutes ? "YES (K=" + ngKSize + ")" : "NO"));
         System.out.println("  - Subset-Row cuts: " + (enableCuts ? "YES" : "NO"));
         System.out.println("  - Rounded-capacity robust cuts: "
                 + (enableCuts && enableRobustCuts ? "YES" : "NO"));
         System.out.println("  - Branch-and-Price: " + (enableBranchAndPrice ? "YES" : "NO (LP only)"));
+        System.out.println("  - Tree node selection: "
+                + System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND"));
+        System.out.println(SolverConfig.configurationLine(
+                enableBranchAndPrice, enableCuts, enableRobustCuts, enableNGRoutes,
+                ngKSize, maxBranchNodes, timeLimit));
         System.out.println();
 
         // Initialize cut manager

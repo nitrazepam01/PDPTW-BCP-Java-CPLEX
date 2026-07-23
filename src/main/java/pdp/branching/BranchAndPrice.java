@@ -33,6 +33,11 @@ public class BranchAndPrice {
         NO_INCUMBENT
     }
 
+    public enum NodeSelectionStrategy {
+        BEST_BOUND,
+        DEPTH_FIRST
+    }
+
     private enum NodeProcessStatus {
         PROVEN,
         INFEASIBLE,
@@ -65,6 +70,7 @@ public class BranchAndPrice {
 
     // Active (open) nodes in the branch-and-bound tree
     private final PriorityQueue<BranchNode> openNodes;
+    private final NodeSelectionStrategy nodeSelectionStrategy;
 
     // Configuration flags
     private boolean enableCuts;
@@ -93,9 +99,8 @@ public class BranchAndPrice {
         this.branchEvents = new ArrayList<>();
         this.nodeRuns = new ArrayList<>();
         this.treePricingAggregate = ColumnGenerationSolver.PricingAggregate.empty();
-        // Open nodes sorted by LP bound (best-first search)
-        this.openNodes = new PriorityQueue<>(
-                (a, b) -> Double.compare(a.getLpObjective(), b.getLpObjective()));
+        this.nodeSelectionStrategy = configuredNodeSelectionStrategy();
+        this.openNodes = new PriorityQueue<>(nodeComparator(nodeSelectionStrategy));
         this.enableCuts = true;
         this.enableRobustCuts = false;
         this.useNGRoutes = true; // NG relaxation (Section 4.1) for tractability
@@ -106,6 +111,29 @@ public class BranchAndPrice {
     public void setEnableRobustCuts(boolean val) { this.enableRobustCuts = val; }
     public void setUseNGRoutes(boolean val) { this.useNGRoutes = val; }
     public void setNgKSize(int k) { this.ngKSize = k; }
+    public NodeSelectionStrategy getNodeSelectionStrategy() { return nodeSelectionStrategy; }
+
+    private static NodeSelectionStrategy configuredNodeSelectionStrategy() {
+        String value = System.getProperty("pdp.branching.nodeSelection", "BEST_BOUND");
+        try {
+            return NodeSelectionStrategy.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(
+                    "Unsupported pdp.branching.nodeSelection: " + value
+                            + " (expected BEST_BOUND or DEPTH_FIRST)", ex);
+        }
+    }
+
+    private static Comparator<BranchNode> nodeComparator(NodeSelectionStrategy strategy) {
+        if (strategy == NodeSelectionStrategy.DEPTH_FIRST) {
+            return (a, b) -> {
+                int depthOrder = Integer.compare(b.getDepth(), a.getDepth());
+                return depthOrder != 0
+                        ? depthOrder : Integer.compare(b.getNodeId(), a.getNodeId());
+            };
+        }
+        return (a, b) -> Double.compare(a.getLpObjective(), b.getLpObjective());
+    }
 
     /**
      * Solve the PDPTW to integer optimality using branch-and-price.

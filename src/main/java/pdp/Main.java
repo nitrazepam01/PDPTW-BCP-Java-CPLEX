@@ -19,6 +19,8 @@ import java.util.*;
  * Usage:
  *   java pdp.Main [instance_file] [options]
  *   Options:
+ *     --paper-exact  Exact paper-facing BCP profile (BP, SR+robust, elementary)
+ *     --profile=paper-exact  Alias for --paper-exact
  *     --bp           Enable Branch-and-Price (default: LP only)
  *     --nocuts       Disable Subset-Row cuts
  *     --robust       Enable rounded-capacity robust-cut separation
@@ -28,20 +30,27 @@ import java.util.*;
  *                    Pricing strategy (default: static)
  *     --nodes=<int>  Max B&B nodes (default: 100)
  *     --time=<sec>   Time limit in seconds (default: 300)
+ *     --depth-first  Explore the deepest open B&P node first
+ *     --best-bound   Explore the open node with the lowest LP bound first
  */
 public class Main {
 
     public static void main(String[] args) {
-        SolverConfig.applyDefaults();
+        boolean paperExact = Arrays.stream(args).anyMatch(arg ->
+                "--paper-exact".equals(arg) || "--profile=paper-exact".equals(arg));
+        if (paperExact) SolverConfig.applyPaperExactProfile();
+        else SolverConfig.applyDefaults();
         // Parse options
         String instanceFile = null;
-        boolean branchAndPrice = false;
+        boolean branchAndPrice = paperExact;
         boolean enableCuts = true;
-        boolean enableRobustCuts = false;
-        boolean enableNGRoutes = true; // NG relaxation (Section 4.1) for tractability
+        boolean enableRobustCuts = paperExact;
+        boolean enableNGRoutes = !paperExact;
         int ngKSize = 6;
-        int maxBranchNodes = 100;
-        double timeLimit = 300.0;
+        int maxBranchNodes = paperExact
+                ? SolverConfig.PAPER_EXACT_MAX_BRANCH_NODES : 100;
+        double timeLimit = paperExact
+                ? SolverConfig.PAPER_EXACT_TIME_LIMIT_SECONDS : 300.0;
 
         int optionStart = 0;
         if (args.length > 0 && !args[0].startsWith("--")) {
@@ -51,15 +60,25 @@ public class Main {
         for (int i = optionStart; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
+                case "--paper-exact", "--profile=paper-exact" -> { }
                 case "--bp" -> branchAndPrice = true;
                 case "--nocuts" -> enableCuts = false;
                 case "--robust" -> enableRobustCuts = true;
                 case "--nong" -> enableNGRoutes = false;
+                case "--depth-first" -> System.setProperty(
+                        "pdp.branching.nodeSelection", "DEPTH_FIRST");
+                case "--best-bound" -> System.setProperty(
+                        "pdp.branching.nodeSelection", "BEST_BOUND");
                 default -> {
                     if (arg.startsWith("--ngk=")) {
                         ngKSize = Integer.parseInt(arg.substring(6));
                     } else if (arg.startsWith("--pricing=")) {
                         String mode = arg.substring(10).trim().toLowerCase(Locale.ROOT);
+                        if (paperExact && "full".equals(mode)) {
+                            throw new IllegalArgumentException(
+                                    "paper-exact accepts the six paper strategies only; "
+                                            + "full is a diagnostic baseline");
+                        }
                         switch (mode) {
                             case "full" -> System.setProperty(
                                     "pdp.pricing.strategy", "BIDIRECTIONAL_FULL");
@@ -84,9 +103,20 @@ public class Main {
                         maxBranchNodes = Integer.parseInt(arg.substring(8));
                     } else if (arg.startsWith("--time=")) {
                         timeLimit = Double.parseDouble(arg.substring(7));
+                    } else {
+                        throw new IllegalArgumentException("Unknown option: " + arg);
                     }
                 }
             }
+        }
+        if (paperExact && !enableCuts) {
+            throw new IllegalArgumentException(
+                    "paper-exact requires Subset-Row and robust cut separation");
+        }
+        if (paperExact && !"TAILORED".equalsIgnoreCase(
+                System.getProperty("pdp.pricing.srDominance", "TAILORED"))) {
+            throw new IllegalArgumentException(
+                    "paper-exact requires TAILORED subset-row dominance");
         }
 
         if (instanceFile != null) {
