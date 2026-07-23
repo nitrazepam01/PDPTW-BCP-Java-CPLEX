@@ -215,11 +215,14 @@ public class BranchAndPrice {
         }
 
         if (!result.isLowerBoundProven()
-                || result.getPositiveArtificialMass() > 1e-7) {
+                || result.getPositiveArtificialMass() > 1e-7
+                || result.getPositiveRobustArtificialMass() > 1e-7) {
             System.out.printf("  [B&P] node %d relaxation is not certified: status=%s, "
-                            + "artificialMass=%.9g, reason=%s%n",
+                            + "artificialMass=%.9g, robustPhaseIMass=%.9g, reason=%s%n",
                     node.getNodeId(), result.getStatus(),
-                    result.getPositiveArtificialMass(), result.getTerminationDetail());
+                    result.getPositiveArtificialMass(),
+                    result.getPositiveRobustArtificialMass(),
+                    result.getTerminationDetail());
             node.setSolution(null);
             return NodeProcessStatus.INCOMPLETE;
         }

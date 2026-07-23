@@ -125,6 +125,9 @@ public class PDPTWSolver {
             System.out.printf("  Positive Artificial Variables: %d (mass=%.9g)%n",
                     cgResult.getPositiveArtificialColumns(),
                     cgResult.getPositiveArtificialMass());
+            System.out.printf("  Positive Robust Phase-I Variables: %d (mass=%.9g)%n",
+                    cgResult.getPositiveRobustArtificialRows(),
+                    cgResult.getPositiveRobustArtificialMass());
             System.out.printf("  Iterations: %d%n", cgResult.getIterations());
             System.out.printf("  Pricing Calls: %d%n", cgResult.getPricingCalls());
             System.out.printf("  Total Columns: %d%n", cgResult.getColumns().size());

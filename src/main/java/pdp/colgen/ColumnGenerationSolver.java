@@ -220,7 +220,8 @@ public class ColumnGenerationSolver {
             }
 
             // === Step 2: Separate cuts from this exact RMP version ===
-            if (enableCuts && cutManager != null) {
+            if (enableCuts && cutManager != null
+                    && master.getPositiveRobustArtificialMass() <= ARTIFICIAL_TOL) {
                 int robustRowsAdded = master.addRobustRows(cutManager.getRobustRows());
                 if (robustRowsAdded > 0) {
                     pricingSolver.setRobustRows(master.getActiveRobustRows());
@@ -299,8 +300,13 @@ public class ColumnGenerationSolver {
             }
 
             if (lastPricingResult.isExhaustive()) {
-                status = CGStatus.PRICING_COMPLETE;
-                terminationDetail = "Elementary pricing completed with no reduced cost below tolerance";
+                if (master.getPositiveRobustArtificialMass() > ARTIFICIAL_TOL) {
+                    status = CGStatus.RMP_INFEASIBLE;
+                    terminationDetail = "Exhaustive pricing could not eliminate robust-row Phase-I artificials";
+                } else {
+                    status = CGStatus.PRICING_COMPLETE;
+                    terminationDetail = "Elementary pricing completed with no reduced cost below tolerance";
+                }
             } else {
                 status = CGStatus.PRICING_LIMITED;
                 terminationDetail = "Pricing stopped before an exhaustive no-negative-column proof";
@@ -343,9 +349,16 @@ public class ColumnGenerationSolver {
         warnIfArtificialColumnsRemain(columns, sol);
         int positiveArtificialColumns = countPositiveArtificialColumns(columns, sol);
         double positiveArtificialMass = sumPositiveArtificialMass(columns, sol);
+        int positiveRobustArtificialRows = master.isSolutionCurrent()
+                ? master.getPositiveRobustArtificialCount() : 0;
+        double positiveRobustArtificialMass = master.isSolutionCurrent()
+                ? master.getPositiveRobustArtificialMass() : 0.0;
+        warnIfRobustArtificialsRemain(
+                positiveRobustArtificialRows, positiveRobustArtificialMass);
         boolean lowerBoundProven = PRICING_CORRECTNESS_CERTIFIED
                 && status == CGStatus.PRICING_COMPLETE
                 && positiveArtificialMass <= ARTIFICIAL_TOL
+                && positiveRobustArtificialMass <= ARTIFICIAL_TOL
                 && branchingRules.isEmpty()
                 && ngManager == null
                 && master.getActiveRobustRows().isEmpty()
@@ -376,6 +389,8 @@ public class ColumnGenerationSolver {
                 solvedVersion,
                 positiveArtificialColumns,
                 positiveArtificialMass,
+                positiveRobustArtificialRows,
+                positiveRobustArtificialMass,
                 lowerBoundProven,
                 lowerBoundValue
         );
@@ -439,6 +454,13 @@ public class ColumnGenerationSolver {
         return mass;
     }
 
+    private static void warnIfRobustArtificialsRemain(int count, double mass) {
+        if (count > 0) {
+            System.out.printf("[WARN] CG incomplete: %d positive robust-row Phase-I variables "
+                    + "(mass=%.9g) remain%n", count, mass);
+        }
+    }
+
     public List<Column> getColumns() { return columns; }
     public MasterProblem getMaster() { return master; }
 
@@ -460,6 +482,8 @@ public class ColumnGenerationSolver {
         private final long solvedVersion;
         private final int positiveArtificialColumns;
         private final double positiveArtificialMass;
+        private final int positiveRobustArtificialRows;
+        private final double positiveRobustArtificialMass;
         private final boolean lowerBoundProven;
         private final double lowerBoundValue;
 
@@ -470,6 +494,7 @@ public class ColumnGenerationSolver {
                         BidirectionalLabelingSolver.PricingResult lastPricingResult,
                         long modelVersion, long solvedVersion,
                         int positiveArtificialColumns, double positiveArtificialMass,
+                        int positiveRobustArtificialRows, double positiveRobustArtificialMass,
                         boolean lowerBoundProven, double lowerBoundValue) {
             this.objectiveValue = obj;
             this.iterations = iter;
@@ -486,6 +511,8 @@ public class ColumnGenerationSolver {
             this.solvedVersion = solvedVersion;
             this.positiveArtificialColumns = positiveArtificialColumns;
             this.positiveArtificialMass = positiveArtificialMass;
+            this.positiveRobustArtificialRows = positiveRobustArtificialRows;
+            this.positiveRobustArtificialMass = positiveRobustArtificialMass;
             this.lowerBoundProven = lowerBoundProven;
             this.lowerBoundValue = lowerBoundProven ? lowerBoundValue : Double.NaN;
         }
@@ -510,6 +537,8 @@ public class ColumnGenerationSolver {
         }
         public int getPositiveArtificialColumns() { return positiveArtificialColumns; }
         public double getPositiveArtificialMass() { return positiveArtificialMass; }
+        public int getPositiveRobustArtificialRows() { return positiveRobustArtificialRows; }
+        public double getPositiveRobustArtificialMass() { return positiveRobustArtificialMass; }
         public boolean isLowerBoundProven() { return lowerBoundProven; }
         public double getLowerBoundValue() { return lowerBoundValue; }
     }

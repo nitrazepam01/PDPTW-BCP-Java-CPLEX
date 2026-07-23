@@ -22,6 +22,9 @@ import java.util.*;
  */
 public class MasterProblem {
 
+    private static final double ROBUST_ARTIFICIAL_PENALTY = 1.0e7;
+    private static final double ARTIFICIAL_TOL = 1e-7;
+
     private final PDPTWInstance instance;
     private final int numRequests;
     private final int numBaseConstraints; // numRequests + 1 (vehicle limit)
@@ -33,6 +36,7 @@ public class MasterProblem {
 
     // Current primal and dual solution
     private double[] solution;
+    private double[] robustArtificialValues;
     private double[] dualPrices;
     private double objectiveValue;
     private boolean solved;
@@ -67,6 +71,7 @@ public class MasterProblem {
         this.branchingRules = new ArrayList<>();
         this.branchConstraints = new ArrayList<>();
         this.lastSolveFeasible = false;
+        this.robustArtificialValues = new double[0];
         this.objectiveValue = Double.NaN;
         this.modelVersion = 0L;
         this.solvedVersion = -1L;
@@ -210,13 +215,26 @@ public class MasterProblem {
     }
 
     private void solveLp() {
-        int numCols = columns.size();
+        int numRouteCols = columns.size();
+        int numRobustArtificials = activeRobustRows.size();
+        int numCols = numRouteCols + numRobustArtificials;
         int numCons = getNumConstraints();
 
         buildConstraintMeta();
 
         double[] obj = new double[numCols];
-        for (int k = 0; k < numCols; k++) obj[k] = objectiveCoeffs.get(k);
+        for (int k = 0; k < numRouteCols; k++) obj[k] = objectiveCoeffs.get(k);
+        Arrays.fill(obj, numRouteCols, numCols, ROBUST_ARTIFICIAL_PENALTY);
+
+        List<double[]> lpCoefficients = new ArrayList<>(numCols);
+        lpCoefficients.addAll(coefficients);
+        for (int q = 0; q < numRobustArtificials; q++) {
+            double[] artificial = new double[numCons];
+            int row = numBaseConstraints + q;
+            artificial[row] = activeRobustRows.get(q).getSense()
+                    == CutManager.RobustRow.Sense.GE ? 1.0 : -1.0;
+            lpCoefficients.add(artificial);
+        }
 
         LPSolver.ConSense[] senses = new LPSolver.ConSense[numCons];
         double[] rhs = new double[numCons];
@@ -229,9 +247,12 @@ public class MasterProblem {
             rhs[c] = constraintRHS[c];
         }
 
-        LPSolver.Result result = LpSolverBackend.solve(numCols, numCons, obj, senses, rhs, coefficients);
+        LPSolver.Result result = LpSolverBackend.solve(
+                numCols, numCons, obj, senses, rhs, lpCoefficients);
         if (result.feasible && result.optimal) {
-            this.solution = result.primal;
+            this.solution = Arrays.copyOf(result.primal, numRouteCols);
+            this.robustArtificialValues = Arrays.copyOfRange(
+                    result.primal, numRouteCols, numCols);
             this.dualPrices = result.duals;
             this.objectiveValue = result.objectiveValue;
             solved = true;
@@ -362,6 +383,29 @@ public class MasterProblem {
         return solution.clone();
     }
 
+    public double[] getRobustArtificialValues() {
+        requireCurrentSolution();
+        return robustArtificialValues.clone();
+    }
+
+    public int getPositiveRobustArtificialCount() {
+        requireCurrentSolution();
+        int count = 0;
+        for (double value : robustArtificialValues) {
+            if (value > ARTIFICIAL_TOL) count++;
+        }
+        return count;
+    }
+
+    public double getPositiveRobustArtificialMass() {
+        requireCurrentSolution();
+        double mass = 0.0;
+        for (double value : robustArtificialValues) {
+            if (value > ARTIFICIAL_TOL) mass += value;
+        }
+        return mass;
+    }
+
     public List<Column> getColumns() {
         return Collections.unmodifiableList(columns);
     }
@@ -404,6 +448,7 @@ public class MasterProblem {
     private void markModelChanged() {
         modelVersion++;
         solution = null;
+        robustArtificialValues = new double[0];
         dualPrices = null;
         objectiveValue = Double.NaN;
         solved = false;
@@ -414,6 +459,7 @@ public class MasterProblem {
 
     private void clearSolutionState() {
         solution = null;
+        robustArtificialValues = new double[0];
         dualPrices = null;
         objectiveValue = Double.NaN;
         solved = false;

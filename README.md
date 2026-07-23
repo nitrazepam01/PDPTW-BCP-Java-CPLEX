@@ -649,7 +649,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | merge reduced cost (5) | 请求、SR 和 robust repair 修正已实现 | 基本一致 | `mergeCorrection` | 701 条基线路线 + robust contract direct audit |
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
 | SR tailored dominance | visit count 必须相等 | 保守 correctness 版本 | `Label.dominates` | 与保守版本结果一致；tailored 仍待性能实现 |
-| robust arc row plumbing | 逐弧 coefficient、GE/LE sense、master dual、pricing arc cost | 已实现 | `CutManager`, `MasterProblem`, pricing | row order、dual sign、direct RC audit |
+| robust arc row plumbing | 逐弧 coefficient、GE/LE sense、Phase-I、master dual、pricing arc cost | 已实现 | `CutManager`, `MasterProblem`, pricing | row order、dual sign、Phase-I、direct RC audit |
 | rounded-capacity robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
 | 2-path robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | 同上 | ordered feasibility + separation test |
 | robust dual 后修复 DTI/PTI | forward DTI、backward PTI 和 merge repair 已实现 | 已实现基础闭环 | pricing cost preparation | 7 策略 exhaustive oracle、路线 RC 不变性 |
@@ -1243,7 +1243,7 @@ SR 测试：
 
 #### Phase 4B：robust cuts
 
-状态：`ROBUST ARC ROW + DTI/PTI PRICING DONE`，`RCI/2-PATH SEPARATION PENDING`
+状态：`ROBUST ARC ROW + PHASE-I + DTI/PTI PRICING DONE`，`RCI/2-PATH SEPARATION PENDING`
 （2026-07-23）。
 
 论文使用：
@@ -1258,6 +1258,8 @@ SR 测试：
 - `MasterProblem` 将 robust rows 放在 SR rows 之前，并同步所有 SR/branch row offset。
 - `Column` 仍通过节点序列逐弧动态计算系数，不复制路线对象。
 - artificial feasibility column 的 robust coefficient 为 0。
+- 每条 robust row 在 LP 装配时获得一个不进入 Column 池的局部 Phase-I 变量；GE 行系数
+  为 `+1`、LE 行为 `-1`。正 Phase-I 质量会传播到 CGResult、solver 输出和 B&P 证书门控。
 
 robust row dual 形成弧成本贡献。当前已完成：
 
@@ -1271,8 +1273,6 @@ robust row dual 形成弧成本贡献。当前已完成：
 
 - rounded-capacity 的 `kappa(S)`、候选集合生成和确定性 separation。
 - 2-path 的 ordered PDPTW feasibility test 和 separation。
-- 新 robust row 使当前受限列池不可行时的 cut-specific Phase-I/Farkas pricing；该失败路径
-  完成前，不能把 robust BCP 标为完整证书实现。
 
 验收：
 
@@ -1281,9 +1281,9 @@ robust row dual 形成弧成本贡献。当前已完成：
 - strong dominance 与 exhaustive oracle 结果一致。
 - robust cuts 先于 SR cuts 分离。
 
-现有测试已通过：directed arc coefficient、GE dual sign、robust-before-SR row offset、
-forward DTI、backward PTI、tiny 所有完整路线 repair 不变性、merge repair，以及 7 种
-pricing 对 exhaustive oracle 的最小 reduced cost。
+现有测试已通过：directed arc coefficient、GE/LE dual sign、robust-before-SR row offset、
+Phase-I 可行性与消除、forward DTI、backward PTI、tiny 所有完整路线 repair 不变性、
+merge repair，以及 7 种 pricing 对 exhaustive oracle 的最小 reduced cost。
 
 ### Phase 5：按论文重做 branching 闭环
 
@@ -2086,13 +2086,12 @@ boundary label 的更新语义以及 tie 选择完全不变。
 
 Phase 0、Phase 1、Phase 2、Phase 3、Phase 4A，以及 Phase 4B 的 robust arc row/DTI-PTI
 基础闭环已完成。当前优先任务是完成 Phase 4B 的两类 separation；branching 必须等 robust
-cut separation 与不可行 RMP 恢复路径通过后再推进：
+cut separation 通过后再推进：
 
 ```text
 实现 rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation
 实现 2-path 的 pred(S)\S -> S -> succ(S)\S ordered feasibility test
 固定并打印 separation seed、重复次数和阈值，不猜测论文未给出的随机参数
-处理新 robust row 导致当前 RMP 不可行时的 Phase-I/Farkas pricing
 保持 robust cuts 先于 SR cuts 的分离顺序
 ```
 

@@ -302,6 +302,28 @@ public class Verify {
             violations.add("manager duplicate or route contribution");
         }
 
+        MasterProblem phaseOneMaster = new MasterProblem(instance);
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            phaseOneMaster.addColumn(new Column(r, r, 100.0, instance));
+        }
+        phaseOneMaster.addRobustRow(masterRow);
+        double phaseOneObjective = phaseOneMaster.solve();
+        if (!Double.isFinite(phaseOneObjective)
+                || phaseOneMaster.getSolution().length != instance.getNumRequests()
+                || phaseOneMaster.getPositiveRobustArtificialCount() != 1
+                || Math.abs(phaseOneMaster.getPositiveRobustArtificialMass() - 1.0)
+                    > TINY_TOL) {
+            violations.add("robust-row Phase-I feasibility");
+        }
+        phaseOneMaster.addColumn(new Column(
+                instance.getNumRequests(), new int[]{start, end}, 7.0, 0.0, instance));
+        double restoredObjective = phaseOneMaster.solve();
+        if (!Double.isFinite(restoredObjective)
+                || phaseOneMaster.getPositiveRobustArtificialCount() != 0
+                || phaseOneMaster.getPositiveRobustArtificialMass() > TINY_TOL) {
+            violations.add("robust-row Phase-I elimination");
+        }
+
         MasterProblem master = new MasterProblem(instance);
         master.addColumn(new Column(0, new int[]{start, end}, 7.0, 0.0, instance));
         for (int r = 0; r < instance.getNumRequests(); r++) {
@@ -323,7 +345,8 @@ public class Verify {
                 || robustDuals[1] > TINY_TOL
                 || Math.abs(masterRow.getOmega() - robustDuals[0]) > TINY_TOL
                 || Math.abs(leRow.getOmega() - robustDuals[1]) > TINY_TOL
-                || cutDuals.length != 1 || cutDuals[0] > TINY_TOL) {
+                || cutDuals.length != 1 || cutDuals[0] > TINY_TOL
+                || master.getPositiveRobustArtificialMass() > TINY_TOL) {
             violations.add("master row order, dual sign, or propagation");
         }
 
@@ -391,7 +414,7 @@ public class Verify {
 
         if (violations.isEmpty()) {
             System.out.println("[OK] robust row contract: directed coefficient, GE/LE dual, "
-                    + "master offsets, DTI/PTI repair, merge and exhaustive pricing");
+                    + "Phase-I, master offsets, DTI/PTI repair, merge and exhaustive pricing");
             return 0;
         }
         for (String violation : violations) {
