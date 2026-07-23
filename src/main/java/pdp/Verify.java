@@ -123,6 +123,7 @@ public class Verify {
             failures += checkCutAwarePricingCertificate(buildWideThreeRequestInstance());
             failures += checkMultiRowCutAwarePricingCertificate(buildTightFourRequestInstance());
             failures += checkTinyColumnGenerationCertification(buildWideThreeRequestInstance());
+            failures += checkPaperStatsOutputContract(buildWideThreeRequestInstance());
             failures += checkActiveRowMasterCertificate(buildTightFourRequestInstance());
             failures += checkLexicographicPhaseOneCertificate();
         } finally {
@@ -158,6 +159,31 @@ public class Verify {
         bap.setEnableCuts(false);
         bap.setUseNGRoutes(false);
         pdp.branching.BranchAndPrice.BranchAndPriceResult result = bap.solve();
+        String treeAggregateViolation = treePricingAggregateViolation(result);
+        pdp.colgen.ColumnGenerationSolver.PricingAggregate treeAggregate =
+                result.getPricingAggregate();
+        List<Solution.ExperimentStatsRow> experimentRows = new ArrayList<>();
+        for (BranchAndPrice.NodeRunStats node : result.getNodeRuns()) {
+            experimentRows.add(Solution.ExperimentStatsRow.fromBranchNode(
+                    instance.getName(), result.getTreeStatus().name(), node));
+        }
+        experimentRows.add(Solution.ExperimentStatsRow.fromBranchTree(
+                instance.getName(), result));
+        String paperStatsViolation = paperStatsRowsViolation(
+                experimentRows, result.getNodeRuns().size() + 1);
+        String treePaperLine = experimentRows.get(
+                experimentRows.size() - 1).toPaperStatsLine();
+        boolean paperStatsMatch = paperStatsViolation == null
+                && samePricingAggregate(
+                    experimentRows.get(experimentRows.size() - 1).getPricingAggregate(),
+                    treeAggregate)
+                && treePaperLine.contains(",exhaustive=true,")
+                && !treePaperLine.contains(",rmpObjective=NA,");
+        for (int i = 0; i < result.getNodeRuns().size() && paperStatsMatch; i++) {
+            paperStatsMatch = samePricingAggregate(
+                    experimentRows.get(i).getPricingAggregate(),
+                    result.getNodeRuns().get(i).pricingAggregate());
+        }
 
         boolean childTreeObserved = result.getExploredNodes() > 1
                 || result.getOpenNodes() > 0;
@@ -196,7 +222,19 @@ public class Verify {
                 && result.getOpenNodes() == 0
                 && result.getLimitedNodes() == 0
                 && result.getExactNodes() > 0
-                && result.getInfeasibleNodes() > 0;
+                && result.getInfeasibleNodes() > 0
+                && treeAggregateViolation == null
+                && paperStatsMatch
+                && treeAggregate.getLimitedCalls() == 0
+                && treeAggregate.getExhaustiveCalls() == treeAggregate.getPricingCalls()
+                && treeAggregate.getPhaseOneCalls() > 0
+                && treeAggregate.getPhaseTwoCalls() > 0
+                && treeAggregate.getGeneratedColumns() + treeAggregate.getDuplicateColumns()
+                    == treeAggregate.getRoutesReturned()
+                && !treeAggregate.isNgEffective()
+                && !treeAggregate.isCutsEnabled()
+                && treeAggregate.getActiveSrRows() == 0
+                && treeAggregate.getActiveRobustRows() == 0;
         int baseTreeFailures;
         if (childTreeObserved && treeClosed && incumbentValid) {
             System.out.printf("[OK] root-fractional probe: closed tree, incumbent cost=%.9f, "
@@ -213,6 +251,14 @@ public class Verify {
             } else {
                 System.out.printf("[FAIL] root-fractional tree contract: closed=%b, incumbentValid=%b%n",
                         treeClosed, incumbentValid);
+                if (treeAggregateViolation != null) {
+                    System.out.printf("[FAIL] B&P tree aggregate: %s%n",
+                            treeAggregateViolation);
+                }
+                if (paperStatsViolation != null) {
+                    System.out.printf("[FAIL] B&P PAPER_STATS: %s%n",
+                            paperStatsViolation);
+                }
             }
             baseTreeFailures = 2;
         }
@@ -385,6 +431,9 @@ public class Verify {
         bap.setEnableRobustCuts(false);
         bap.setUseNGRoutes(false);
         BranchAndPrice.BranchAndPriceResult treeResult = bap.solve();
+        String treeAggregateViolation = treePricingAggregateViolation(treeResult);
+        pdp.colgen.ColumnGenerationSolver.PricingAggregate treeAggregate =
+                treeResult.getPricingAggregate();
         IncumbentAudit incumbent = auditIncumbent(instance, treeResult, treeRows);
         boolean treeValid = treeResult.getTreeStatus() == BranchAndPrice.TreeStatus.OPTIMAL
                 && treeResult.getExploredNodes() >= 3
@@ -401,7 +450,18 @@ public class Verify {
                 && Math.abs(treeResult.getObjectiveValue() - fullUpObjective) <= TINY_TOL
                 && Math.abs(treeResult.getGlobalLowerBound() - fullUpObjective) <= 1e-5
                 && incumbent.valid()
-                && Math.abs(incumbent.cost() - fullUpObjective) <= TINY_TOL;
+                && Math.abs(incumbent.cost() - fullUpObjective) <= TINY_TOL
+                && treeAggregateViolation == null
+                && treeAggregate.getLimitedCalls() == 0
+                && treeAggregate.getExhaustiveCalls() == treeAggregate.getPricingCalls()
+                && treeAggregate.getPhaseOneCalls() > 0
+                && treeAggregate.getPhaseTwoCalls() > 0
+                && treeAggregate.getGeneratedColumns() + treeAggregate.getDuplicateColumns()
+                    == treeAggregate.getRoutesReturned()
+                && !treeAggregate.isNgEffective()
+                && !treeAggregate.isCutsEnabled()
+                && treeAggregate.getActiveSrRows() == 1
+                && treeAggregate.getActiveRobustRows() == 1;
 
         fullRoot.dispose();
         fullDown.dispose();
@@ -438,6 +498,10 @@ public class Verify {
                     treeManager.robustReads, treeManager.srSeparationCalls,
                     treeManager.roundedCapacitySeparationCalls,
                     treeManager.twoPathSeparationCalls);
+            if (treeAggregateViolation != null) {
+                System.out.printf("[FAIL] cut-aware tree aggregate: %s%n",
+                        treeAggregateViolation);
+            }
             failures++;
         }
         if (failures == 0) {
@@ -594,6 +658,9 @@ public class Verify {
         bap.setEnableRobustCuts(false);
         bap.setUseNGRoutes(false);
         BranchAndPrice.BranchAndPriceResult tree = bap.solve();
+        String treeAggregateViolation = treePricingAggregateViolation(tree);
+        pdp.colgen.ColumnGenerationSolver.PricingAggregate treeAggregate =
+                tree.getPricingAggregate();
         List<BranchAndPrice.BranchEvent> events = tree.getBranchEvents();
         boolean traceValid = events.size() == 2
                 && events.get(0).type() == BranchingRule.BranchType.SET_OUTFLOW
@@ -617,7 +684,18 @@ public class Verify {
                 && Math.abs(tree.getObjectiveValue() - integerObjective) <= 1e-6
                 && Math.abs(tree.getGlobalLowerBound() - integerObjective) <= 1e-5
                 && incumbent.valid()
-                && Math.abs(incumbent.cost() - integerObjective) <= 1e-6;
+                && Math.abs(incumbent.cost() - integerObjective) <= 1e-6
+                && treeAggregateViolation == null
+                && treeAggregate.getLimitedCalls() == 0
+                && treeAggregate.getExhaustiveCalls() == treeAggregate.getPricingCalls()
+                && treeAggregate.getPhaseOneCalls() > 0
+                && treeAggregate.getPhaseTwoCalls() > 0
+                && treeAggregate.getGeneratedColumns() + treeAggregate.getDuplicateColumns()
+                    == treeAggregate.getRoutesReturned()
+                && !treeAggregate.isNgEffective()
+                && !treeAggregate.isCutsEnabled()
+                && treeAggregate.getActiveSrRows() == 0
+                && treeAggregate.getActiveRobustRows() == 0;
 
         fullRoot.dispose();
         fullDown.dispose();
@@ -655,6 +733,10 @@ public class Verify {
                     tree.getExactNodes(), tree.getLimitedNodes(), tree.getInfeasibleNodes(),
                     tree.getObjectiveValue(), tree.getGlobalLowerBound(),
                     incumbent.valid(), incumbent.cost());
+            if (treeAggregateViolation != null) {
+                System.out.printf("[FAIL] SET_OUTFLOW tree aggregate: %s%n",
+                        treeAggregateViolation);
+            }
             failures++;
         }
         if (failures == 0) {
@@ -682,7 +764,8 @@ public class Verify {
                 && result.getPositiveRobustArtificialMass() <= TINY_TOL
                 && result.getPositiveBranchArtificialMass() <= TINY_TOL
                 && result.getNumConstraints() == constraints
-                && sameActiveRowOrder(result, rows);
+                && sameActiveRowOrder(result, rows)
+                && pricingAggregateViolation(result) == null;
     }
 
     private static boolean infeasibleCgMatches(
@@ -704,7 +787,8 @@ public class Verify {
                     - branchArtificial) <= TINY_TOL
                 && !result.isLowerBoundProven()
                 && result.getNumConstraints() == constraints
-                && sameActiveRowOrder(result, rows);
+                && sameActiveRowOrder(result, rows)
+                && pricingAggregateViolation(result) == null;
     }
 
     private static double setOutflowActivity(List<Column> columns, double[] solution,
@@ -2138,6 +2222,133 @@ public class Verify {
         return failures;
     }
 
+    private static int checkPaperStatsOutputContract(PDPTWInstance instance) {
+        PDPTWSolver solver = new PDPTWSolver(instance);
+        solver.setEnableBranchAndPrice(false);
+        solver.setEnableCuts(false);
+        solver.setEnableRobustCuts(false);
+        solver.setEnableNGRoutes(false);
+        Solution solution = solver.solve();
+        pdp.colgen.ColumnGenerationSolver.CGResult cg = solver.getLastCGResult();
+        List<Solution.ExperimentStatsRow> rows = solution.getExperimentStats();
+        String violation = paperStatsRowsViolation(rows, 2);
+        boolean ok = cg != null
+                && violation == null
+                && "node".equals(rows.get(0).getScope())
+                && Integer.valueOf(0).equals(rows.get(0).getNodeId())
+                && "tree".equals(rows.get(1).getScope())
+                && rows.get(1).getNodeId() == null
+                && rows.get(0).getPeakColumnPool() == cg.getColumns().size()
+                && rows.get(1).getPeakColumnPool() == cg.getColumns().size()
+                && samePricingAggregate(rows.get(0).getPricingAggregate(),
+                    cg.getPricingAggregate())
+                && samePricingAggregate(rows.get(1).getPricingAggregate(),
+                    cg.getPricingAggregate());
+        String rendered = solution.toString();
+        for (Solution.ExperimentStatsRow row : rows) {
+            ok &= rendered.contains(row.toPaperStatsLine());
+        }
+        ok &= rows.get(1).toPaperStatsLine().contains(",exhaustive=true,");
+        String quotedInstanceLine = Solution.ExperimentStatsRow.fromCgNode(
+                "tiny,quoted", cg).toPaperStatsLine();
+        ok &= quotedInstanceLine.contains(",\"instance=tiny,quoted\"");
+        String oldMaxLabels = System.getProperty("pdp.pricing.maxLabels");
+        boolean incompleteIncumbentSuppressed;
+        try {
+            System.setProperty("pdp.pricing.maxLabels", "1");
+            PDPTWSolver limitedSolver = new PDPTWSolver(withVehicleCount(
+                    instance, 1, instance.getName() + "-limited-stats"));
+            limitedSolver.setEnableBranchAndPrice(false);
+            limitedSolver.setEnableCuts(false);
+            limitedSolver.setEnableRobustCuts(false);
+            limitedSolver.setEnableNGRoutes(false);
+            Solution limitedSolution = limitedSolver.solve();
+            List<Solution.ExperimentStatsRow> limitedRows =
+                    limitedSolution.getExperimentStats();
+            incompleteIncumbentSuppressed = limitedRows.size() == 2
+                    && !limitedSolution.isFeasible()
+                    && limitedRows.get(1).toPaperStatsLine()
+                        .contains(",incumbentObjective=NA,");
+        } finally {
+            if (oldMaxLabels == null) {
+                System.clearProperty("pdp.pricing.maxLabels");
+            } else {
+                System.setProperty("pdp.pricing.maxLabels", oldMaxLabels);
+            }
+        }
+        ok &= incompleteIncumbentSuppressed;
+        if (!ok) {
+            System.out.printf("[FAIL] PAPER_STATS LP contract: rows=%d violation=%s%n",
+                    rows.size(), violation);
+            return 1;
+        }
+        System.out.printf("[OK] PAPER_STATS LP contract: %d fixed-schema rows, "
+                        + "pricingCalls=%d generated=%d peakPool=%d%n",
+                rows.size(), cg.getPricingAggregate().getPricingCalls(),
+                cg.getGeneratedColumns(), cg.getColumns().size());
+        return 0;
+    }
+
+    private static String paperStatsRowsViolation(
+            List<Solution.ExperimentStatsRow> rows, int expectedRows) {
+        if (rows == null || rows.size() != expectedRows) {
+            return "row count";
+        }
+        String[] keys = {
+                "schemaVersion", "scope", "instance", "nodeId", "depth",
+                "strategy", "forwardDominance", "backwardDominance",
+                "srDominance", "cutsEnabled", "ngEffective", "treeStatus",
+                "nodeStatus", "cgStatus", "cgIterations", "pricingCalls",
+                "phaseOneCalls", "phaseTwoCalls", "exhaustiveCalls",
+                "limitedCalls", "pricingTermination",
+                "primaryTerminationCounts", "triggeredLimitCounts",
+                "generatedColumns", "duplicateColumns", "peakColumnPool",
+                "labelsCreated", "forwardLabelsCreated", "backwardLabelsCreated",
+                "labelsProcessed", "forwardLabelsProcessed",
+                "backwardLabelsProcessed", "labelsDominated",
+                "forwardLabelsDominated", "backwardLabelsDominated",
+                "labelsRejected", "labelsRetired", "inactiveLabelsSkipped",
+                "mergePairsChecked", "forwardTimeMs", "backwardTimeMs",
+                "mergeTimeMs", "pricingTimeMs", "negativeRoutes",
+                "routesReturned", "srRowsAdded", "robustRowsAdded",
+                "rciRowsAdded", "twoPathRowsAdded", "activeSrRows",
+                "activeRobustRows", "activeRciRows", "activeTwoPathRows",
+                "activeOtherRobustRows", "activeBranchRows", "exhaustive",
+                "maxBaseArtificialMass", "maxRobustArtificialMass",
+                "maxBranchArtificialMass", "maxArtificialMass", "rmpObjective",
+                "incumbentObjective", "lowerBound", "elapsedSeconds"
+        };
+        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            Solution.ExperimentStatsRow row = rows.get(rowIndex);
+            if (row == null || row.getPricingAggregate() == null) {
+                return "null row or aggregate";
+            }
+            String line = row.toPaperStatsLine();
+            if (!line.startsWith("PAPER_STATS,")
+                    || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
+                return "invalid line prefix or embedded newline";
+            }
+            int cursor = "PAPER_STATS".length();
+            for (String key : keys) {
+                String marker = "," + key + "=";
+                int index = line.indexOf(marker, cursor);
+                if (index < cursor || line.indexOf(marker, index + 1) >= 0) {
+                    return "missing, duplicated or reordered key " + key;
+                }
+                cursor = index + marker.length();
+            }
+            if (rowIndex < rows.size() - 1 && !"node".equals(row.getScope())) {
+                return "non-final row is not node scope";
+            }
+        }
+        Solution.ExperimentStatsRow last = rows.get(rows.size() - 1);
+        if (!"tree".equals(last.getScope())
+                || last.getNodeId() != null || last.getDepth() != null) {
+            return "final row is not a tree aggregate";
+        }
+        return null;
+    }
+
     /**
      * Validate the accounting contract of one column-generation solve.
      * Returns a short diagnostic instead of throwing so tiny certificates
@@ -2154,6 +2365,12 @@ public class Verify {
             return String.format(Locale.ROOT, "pricingCalls=%d/%d",
                     result.getPricingCalls(), a.getPricingCalls());
         }
+        return pricingAggregateViolation(a);
+    }
+
+    private static String pricingAggregateViolation(
+            pdp.colgen.ColumnGenerationSolver.PricingAggregate a) {
+        if (a == null) return "missing pricing aggregate";
         if (a.getPricingCalls() < 0 || a.getPhaseOneCalls() < 0
                 || a.getPhaseTwoCalls() < 0 || a.getExhaustiveCalls() < 0
                 || a.getLimitedCalls() < 0) {
@@ -2226,6 +2443,114 @@ public class Verify {
             }
         }
         return null;
+    }
+
+    private static String treePricingAggregateViolation(
+            BranchAndPrice.BranchAndPriceResult result) {
+        if (result == null) return "missing B&P result";
+        String violation = pricingAggregateViolation(result.getPricingAggregate());
+        if (violation != null) return "tree aggregate: " + violation;
+        if (result.getNodeRuns().size() != result.getExploredNodes()) {
+            return String.format(Locale.ROOT, "node runs=%d explored=%d",
+                    result.getNodeRuns().size(), result.getExploredNodes());
+        }
+        int iterations = 0;
+        int peakColumnPool = 0;
+        pdp.colgen.ColumnGenerationSolver.PricingAggregate summed =
+                pdp.colgen.ColumnGenerationSolver.PricingAggregate.empty();
+        for (BranchAndPrice.NodeRunStats node : result.getNodeRuns()) {
+            violation = pricingAggregateViolation(node.pricingAggregate());
+            if (violation != null) {
+                return "node " + node.nodeId() + ": " + violation;
+            }
+            if (node.pricingAggregate().getPricingCalls() > node.iterations()) {
+                return "node pricing calls exceed CG iterations";
+            }
+            iterations += node.iterations();
+            peakColumnPool = Math.max(peakColumnPool, node.columnPoolSize());
+            summed = summed.plus(node.pricingAggregate());
+        }
+        if (iterations != result.getCgIterations()) {
+            return String.format(Locale.ROOT, "CG iterations=%d/%d",
+                    iterations, result.getCgIterations());
+        }
+        if (peakColumnPool != result.getPeakColumnPool()) {
+            return String.format(Locale.ROOT, "peak column pool=%d/%d",
+                    peakColumnPool, result.getPeakColumnPool());
+        }
+        if (!samePricingAggregate(summed, result.getPricingAggregate())) {
+            return "node aggregate sum differs from tree aggregate";
+        }
+        if (!result.getNodeRuns().isEmpty()) {
+            double last = result.getNodeRuns()
+                    .get(result.getNodeRuns().size() - 1).objectiveValue();
+            double reported = result.getCurrentRmpObjective();
+            if (!(Double.isNaN(last) && Double.isNaN(reported))
+                    && Double.compare(last, reported) != 0) {
+                return "last node RMP objective differs from tree result";
+            }
+        }
+        if (result.getPricingAggregate().getPricingCalls() <= 0
+                || result.getPricingAggregate().getPricingCalls()
+                    > result.getCgIterations()) {
+            return "invalid tree pricing-call count";
+        }
+        return null;
+    }
+
+    private static boolean samePricingAggregate(
+            pdp.colgen.ColumnGenerationSolver.PricingAggregate a,
+            pdp.colgen.ColumnGenerationSolver.PricingAggregate b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        long[] left = {
+                a.getPricingCalls(), a.getPhaseOneCalls(), a.getPhaseTwoCalls(),
+                a.getExhaustiveCalls(), a.getLimitedCalls(),
+                a.getForwardLabelsCreated(), a.getBackwardLabelsCreated(),
+                a.getForwardLabelsProcessed(), a.getBackwardLabelsProcessed(),
+                a.getForwardLabelsDominated(), a.getBackwardLabelsDominated(),
+                a.getForwardLabelsAccepted(), a.getBackwardLabelsAccepted(),
+                a.getForwardLabelsRejected(), a.getBackwardLabelsRejected(),
+                a.getForwardLabelsRetired(), a.getBackwardLabelsRetired(),
+                a.getForwardInactiveLabelsSkipped(),
+                a.getBackwardInactiveLabelsSkipped(),
+                a.getMergePairsChecked(), a.getForwardTimeMs(),
+                a.getBackwardTimeMs(), a.getMergeTimeMs(),
+                a.getNegativeRoutesFound(), a.getRoutesReturned(),
+                a.getGeneratedColumns(), a.getDuplicateColumns(),
+                a.getSrRowsAdded(), a.getRciRowsAdded(), a.getTwoPathRowsAdded(),
+                a.getActiveSrRows(), a.getActiveRobustRows()
+        };
+        long[] right = {
+                b.getPricingCalls(), b.getPhaseOneCalls(), b.getPhaseTwoCalls(),
+                b.getExhaustiveCalls(), b.getLimitedCalls(),
+                b.getForwardLabelsCreated(), b.getBackwardLabelsCreated(),
+                b.getForwardLabelsProcessed(), b.getBackwardLabelsProcessed(),
+                b.getForwardLabelsDominated(), b.getBackwardLabelsDominated(),
+                b.getForwardLabelsAccepted(), b.getBackwardLabelsAccepted(),
+                b.getForwardLabelsRejected(), b.getBackwardLabelsRejected(),
+                b.getForwardLabelsRetired(), b.getBackwardLabelsRetired(),
+                b.getForwardInactiveLabelsSkipped(),
+                b.getBackwardInactiveLabelsSkipped(),
+                b.getMergePairsChecked(), b.getForwardTimeMs(),
+                b.getBackwardTimeMs(), b.getMergeTimeMs(),
+                b.getNegativeRoutesFound(), b.getRoutesReturned(),
+                b.getGeneratedColumns(), b.getDuplicateColumns(),
+                b.getSrRowsAdded(), b.getRciRowsAdded(), b.getTwoPathRowsAdded(),
+                b.getActiveSrRows(), b.getActiveRobustRows()
+        };
+        return Arrays.equals(left, right)
+                && a.getPrimaryTerminationCounts().equals(
+                    b.getPrimaryTerminationCounts())
+                && a.getTriggeredLimitCounts().equals(b.getTriggeredLimitCounts())
+                && Objects.equals(a.getPricingStrategy(), b.getPricingStrategy())
+                && Objects.equals(a.getForwardDominanceMode(),
+                    b.getForwardDominanceMode())
+                && Objects.equals(a.getBackwardDominanceMode(),
+                    b.getBackwardDominanceMode())
+                && Objects.equals(a.getSrDominanceMode(), b.getSrDominanceMode())
+                && a.isNgEffective() == b.isNgEffective()
+                && a.isCutsEnabled() == b.isCutsEnabled();
     }
 
     private static int checkActiveRowMasterCertificate(PDPTWInstance instance) {

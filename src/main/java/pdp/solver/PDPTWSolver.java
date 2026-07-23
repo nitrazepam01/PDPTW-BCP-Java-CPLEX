@@ -153,6 +153,14 @@ public class PDPTWSolver {
             }
 
             long totalTime = System.currentTimeMillis() - totalStart;
+            boolean completeIncumbent = isCompleteFeasibleTours(tours);
+            List<Solution.ExperimentStatsRow> experimentStats = List.of(
+                    Solution.ExperimentStatsRow.fromCgNode(
+                            instance.getName(), cgResult),
+                    Solution.ExperimentStatsRow.fromCgTree(
+                            instance.getName(), cgResult,
+                            completeIncumbent ? bestObjective : Double.NaN,
+                            totalTime / 1000.0));
 
             solution = new Solution(
                     instance, tours, bestObjective, tours.size(),
@@ -164,7 +172,8 @@ public class PDPTWSolver {
                             ? Solution.SolveStatus.LP_OPTIMAL_HEURISTIC
                             : Solution.SolveStatus.INCOMPLETE_CG_HEURISTIC,
                     cgResult.getObjectiveValue(),
-                    cgResult.getLowerBoundValue()
+                    cgResult.getLowerBoundValue(),
+                    experimentStats
             );
         }
 
@@ -196,6 +205,13 @@ public class PDPTWSolver {
         }
 
         double totalTime = result.getSolveTime();
+        List<Solution.ExperimentStatsRow> experimentStats = new ArrayList<>();
+        for (BranchAndPrice.NodeRunStats node : result.getNodeRuns()) {
+            experimentStats.add(Solution.ExperimentStatsRow.fromBranchNode(
+                    instance.getName(), result.getTreeStatus().name(), node));
+        }
+        experimentStats.add(Solution.ExperimentStatsRow.fromBranchTree(
+                instance.getName(), result));
 
         return new Solution(
                 instance, tours, objective, tours.size(),
@@ -215,7 +231,8 @@ public class PDPTWSolver {
                 result.getLimitedNodes(),
                 result.getInfeasibleNodes(),
                 result.getGlobalLowerBound(),
-                result.getTerminationReason()
+                result.getTerminationReason(),
+                experimentStats
         );
     }
 
@@ -323,6 +340,26 @@ public class PDPTWSolver {
             maxLoad = Math.max(maxLoad, currentLoad);
         }
         return maxLoad;
+    }
+
+    private boolean isCompleteFeasibleTours(List<Solution.PdpTour> tours) {
+        if (tours == null || tours.size() > instance.getNumVehicles()) return false;
+        Set<Integer> pickups = new HashSet<>();
+        Set<Integer> deliveries = new HashSet<>();
+        for (Solution.PdpTour tour : tours) {
+            if (!RouteChecker.isRouteFeasible(instance, tour.getNodeSequence())) return false;
+            for (int node : tour.getNodeSequence()) {
+                if (node <= 0 || node >= instance.getNumNodes() - 1) continue;
+                if (instance.isPickup(node)) {
+                    if (!pickups.add(instance.getRequestId(node))) return false;
+                } else if (instance.isDelivery(node)) {
+                    if (!deliveries.add(instance.getRequestId(node))) return false;
+                }
+            }
+        }
+        return pickups.size() == instance.getNumRequests()
+                && deliveries.size() == instance.getNumRequests()
+                && pickups.equals(deliveries);
     }
 
     public Solution getSolution() { return solution; }

@@ -3,6 +3,7 @@ package pdp.branching;
 import pdp.colgen.*;
 import pdp.cuts.*;
 import pdp.data.*;
+import pdp.labeling.BidirectionalLabelingSolver;
 import pdp.solver.RouteChecker;
 
 import java.util.*;
@@ -59,6 +60,8 @@ public class BranchAndPrice {
     private int totalColumns;
     private double lastRmpObjective;
     private final List<BranchEvent> branchEvents;
+    private final List<NodeRunStats> nodeRuns;
+    private ColumnGenerationSolver.PricingAggregate treePricingAggregate;
 
     // Active (open) nodes in the branch-and-bound tree
     private final PriorityQueue<BranchNode> openNodes;
@@ -88,6 +91,8 @@ public class BranchAndPrice {
         this.totalColumns = 0;
         this.lastRmpObjective = Double.NaN;
         this.branchEvents = new ArrayList<>();
+        this.nodeRuns = new ArrayList<>();
+        this.treePricingAggregate = ColumnGenerationSolver.PricingAggregate.empty();
         // Open nodes sorted by LP bound (best-first search)
         this.openNodes = new PriorityQueue<>(
                 (a, b) -> Double.compare(a.getLpObjective(), b.getLpObjective()));
@@ -120,6 +125,8 @@ public class BranchAndPrice {
         totalColumns = 0;
         lastRmpObjective = Double.NaN;
         branchEvents.clear();
+        nodeRuns.clear();
+        treePricingAggregate = ColumnGenerationSolver.PricingAggregate.empty();
         openNodes.clear();
         System.out.println("==============================================");
         System.out.println("Branch-and-Price Solver");
@@ -148,7 +155,7 @@ public class BranchAndPrice {
                     Double.NaN,
                     "root relaxation incomplete or uncertified",
                     totalCgIterations, totalColumns, lastRmpObjective,
-                    branchEvents);
+                    branchEvents, nodeRuns, treePricingAggregate);
         }
 
         if (rootStatus == NodeProcessStatus.INFEASIBLE) {
@@ -162,7 +169,7 @@ public class BranchAndPrice {
                     prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
                     Double.NaN, "root node infeasible",
                     totalCgIterations, totalColumns, lastRmpObjective,
-                    branchEvents);
+                    branchEvents, nodeRuns, treePricingAggregate);
         }
 
         IntegerIncumbentValidation rootValidation = validateIntegerIncumbent(rootNode);
@@ -193,7 +200,7 @@ public class BranchAndPrice {
                             ? "root LP integer and bound-certified"
                             : "root LP integer but bound tolerance was insufficient",
                     totalCgIterations, totalColumns, lastRmpObjective,
-                    branchEvents);
+                    branchEvents, nodeRuns, treePricingAggregate);
         }
 
         if (rootValidation.thetaIntegral()) {
@@ -209,7 +216,7 @@ public class BranchAndPrice {
                     Double.NaN,
                     "integral theta vector failed incumbent validation: " + rootValidation.reason(),
                     totalCgIterations, totalColumns, lastRmpObjective,
-                    branchEvents);
+                    branchEvents, nodeRuns, treePricingAggregate);
         }
 
         // Branch at root
@@ -229,7 +236,7 @@ public class BranchAndPrice {
                     exactNodes, limitedNodes, infeasibleNodes, Double.NaN,
                     "fractional root had no valid paper-compatible branch candidate",
                     totalCgIterations, totalColumns, lastRmpObjective,
-                    branchEvents);
+                    branchEvents, nodeRuns, treePricingAggregate);
         }
         exactNodes++;
         createChildNodes(rootNode, branches);
@@ -377,7 +384,7 @@ public class BranchAndPrice {
                 prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
                 globalLowerBound, terminationReason,
                 totalCgIterations, totalColumns, lastRmpObjective,
-                branchEvents);
+                branchEvents, nodeRuns, treePricingAggregate);
     }
 
     private void keepOpen(BranchNode node) {
@@ -406,6 +413,9 @@ public class BranchAndPrice {
         totalCgIterations += result.getIterations();
         totalColumns = Math.max(totalColumns, result.getColumns().size());
         lastRmpObjective = result.getObjectiveValue();
+        NodeRunStats nodeRun = NodeRunStats.from(node, result);
+        nodeRuns.add(nodeRun);
+        treePricingAggregate = treePricingAggregate.plus(result.getPricingAggregate());
         node.setColumns(new ArrayList<>(cgSolver.getColumns()));
 
         if (result.getStatus() == ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE) {
@@ -897,6 +907,108 @@ public class BranchAndPrice {
         }
     }
 
+    /** Immutable snapshot of one B&P node that actually ran column generation. */
+    public record NodeRunStats(
+            int nodeId,
+            int parentNodeId,
+            int depth,
+            int branchingRuleCount,
+            String nodeStatus,
+            ColumnGenerationSolver.CGStatus cgStatus,
+            String terminationDetail,
+            int iterations,
+            double solveTime,
+            int columnPoolSize,
+            int numConstraints,
+            long modelVersion,
+            long solvedVersion,
+            boolean currentRmpSolution,
+            double objectiveValue,
+            boolean lowerBoundProven,
+            double lowerBoundValue,
+            ColumnGenerationSolver.InfeasibilityProof infeasibilityProof,
+            int positiveArtificialColumns,
+            double positiveArtificialMass,
+            int positiveRobustArtificialRows,
+            double positiveRobustArtificialMass,
+            int positiveBranchArtificialRows,
+            double positiveBranchArtificialMass,
+            int activeSrRows,
+            int activeRobustRows,
+            int activeRciRows,
+            int activeTwoPathRows,
+            int activeOtherRobustRows,
+            int activeBranchRows,
+            String finalPricingTermination,
+            Boolean finalPricingExhaustive,
+            ColumnGenerationSolver.PricingAggregate pricingAggregate) {
+
+        private static NodeRunStats from(
+                BranchNode node, ColumnGenerationSolver.CGResult result) {
+            int rciRows = 0;
+            int twoPathRows = 0;
+            for (CutManager.RobustRow row : result.getActiveRobustRows()) {
+                String family = row.getFamily() == null
+                        ? "" : row.getFamily().toUpperCase(Locale.ROOT);
+                if (family.startsWith("RCI")) rciRows++;
+                else if (family.startsWith("2PATH")) twoPathRows++;
+            }
+            int robustRows = result.getActiveRobustRows().size();
+            BidirectionalLabelingSolver.PricingResult last =
+                    result.hasCurrentRmpSolution()
+                            ? result.getLastPricingResult() : null;
+            return new NodeRunStats(
+                    node.getNodeId(),
+                    node.getParent() == null ? -1 : node.getParent().getNodeId(),
+                    node.getDepth(),
+                    node.getBranchingRules().size(),
+                    classify(result),
+                    result.getStatus(),
+                    result.getTerminationDetail(),
+                    result.getIterations(),
+                    result.getSolveTime(),
+                    result.getColumns().size(),
+                    result.getNumConstraints(),
+                    result.getModelVersion(),
+                    result.getSolvedVersion(),
+                    result.hasCurrentRmpSolution(),
+                    result.getObjectiveValue(),
+                    result.isLowerBoundProven(),
+                    result.getLowerBoundValue(),
+                    result.getInfeasibilityProof(),
+                    result.getPositiveArtificialColumns(),
+                    result.getPositiveArtificialMass(),
+                    result.getPositiveRobustArtificialRows(),
+                    result.getPositiveRobustArtificialMass(),
+                    result.getPositiveBranchArtificialRows(),
+                    result.getPositiveBranchArtificialMass(),
+                    result.getActiveCuts().size(),
+                    robustRows,
+                    rciRows,
+                    twoPathRows,
+                    robustRows - rciRows - twoPathRows,
+                    result.getActiveBranchingRules().size(),
+                    last == null ? null : last.getTermination().name(),
+                    last == null ? null : last.isExhaustive(),
+                    result.getPricingAggregate());
+        }
+
+        private static String classify(ColumnGenerationSolver.CGResult result) {
+            if (result.getStatus() == ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE) {
+                return result.isInfeasibilityProven() ? "INFEASIBLE" : "INCOMPLETE";
+            }
+            if (!result.hasCurrentRmpSolution()
+                    || !Double.isFinite(result.getObjectiveValue())
+                    || !result.isLowerBoundProven()
+                    || result.getPositiveArtificialMass() > 1e-7
+                    || result.getPositiveRobustArtificialMass() > 1e-7
+                    || result.getPositiveBranchArtificialMass() > 1e-7) {
+                return "INCOMPLETE";
+            }
+            return "PROVEN";
+        }
+    }
+
     /**
      * Result of the Branch-and-Price algorithm.
      */
@@ -919,6 +1031,8 @@ public class BranchAndPrice {
         private final int totalColumns;
         private final double currentRmpObjective;
         private final List<BranchEvent> branchEvents;
+        private final List<NodeRunStats> nodeRuns;
+        private final ColumnGenerationSolver.PricingAggregate pricingAggregate;
 
         public BranchAndPriceResult(double obj, boolean opt, int nodes,
                                     List<Column> cols, double time) {
@@ -926,7 +1040,9 @@ public class BranchAndPrice {
                     opt ? TreeStatus.OPTIMAL : TreeStatus.NO_INCUMBENT,
                     0, 0, 0, 0, 0, 0,
                     Double.NaN, "legacy result constructor",
-                    0, 0, Double.NaN, Collections.emptyList());
+                    0, 0, Double.NaN, Collections.emptyList(),
+                    Collections.emptyList(),
+                    ColumnGenerationSolver.PricingAggregate.empty());
         }
 
         public BranchAndPriceResult(double obj, boolean opt, int nodes,
@@ -938,6 +1054,25 @@ public class BranchAndPrice {
                                     String terminationReason, int cgIterations,
                                     int totalColumns, double currentRmpObjective,
                                     List<BranchEvent> branchEvents) {
+            this(obj, opt, nodes, cols, time, treeStatus, openNodes,
+                    prunedByBound, prunedByInfeasibility, exactNodes,
+                    limitedNodes, infeasibleNodes, globalLowerBound,
+                    terminationReason, cgIterations, totalColumns,
+                    currentRmpObjective, branchEvents, Collections.emptyList(),
+                    ColumnGenerationSolver.PricingAggregate.empty());
+        }
+
+        public BranchAndPriceResult(double obj, boolean opt, int nodes,
+                                    List<Column> cols, double time, TreeStatus treeStatus,
+                                    int openNodes, int prunedByBound,
+                                    int prunedByInfeasibility, int exactNodes,
+                                    int limitedNodes, int infeasibleNodes,
+                                    double globalLowerBound,
+                                    String terminationReason, int cgIterations,
+                                    int totalColumns, double currentRmpObjective,
+                                    List<BranchEvent> branchEvents,
+                                    List<NodeRunStats> nodeRuns,
+                                    ColumnGenerationSolver.PricingAggregate pricingAggregate) {
             this.objectiveValue = obj;
             this.optimal = opt;
             this.exploredNodes = nodes;
@@ -956,6 +1091,10 @@ public class BranchAndPrice {
             this.totalColumns = totalColumns;
             this.currentRmpObjective = currentRmpObjective;
             this.branchEvents = List.copyOf(branchEvents);
+            this.nodeRuns = List.copyOf(nodeRuns);
+            this.pricingAggregate = pricingAggregate == null
+                    ? ColumnGenerationSolver.PricingAggregate.empty()
+                    : pricingAggregate;
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -973,8 +1112,33 @@ public class BranchAndPrice {
         public double getGlobalLowerBound() { return globalLowerBound; }
         public String getTerminationReason() { return terminationReason; }
         public int getCgIterations() { return cgIterations; }
+        /** Compatibility alias; this is the peak node column-pool size. */
         public int getTotalColumns() { return totalColumns; }
+        public int getPeakColumnPool() { return totalColumns; }
+        public long getCumulativeInsertedColumns() {
+            return pricingAggregate.getGeneratedColumns();
+        }
+        public long getDuplicateColumns() {
+            return pricingAggregate.getDuplicateColumns();
+        }
         public double getCurrentRmpObjective() { return currentRmpObjective; }
         public List<BranchEvent> getBranchEvents() { return branchEvents; }
+        public List<NodeRunStats> getNodeRuns() { return nodeRuns; }
+        public ColumnGenerationSolver.PricingAggregate getPricingAggregate() {
+            return pricingAggregate;
+        }
+        public int getPeakActiveRciRows() {
+            return nodeRuns.stream().mapToInt(NodeRunStats::activeRciRows).max().orElse(0);
+        }
+        public int getPeakActiveTwoPathRows() {
+            return nodeRuns.stream().mapToInt(NodeRunStats::activeTwoPathRows).max().orElse(0);
+        }
+        public int getPeakActiveOtherRobustRows() {
+            return nodeRuns.stream().mapToInt(NodeRunStats::activeOtherRobustRows)
+                    .max().orElse(0);
+        }
+        public int getPeakActiveBranchRows() {
+            return nodeRuns.stream().mapToInt(NodeRunStats::activeBranchRows).max().orElse(0);
+        }
     }
 }
