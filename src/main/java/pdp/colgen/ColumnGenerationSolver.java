@@ -190,6 +190,7 @@ public class ColumnGenerationSolver {
         final int maxIterations = Integer.getInteger("pdp.cg.maxIterations", 500);
         iterationCount = 0;
         pricingCallCount = 0;
+        MutablePricingAggregate pricingAggregate = new MutablePricingAggregate();
         CGStatus status = null;
         InfeasibilityProof infeasibilityProof = InfeasibilityProof.NONE;
         String terminationDetail = "";
@@ -236,6 +237,7 @@ public class ColumnGenerationSolver {
                 if (enableRobustSeparation) {
                     int robustRowsAdded = separateAndAddRobustCuts();
                     if (robustRowsAdded > 0) {
+                        pricingAggregate.recordRciRows(robustRowsAdded);
                         System.out.printf("  CG Iter %d: RMP=%.4f, added %d rounded-capacity "
                                         + "rows; re-solving model v%d%n",
                                 iterationCount, rmpValue, robustRowsAdded,
@@ -245,6 +247,7 @@ public class ColumnGenerationSolver {
                     }
                     int twoPathRowsAdded = separateAndAddTwoPathCuts();
                     if (twoPathRowsAdded > 0) {
+                        pricingAggregate.recordTwoPathRows(twoPathRowsAdded);
                         System.out.printf("  CG Iter %d: RMP=%.4f, added %d two-path "
                                         + "rows; re-solving model v%d%n",
                                 iterationCount, rmpValue, twoPathRowsAdded,
@@ -263,6 +266,7 @@ public class ColumnGenerationSolver {
                 }
                 int cutsAdded = separateAndAddCuts();
                 if (cutsAdded > 0) {
+                    pricingAggregate.recordSrRows(cutsAdded);
                     System.out.printf("  CG Iter %d: RMP=%.4f, added %d cuts; re-solving model v%d%n",
                             iterationCount, rmpValue, cutsAdded, master.getModelVersion());
                     continue;
@@ -282,6 +286,7 @@ public class ColumnGenerationSolver {
             int auditMismatchBefore = BidirectionalLabelingSolver.auditMismatchCount;
             lastPricingResult = pricingSolver.solvePricing();
             pricingCallCount++;
+            pricingAggregate.recordPricing(lastPricingResult, phaseOneIteration);
             if (BidirectionalLabelingSolver.auditMismatchCount > auditMismatchBefore) {
                 status = CGStatus.NUMERICAL_ERROR;
                 terminationDetail = "Reduced-cost audit mismatch occurred during pricing";
@@ -305,6 +310,7 @@ public class ColumnGenerationSolver {
                     }
                 }
             }
+            pricingAggregate.recordColumns(insertedColumns, duplicateColumns);
 
             System.out.printf("  CG Iter %d: phase=%s RMP=%.4f, strategy=%s pricing=%s exhaustive=%b "
                             + "routes=%d inserted=%d duplicates=%d (columns=%d, model=%d/%d)%n",
@@ -457,7 +463,9 @@ public class ColumnGenerationSolver {
                 numConstraints,
                 activeCuts,
                 activeRobustRows,
-                activeBranchingRules
+                activeBranchingRules,
+                pricingAggregate.snapshot(ngManager != null, enableCuts,
+                        activeCuts.size(), activeRobustRows.size())
         );
     }
 
@@ -560,6 +568,329 @@ public class ColumnGenerationSolver {
     public List<Column> getColumns() { return columns; }
     public MasterProblem getMaster() { return master; }
 
+    /** Immutable pricing/cut counters for one CG solve or an aggregate of solves. */
+    public static final class PricingAggregate {
+        private final long pricingCalls;
+        private final long phaseOneCalls;
+        private final long phaseTwoCalls;
+        private final long exhaustiveCalls;
+        private final long limitedCalls;
+        private final Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                primaryTerminationCounts;
+        private final Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                triggeredLimitCounts;
+        private final long forwardLabelsCreated;
+        private final long backwardLabelsCreated;
+        private final long forwardLabelsProcessed;
+        private final long backwardLabelsProcessed;
+        private final long forwardLabelsDominated;
+        private final long backwardLabelsDominated;
+        private final long forwardLabelsAccepted;
+        private final long backwardLabelsAccepted;
+        private final long forwardLabelsRejected;
+        private final long backwardLabelsRejected;
+        private final long forwardLabelsRetired;
+        private final long backwardLabelsRetired;
+        private final long forwardInactiveSkipped;
+        private final long backwardInactiveSkipped;
+        private final long mergePairsChecked;
+        private final long forwardTimeMs;
+        private final long backwardTimeMs;
+        private final long mergeTimeMs;
+        private final long negativeRoutesFound;
+        private final long routesReturned;
+        private final long generatedColumns;
+        private final long duplicateColumns;
+        private final long srRowsAdded;
+        private final long rciRowsAdded;
+        private final long twoPathRowsAdded;
+        private final String pricingStrategy;
+        private final String forwardDominanceMode;
+        private final String backwardDominanceMode;
+        private final String srDominanceMode;
+        private final boolean ngEffective;
+        private final boolean cutsEnabled;
+        private final int activeSrRows;
+        private final int activeRobustRows;
+
+        private PricingAggregate(MutablePricingAggregate source,
+                                 boolean ngEffective, boolean cutsEnabled,
+                                 int activeSrRows, int activeRobustRows) {
+            this.pricingCalls = source.pricingCalls;
+            this.phaseOneCalls = source.phaseOneCalls;
+            this.phaseTwoCalls = source.phaseTwoCalls;
+            this.exhaustiveCalls = source.exhaustiveCalls;
+            this.limitedCalls = source.limitedCalls;
+            this.primaryTerminationCounts = Collections.unmodifiableMap(
+                    new EnumMap<>(source.primaryTerminationCounts));
+            this.triggeredLimitCounts = Collections.unmodifiableMap(
+                    new EnumMap<>(source.triggeredLimitCounts));
+            this.forwardLabelsCreated = source.forwardLabelsCreated;
+            this.backwardLabelsCreated = source.backwardLabelsCreated;
+            this.forwardLabelsProcessed = source.forwardLabelsProcessed;
+            this.backwardLabelsProcessed = source.backwardLabelsProcessed;
+            this.forwardLabelsDominated = source.forwardLabelsDominated;
+            this.backwardLabelsDominated = source.backwardLabelsDominated;
+            this.forwardLabelsAccepted = source.forwardLabelsAccepted;
+            this.backwardLabelsAccepted = source.backwardLabelsAccepted;
+            this.forwardLabelsRejected = source.forwardLabelsRejected;
+            this.backwardLabelsRejected = source.backwardLabelsRejected;
+            this.forwardLabelsRetired = source.forwardLabelsRetired;
+            this.backwardLabelsRetired = source.backwardLabelsRetired;
+            this.forwardInactiveSkipped = source.forwardInactiveSkipped;
+            this.backwardInactiveSkipped = source.backwardInactiveSkipped;
+            this.mergePairsChecked = source.mergePairsChecked;
+            this.forwardTimeMs = source.forwardTimeMs;
+            this.backwardTimeMs = source.backwardTimeMs;
+            this.mergeTimeMs = source.mergeTimeMs;
+            this.negativeRoutesFound = source.negativeRoutesFound;
+            this.routesReturned = source.routesReturned;
+            this.generatedColumns = source.generatedColumns;
+            this.duplicateColumns = source.duplicateColumns;
+            this.srRowsAdded = source.srRowsAdded;
+            this.rciRowsAdded = source.rciRowsAdded;
+            this.twoPathRowsAdded = source.twoPathRowsAdded;
+            this.pricingStrategy = source.pricingStrategy;
+            this.forwardDominanceMode = source.forwardDominanceMode;
+            this.backwardDominanceMode = source.backwardDominanceMode;
+            this.srDominanceMode = source.srDominanceMode;
+            this.ngEffective = ngEffective;
+            this.cutsEnabled = cutsEnabled;
+            this.activeSrRows = Math.max(0, activeSrRows);
+            this.activeRobustRows = Math.max(0, activeRobustRows);
+        }
+
+        public static PricingAggregate empty() {
+            return new MutablePricingAggregate().snapshot(false, false, 0, 0);
+        }
+
+        public PricingAggregate plus(PricingAggregate other) {
+            if (other == null) return this;
+            MutablePricingAggregate total = new MutablePricingAggregate();
+            total.add(this);
+            total.add(other);
+            return total.snapshot(ngEffective || other.ngEffective,
+                    cutsEnabled || other.cutsEnabled,
+                    Math.max(activeSrRows, other.activeSrRows),
+                    Math.max(activeRobustRows, other.activeRobustRows));
+        }
+
+        public long getPricingCalls() { return pricingCalls; }
+        public long getPhaseOneCalls() { return phaseOneCalls; }
+        public long getPhaseTwoCalls() { return phaseTwoCalls; }
+        public long getExhaustiveCalls() { return exhaustiveCalls; }
+        public long getLimitedCalls() { return limitedCalls; }
+        public Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                getPrimaryTerminationCounts() { return primaryTerminationCounts; }
+        public Map<BidirectionalLabelingSolver.PricingTermination, Integer>
+                getTriggeredLimitCounts() { return triggeredLimitCounts; }
+        public long getForwardLabelsCreated() { return forwardLabelsCreated; }
+        public long getBackwardLabelsCreated() { return backwardLabelsCreated; }
+        public long getLabelsCreated() { return forwardLabelsCreated + backwardLabelsCreated; }
+        public long getForwardLabelsProcessed() { return forwardLabelsProcessed; }
+        public long getBackwardLabelsProcessed() { return backwardLabelsProcessed; }
+        public long getLabelsProcessed() { return forwardLabelsProcessed + backwardLabelsProcessed; }
+        public long getForwardLabelsDominated() { return forwardLabelsDominated; }
+        public long getBackwardLabelsDominated() { return backwardLabelsDominated; }
+        public long getLabelsDominated() { return forwardLabelsDominated + backwardLabelsDominated; }
+        public long getForwardLabelsAccepted() { return forwardLabelsAccepted; }
+        public long getBackwardLabelsAccepted() { return backwardLabelsAccepted; }
+        public long getLabelsAccepted() { return forwardLabelsAccepted + backwardLabelsAccepted; }
+        public long getForwardLabelsRejected() { return forwardLabelsRejected; }
+        public long getBackwardLabelsRejected() { return backwardLabelsRejected; }
+        public long getLabelsRejected() { return forwardLabelsRejected + backwardLabelsRejected; }
+        public long getForwardLabelsRetired() { return forwardLabelsRetired; }
+        public long getBackwardLabelsRetired() { return backwardLabelsRetired; }
+        public long getLabelsRetired() { return forwardLabelsRetired + backwardLabelsRetired; }
+        public long getForwardInactiveLabelsSkipped() { return forwardInactiveSkipped; }
+        public long getBackwardInactiveLabelsSkipped() { return backwardInactiveSkipped; }
+        public long getInactiveLabelsSkipped() {
+            return forwardInactiveSkipped + backwardInactiveSkipped;
+        }
+        public long getMergePairsChecked() { return mergePairsChecked; }
+        public long getForwardTimeMs() { return forwardTimeMs; }
+        public long getBackwardTimeMs() { return backwardTimeMs; }
+        public long getMergeTimeMs() { return mergeTimeMs; }
+        public long getPricingTimeMs() { return forwardTimeMs + backwardTimeMs + mergeTimeMs; }
+        public long getNegativeRoutesFound() { return negativeRoutesFound; }
+        public long getRoutesReturned() { return routesReturned; }
+        public long getGeneratedColumns() { return generatedColumns; }
+        public long getDuplicateColumns() { return duplicateColumns; }
+        public long getSrRowsAdded() { return srRowsAdded; }
+        public long getRciRowsAdded() { return rciRowsAdded; }
+        public long getTwoPathRowsAdded() { return twoPathRowsAdded; }
+        public String getPricingStrategy() { return pricingStrategy; }
+        public String getForwardDominanceMode() { return forwardDominanceMode; }
+        public String getBackwardDominanceMode() { return backwardDominanceMode; }
+        public String getSrDominanceMode() { return srDominanceMode; }
+        public boolean isNgEffective() { return ngEffective; }
+        public boolean isCutsEnabled() { return cutsEnabled; }
+        public int getActiveSrRows() { return activeSrRows; }
+        public int getActiveRobustRows() { return activeRobustRows; }
+    }
+
+    private static final class MutablePricingAggregate {
+        long pricingCalls;
+        long phaseOneCalls;
+        long phaseTwoCalls;
+        long exhaustiveCalls;
+        long limitedCalls;
+        final EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer>
+                primaryTerminationCounts = new EnumMap<>(
+                        BidirectionalLabelingSolver.PricingTermination.class);
+        final EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer>
+                triggeredLimitCounts = new EnumMap<>(
+                        BidirectionalLabelingSolver.PricingTermination.class);
+        long forwardLabelsCreated;
+        long backwardLabelsCreated;
+        long forwardLabelsProcessed;
+        long backwardLabelsProcessed;
+        long forwardLabelsDominated;
+        long backwardLabelsDominated;
+        long forwardLabelsAccepted;
+        long backwardLabelsAccepted;
+        long forwardLabelsRejected;
+        long backwardLabelsRejected;
+        long forwardLabelsRetired;
+        long backwardLabelsRetired;
+        long forwardInactiveSkipped;
+        long backwardInactiveSkipped;
+        long mergePairsChecked;
+        long forwardTimeMs;
+        long backwardTimeMs;
+        long mergeTimeMs;
+        long negativeRoutesFound;
+        long routesReturned;
+        long generatedColumns;
+        long duplicateColumns;
+        long srRowsAdded;
+        long rciRowsAdded;
+        long twoPathRowsAdded;
+        String pricingStrategy = "NONE";
+        String forwardDominanceMode = "NONE";
+        String backwardDominanceMode = "NONE";
+        String srDominanceMode = "NONE";
+
+        void recordPricing(BidirectionalLabelingSolver.PricingResult result,
+                           boolean phaseOne) {
+            if (result == null) return;
+            pricingCalls++;
+            if (phaseOne) phaseOneCalls++; else phaseTwoCalls++;
+            if (result.isExhaustive()) exhaustiveCalls++; else limitedCalls++;
+            increment(primaryTerminationCounts, result.getTermination(), 1);
+            for (BidirectionalLabelingSolver.PricingTermination limit
+                    : result.getTriggeredLimits()) {
+                increment(triggeredLimitCounts, limit, 1);
+            }
+            BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+            forwardLabelsCreated += stats.getForwardLabelsCreated();
+            backwardLabelsCreated += stats.getBackwardLabelsCreated();
+            forwardLabelsProcessed += stats.getForwardLabelsProcessed();
+            backwardLabelsProcessed += stats.getBackwardLabelsProcessed();
+            forwardLabelsDominated += stats.getForwardLabelsDominated();
+            backwardLabelsDominated += stats.getBackwardLabelsDominated();
+            forwardLabelsAccepted += stats.getForwardLabelsAccepted();
+            backwardLabelsAccepted += stats.getBackwardLabelsAccepted();
+            forwardLabelsRejected += stats.getForwardLabelsRejectedDominated();
+            backwardLabelsRejected += stats.getBackwardLabelsRejectedDominated();
+            forwardLabelsRetired += stats.getForwardLabelsRetired();
+            backwardLabelsRetired += stats.getBackwardLabelsRetired();
+            forwardInactiveSkipped += stats.getForwardInactiveLabelsSkipped();
+            backwardInactiveSkipped += stats.getBackwardInactiveLabelsSkipped();
+            mergePairsChecked += stats.getMergePairsChecked();
+            forwardTimeMs += stats.getForwardTimeMs();
+            backwardTimeMs += stats.getBackwardTimeMs();
+            mergeTimeMs += stats.getMergeTimeMs();
+            negativeRoutesFound += stats.getRoutesFound();
+            routesReturned += stats.getRoutesReturned();
+            pricingStrategy = mergeName(pricingStrategy,
+                    stats.getPricingStrategy().name());
+            forwardDominanceMode = mergeName(forwardDominanceMode,
+                    stats.getForwardDominanceMode().name());
+            backwardDominanceMode = mergeName(backwardDominanceMode,
+                    stats.getBackwardDominanceMode().name());
+            srDominanceMode = mergeName(srDominanceMode,
+                    stats.getSrDominanceMode().name());
+        }
+
+        void recordColumns(int inserted, int duplicates) {
+            generatedColumns += Math.max(0, inserted);
+            duplicateColumns += Math.max(0, duplicates);
+        }
+
+        void recordSrRows(int count) { srRowsAdded += Math.max(0, count); }
+        void recordRciRows(int count) { rciRowsAdded += Math.max(0, count); }
+        void recordTwoPathRows(int count) { twoPathRowsAdded += Math.max(0, count); }
+
+        void add(PricingAggregate value) {
+            pricingCalls += value.pricingCalls;
+            phaseOneCalls += value.phaseOneCalls;
+            phaseTwoCalls += value.phaseTwoCalls;
+            exhaustiveCalls += value.exhaustiveCalls;
+            limitedCalls += value.limitedCalls;
+            addMap(primaryTerminationCounts, value.primaryTerminationCounts);
+            addMap(triggeredLimitCounts, value.triggeredLimitCounts);
+            forwardLabelsCreated += value.forwardLabelsCreated;
+            backwardLabelsCreated += value.backwardLabelsCreated;
+            forwardLabelsProcessed += value.forwardLabelsProcessed;
+            backwardLabelsProcessed += value.backwardLabelsProcessed;
+            forwardLabelsDominated += value.forwardLabelsDominated;
+            backwardLabelsDominated += value.backwardLabelsDominated;
+            forwardLabelsAccepted += value.forwardLabelsAccepted;
+            backwardLabelsAccepted += value.backwardLabelsAccepted;
+            forwardLabelsRejected += value.forwardLabelsRejected;
+            backwardLabelsRejected += value.backwardLabelsRejected;
+            forwardLabelsRetired += value.forwardLabelsRetired;
+            backwardLabelsRetired += value.backwardLabelsRetired;
+            forwardInactiveSkipped += value.forwardInactiveSkipped;
+            backwardInactiveSkipped += value.backwardInactiveSkipped;
+            mergePairsChecked += value.mergePairsChecked;
+            forwardTimeMs += value.forwardTimeMs;
+            backwardTimeMs += value.backwardTimeMs;
+            mergeTimeMs += value.mergeTimeMs;
+            negativeRoutesFound += value.negativeRoutesFound;
+            routesReturned += value.routesReturned;
+            generatedColumns += value.generatedColumns;
+            duplicateColumns += value.duplicateColumns;
+            srRowsAdded += value.srRowsAdded;
+            rciRowsAdded += value.rciRowsAdded;
+            twoPathRowsAdded += value.twoPathRowsAdded;
+            pricingStrategy = mergeName(pricingStrategy, value.pricingStrategy);
+            forwardDominanceMode = mergeName(
+                    forwardDominanceMode, value.forwardDominanceMode);
+            backwardDominanceMode = mergeName(
+                    backwardDominanceMode, value.backwardDominanceMode);
+            srDominanceMode = mergeName(srDominanceMode, value.srDominanceMode);
+        }
+
+        PricingAggregate snapshot(boolean ngEffective, boolean cutsEnabled,
+                                  int activeSrRows, int activeRobustRows) {
+            return new PricingAggregate(this, ngEffective, cutsEnabled,
+                    activeSrRows, activeRobustRows);
+        }
+
+        private static String mergeName(String current, String next) {
+            if (next == null || "NONE".equals(next)) return current;
+            if (current == null || "NONE".equals(current)) return next;
+            return current.equals(next) ? current : "MIXED";
+        }
+
+        private static void addMap(
+                EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer> target,
+                Map<BidirectionalLabelingSolver.PricingTermination, Integer> source) {
+            for (Map.Entry<BidirectionalLabelingSolver.PricingTermination, Integer> entry
+                    : source.entrySet()) {
+                increment(target, entry.getKey(), entry.getValue());
+            }
+        }
+
+        private static void increment(
+                EnumMap<BidirectionalLabelingSolver.PricingTermination, Integer> target,
+                BidirectionalLabelingSolver.PricingTermination key, int amount) {
+            target.merge(key, amount, Integer::sum);
+        }
+    }
+
     // === Result class ===
 
     public static class CGResult {
@@ -589,6 +920,7 @@ public class ColumnGenerationSolver {
         private final List<SubsetRowCut> activeCuts;
         private final List<CutManager.RobustRow> activeRobustRows;
         private final List<BranchingRule> activeBranchingRules;
+        private final PricingAggregate pricingAggregate;
 
         public CGResult(double obj, int iter, double time,
                         List<Column> cols, double[] sol,
@@ -603,7 +935,8 @@ public class ColumnGenerationSolver {
                         boolean lowerBoundProven, double lowerBoundValue,
                         int numConstraints, List<SubsetRowCut> activeCuts,
                         List<CutManager.RobustRow> activeRobustRows,
-                        List<BranchingRule> activeBranchingRules) {
+                        List<BranchingRule> activeBranchingRules,
+                        PricingAggregate pricingAggregate) {
             this.objectiveValue = obj;
             this.iterations = iter;
             this.solveTime = time;
@@ -633,6 +966,8 @@ public class ColumnGenerationSolver {
                     new ArrayList<>(activeRobustRows));
             this.activeBranchingRules = Collections.unmodifiableList(
                     new ArrayList<>(activeBranchingRules));
+            this.pricingAggregate = pricingAggregate == null
+                    ? PricingAggregate.empty() : pricingAggregate;
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -673,5 +1008,8 @@ public class ColumnGenerationSolver {
         public List<BranchingRule> getActiveBranchingRules() {
             return activeBranchingRules;
         }
+        public PricingAggregate getPricingAggregate() { return pricingAggregate; }
+        public long getGeneratedColumns() { return pricingAggregate.getGeneratedColumns(); }
+        public long getDuplicateColumns() { return pricingAggregate.getDuplicateColumns(); }
     }
 }

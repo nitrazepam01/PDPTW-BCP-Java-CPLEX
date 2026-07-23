@@ -2093,6 +2093,7 @@ public class Verify {
             double expectedCertifiedBound = result.getObjectiveValue()
                     - instance.getNumVehicles()
                     * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
+            String aggregateViolation = pricingAggregateViolation(result);
 
             boolean ok = Double.isFinite(expectedObjective)
                     && result.getStatus() == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
@@ -2103,7 +2104,16 @@ public class Verify {
                     && result.getLastPricingResult().getStats().getPricingStrategy() == strategy
                     && Math.abs(expectedObjective - result.getObjectiveValue()) <= TINY_TOL
                     && Math.abs(expectedCertifiedBound - result.getLowerBoundValue()) <= TINY_TOL
-                    && result.getLowerBoundValue() <= expectedObjective + TINY_TOL;
+                    && result.getLowerBoundValue() <= expectedObjective + TINY_TOL
+                    && aggregateViolation == null
+                    && result.getPricingAggregate().getGeneratedColumns()
+                        + result.getPricingAggregate().getDuplicateColumns()
+                        == result.getPricingAggregate().getRoutesReturned()
+                    && result.getPricingAggregate().getPricingStrategy()
+                        .equals(strategy.name())
+                    && !result.getPricingAggregate().isNgEffective()
+                    && result.getPricingAggregate().getActiveSrRows() == 0
+                    && result.getPricingAggregate().getActiveRobustRows() == 0;
             if (ok) {
                 System.out.printf("[OK] tiny CG certificate %s: full-master=%.9f cg=%.9f "
                                 + "certifiedLB=%.9f version=%d/%d%n",
@@ -2118,11 +2128,104 @@ public class Verify {
                         result.getLowerBoundValue(), result.getStatus(),
                         result.isLowerBoundProven(), result.hasCurrentRmpSolution(),
                         result.getPositiveArtificialMass());
+                if (aggregateViolation != null) {
+                    System.out.printf("[FAIL] tiny CG aggregate: %s%n", aggregateViolation);
+                }
                 failures++;
             }
         }
         completeMaster.dispose();
         return failures;
+    }
+
+    /**
+     * Validate the accounting contract of one column-generation solve.
+     * Returns a short diagnostic instead of throwing so tiny certificates
+     * identify the first broken invariant.
+     */
+    private static String pricingAggregateViolation(
+            pdp.colgen.ColumnGenerationSolver.CGResult result) {
+        if (result == null || result.getPricingAggregate() == null) {
+            return "missing pricing aggregate";
+        }
+        pdp.colgen.ColumnGenerationSolver.PricingAggregate a =
+                result.getPricingAggregate();
+        if (result.getPricingCalls() != a.getPricingCalls()) {
+            return String.format(Locale.ROOT, "pricingCalls=%d/%d",
+                    result.getPricingCalls(), a.getPricingCalls());
+        }
+        if (a.getPricingCalls() < 0 || a.getPhaseOneCalls() < 0
+                || a.getPhaseTwoCalls() < 0 || a.getExhaustiveCalls() < 0
+                || a.getLimitedCalls() < 0) {
+            return "negative pricing call counter";
+        }
+        if (a.getPhaseOneCalls() + a.getPhaseTwoCalls() != a.getPricingCalls()) {
+            return "phase-I/II calls do not sum to pricing calls";
+        }
+        if (a.getExhaustiveCalls() + a.getLimitedCalls() != a.getPricingCalls()) {
+            return "exhaustive/limited calls do not sum to pricing calls";
+        }
+        long primaryTotal = 0;
+        for (Map.Entry<BidirectionalLabelingSolver.PricingTermination, Integer> e
+                : a.getPrimaryTerminationCounts().entrySet()) {
+            if (e.getValue() == null || e.getValue() < 0) {
+                return "negative primary termination bucket";
+            }
+            primaryTotal += e.getValue();
+        }
+        if (primaryTotal != a.getPricingCalls()) {
+            return String.format(Locale.ROOT, "termination buckets=%d/%d",
+                    primaryTotal, a.getPricingCalls());
+        }
+        long complete = a.getPrimaryTerminationCounts().getOrDefault(
+                BidirectionalLabelingSolver.PricingTermination.COMPLETE, 0);
+        if (complete != a.getExhaustiveCalls()) {
+            return String.format(Locale.ROOT, "COMPLETE=%d exhaustive=%d",
+                    complete, a.getExhaustiveCalls());
+        }
+        if (a.getRoutesReturned() > a.getNegativeRoutesFound()) {
+            return "returned routes exceed found routes";
+        }
+        if (a.getGeneratedColumns() < 0 || a.getDuplicateColumns() < 0
+                || a.getGeneratedColumns() + a.getDuplicateColumns()
+                    > a.getRoutesReturned()) {
+            return "generated/duplicate column accounting exceeds returned routes";
+        }
+        if (a.getForwardLabelsCreated()
+                != a.getForwardLabelsAccepted() + a.getForwardLabelsRejected()) {
+            return "forward created != accepted + rejected";
+        }
+        if (a.getBackwardLabelsCreated()
+                != a.getBackwardLabelsAccepted() + a.getBackwardLabelsRejected()) {
+            return "backward created != accepted + rejected";
+        }
+        if (a.getForwardLabelsDominated()
+                != a.getForwardLabelsRejected() + a.getForwardLabelsRetired()) {
+            return "forward dominated != rejected + retired";
+        }
+        if (a.getBackwardLabelsDominated()
+                != a.getBackwardLabelsRejected() + a.getBackwardLabelsRetired()) {
+            return "backward dominated != rejected + retired";
+        }
+        if (a.getForwardLabelsRetired() > a.getForwardLabelsAccepted()
+                || a.getBackwardLabelsRetired() > a.getBackwardLabelsAccepted()) {
+            return "retired labels exceed accepted labels";
+        }
+        if (a.getForwardLabelsProcessed() + a.getForwardInactiveLabelsSkipped()
+                > a.getForwardLabelsAccepted()
+                || a.getBackwardLabelsProcessed()
+                    + a.getBackwardInactiveLabelsSkipped()
+                    > a.getBackwardLabelsAccepted()) {
+            return "processed + inactive labels exceed accepted labels";
+        }
+        for (Map.Entry<BidirectionalLabelingSolver.PricingTermination, Integer> e
+                : a.getTriggeredLimitCounts().entrySet()) {
+            if (e.getValue() == null || e.getValue() < 0
+                    || e.getValue() > a.getLimitedCalls()) {
+                return "invalid triggered-limit bucket";
+            }
+        }
+        return null;
     }
 
     private static int checkActiveRowMasterCertificate(PDPTWInstance instance) {
@@ -2183,6 +2286,7 @@ public class Verify {
             cg.setPricingStrategy(strategy);
             pdp.colgen.ColumnGenerationSolver.CGResult result = cg.solve();
             MasterProblem solvedMaster = cg.getMaster();
+            String aggregateViolation = pricingAggregateViolation(result);
             boolean ok = result.getStatus()
                         == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
                     && result.isLowerBoundProven()
@@ -2199,7 +2303,15 @@ public class Verify {
                     && result.getModelVersion() == result.getSolvedVersion()
                     && solvedMaster.getNumConstraints() == expectedConstraints
                     && sameActiveRowOrder(solvedMaster, cgRows)
-                    && masterDualLayoutValid(solvedMaster, cgRows);
+                    && masterDualLayoutValid(solvedMaster, cgRows)
+                    && aggregateViolation == null
+                    && result.getPricingAggregate().getPricingStrategy()
+                        .equals(strategy.name())
+                    && !result.getPricingAggregate().isCutsEnabled()
+                    && result.getPricingAggregate().getActiveSrRows()
+                        == cgRows.cuts.size()
+                    && result.getPricingAggregate().getActiveRobustRows()
+                        == cgRows.robustRows.size();
             if (!ok) {
                 System.out.printf("[FAIL] active-row master certificate %s: expected=%.12f "
                                 + "actual=%.12f status=%s proven=%b current=%b "
@@ -2210,6 +2322,10 @@ public class Verify {
                         result.getPositiveRobustArtificialMass(),
                         result.getPositiveBranchArtificialMass(),
                         solvedMaster.getNumConstraints(), expectedConstraints);
+                if (aggregateViolation != null) {
+                    System.out.printf("[FAIL] active-row CG aggregate: %s%n",
+                            aggregateViolation);
+                }
                 failures++;
             }
         }
