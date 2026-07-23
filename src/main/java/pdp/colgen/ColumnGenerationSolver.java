@@ -91,7 +91,6 @@ public class ColumnGenerationSolver {
 
     public void setCutManager(CutManager cm) {
         this.cutManager = cm;
-        this.enableCuts = (cm != null);
         if (cm != null) {
             master.addRobustRows(cm.getRobustRows());
             master.addCuts(cm.getCuts());
