@@ -2561,6 +2561,8 @@ fidelity，应在现有 `BranchAndPrice` 内补一个有限 label-setting/route-
 - `build.bat`：通过。
 - `verify.bat --tiny-oracle`：`48 dual cases x 7 strategies = 336 pricing runs, 0 failure(s)`。
 - branching row contract：floor/ceil、directed coefficient、Master 行布局、pricing dual、DTI repair 全部通过。
+- branching CG contract：带 `SET_OUTFLOW` rule 的 elementary CG node 返回 `LP_OPTIMAL`，
+  positive artificial mass 为 0，且 direct reduced-cost audit 无新增 mismatch。
 - `AA30_12` 和 `t_AA40_14.ll` 的根节点 CG 结果已有记录。
 - `AA30_12.ll --bp --nocuts --nong --pricing=dynamic`：root CG 6 iterations、610 columns、
   RMP `421.699429814`，root LP 已整数，报告 `BRANCH_AND_PRICE_OPTIMAL`，2 辆车。

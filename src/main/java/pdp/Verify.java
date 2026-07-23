@@ -101,6 +101,7 @@ public class Verify {
             failures += checkRobustRowContract();
             failures += checkRobustSeparationContract();
             failures += checkBranchingRowContract();
+            failures += checkBranchingCgContract();
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkDynamicHalfwayCases();
@@ -556,6 +557,43 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] branching row contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkBranchingCgContract() {
+        PDPTWInstance instance = buildDurationTwoRequestInstance();
+        List<String> violations = new ArrayList<>();
+        BitSet set = bitSet(instance.getPickupIndex(0));
+        pdp.branching.BranchingRule rule =
+                pdp.branching.BranchingRule.createSetOutflowDown(21, set, 2.4, 1, null);
+        pdp.colgen.ColumnGenerationSolver solver =
+                new pdp.colgen.ColumnGenerationSolver(instance);
+        solver.setEnableCuts(false);
+        solver.setUseNGRoutes(false);
+        solver.setPricingStrategy(
+                pdp.labeling.BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL);
+        solver.setBranchingRules(List.of(rule));
+        int auditBefore = pdp.labeling.BidirectionalLabelingSolver.auditMismatchCount;
+        pdp.colgen.ColumnGenerationSolver.CGResult result = solver.solve();
+
+        if (result.getStatus() != pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                || !result.isLowerBoundProven()
+                || result.getPositiveArtificialMass() > TINY_TOL
+                || result.getPositiveRobustArtificialMass() > TINY_TOL) {
+            violations.add("branch-constrained elementary CG certificate");
+        }
+        if (pdp.labeling.BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+            violations.add("branch-constrained reduced-cost audit");
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] branching CG contract: SET_OUTFLOW node, "
+                    + "elementary pricing certificate and direct RC audit");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] branching CG contract: " + violation);
         }
         return violations.size();
     }
