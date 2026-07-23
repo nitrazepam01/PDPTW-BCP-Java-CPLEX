@@ -236,6 +236,9 @@ public class Verify {
         failures += expectIncumbentValidation(bap, instance,
                 Arrays.asList(artificial, col2), new double[]{1.0, 1.0},
                 1000.0 + cost2, List.of(), false, "artificial selected");
+        failures += expectIncumbentValidation(bap, instance,
+                List.of(col01), new double[]{1.0}, cost01,
+                List.of(), false, "missing request coverage");
 
         Column duplicate01 = new Column(103, route01, cost01, 0.0, instance);
         failures += expectIncumbentValidation(bap, instance,
