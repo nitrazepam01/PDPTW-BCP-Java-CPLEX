@@ -2898,7 +2898,7 @@ SR tailored dominance、root-integral n=12/n=14、一个 active-row root-fractio
 ```text
 project: G:\optbp\PDPTW20260528\PDPTW20260528
 branch: codex/pdptw-paper-reproduction
-implementation checkpoint: 10873c6 test: certify dynamic half-way final merge
+implementation checkpoint: 3fb6bc8 feat: expose branch-and-price experiment statistics
 paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
 forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
 paper scope: main paper PDF and papers already supplied in paper_required/ only
@@ -2944,9 +2944,11 @@ README.md
 
 当前项目已经实现了 1-10 的主体接线；第 11 项已经有 vehicle-count、active-row 和
 SET_OUTFLOW -> vehicle-count 三类 tiny tree 代表性闭环，但尚不能外推到任意 row family、
-任意规模和所有大实例节点；第 12 项仍未达到论文实验复现标准。SR tailored dominance 已按
-Jepsen Proposition 6 在 elementary 模式闭合。当前最危险的剩余缺口是：未知 row family
-如何逐类进入 exact gate，以及 strategy/node/cut-family 统计能否稳定累计到整棵树。
+任意规模和所有大实例节点。第 12 项的 node/tree 统计管线、固定 schema 和代表性实例输出
+已经闭合，但论文全量 strategy/workload 表尚未批量复现。SR tailored dominance 已按
+Jepsen Proposition 6 在 elementary 模式闭合。当前最危险的剩余缺口转为：带 active cuts
+的更广多层 fractional tree、未知 row family 如何逐类进入 exact gate，以及如何在不把
+tiny/n=12/n=14 外推为论文全量结论的前提下复现原文实验表。
 
 ### 18.2 当前可声称事实
 
@@ -2959,9 +2961,8 @@ cmd /c .\verify.bat --tiny-oracle
 cmd /c .\verify.bat --tiny-bp
 java -cp target\classes pdp.Verify --tiny-oracle
 java -cp target\classes pdp.Verify --tiny-bp
-cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nocuts --nong --pricing=dynamic
-cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic
 cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
+cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
 ```
 
 当前结果：
@@ -2974,6 +2975,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | cut-aware fixed dual | 4 combined cases x 7 strategies, 0 failures | SR + GE robust + LE robust + SET_OUTFLOW 组合 arithmetic contract |
 | multi-row cut-aware | 3 combined cases x 7 strategies, 0 failures | 2 overlapping SR + 4 GE/LE robust + vehicle-count + 2 SET_OUTFLOW；full baseline route-set 与 exhaustive oracle 一致，其余策略保持 exact min RC |
 | active-row full master | 15 routes x 7 strategies，2 SR + 2 robust + 2 branch rows，0 failures | objective、row order、dual sign、model/solved version、三类人工质量一致 |
+| `PAPER_STATS` LP contract | 2 fixed-schema rows，node + tree；有效/不完整 incumbent 两类场景通过 | 64 个固定 key、`Locale.ROOT`、`NA`、CSV escaping、aggregate identity、partial heuristic suppression |
 | lexicographic Phase-I | exact/limited base、robust rescue/impossible/tolerance、branch rescue 全部通过 | 只有扣除 pricing tolerance 后下界仍为正的 exhaustive Phase-I 才能生成不可行证明 |
 | dynamic final merge | 3 feasible routes；唯一负列 `[0,1,2,3,4,5]`，cost=8，direct RC=-0.1；`H_F=H_B=H=15` | FULL/FORWARD/BACKWARD/DYNAMIC-SS/SW 均只返回目标路线；last delivery=16、max forward expanded=10，排除 forward end-depot closure；双 backend 0 failures |
 | `--tiny-bp` no-cuts | incumbent validator 0 failures；3 nodes, open=0, exact=2, limited=0, infeasible=1, `OPTIMAL`, value `42.099751242` | no-cuts root-fractional 生命周期基线 |
@@ -2981,13 +2983,14 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | `--tiny-bp` SET_OUTFLOW | 30 routes；root 68.099751242/fleet 3/outflow 2.5；先 SET_OUTFLOW，再 vehicle-count；tree value/globalLB 84.199502484；5 nodes, open=0 | 两个 backend 均记录同一 `BranchEvent` 链：`S={1,2,3,4,5,6,7}` 的 `<=2/>=3`，再 `<=3/>=4`；down children 的 Phase-I 质量分别为 0.5/0.25 |
 | n=12 no cuts/no NG | value `421.699417814`, 2 vehicles, 609 columns, 6 CG iterations, root LP integer | elementary baseline 的小实例 root 收口 |
 | n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 715 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
-| n=12 with SR cuts/no NG | tailored 默认；60 SR cuts, 635 columns, 8 CG iterations, `OPTIMAL`, open=0, value `421.699417814` | cut-aware gate 与 tailored dominance 在真实根节点同时闭合；该算例仍是 root integer，不替代 child-tree 证书 |
+| n=12 with SR cuts/no NG | tailored 默认；60 SR cuts, peak pool 635, 8 CG iterations, 7 pricing calls, 611 inserted columns；`OPTIMAL`, open=0, feasible=true，global LB `421.699417814` | tree `PAPER_STATS`：6 exhaustive + 1 route-cap call，10481 labels created，9527 merge pairs；该算例仍是 root integer，不替代 child-tree 证书 |
+| n=14 with SR cuts/no NG | tailored 默认；60 SR cuts, peak pool 906, 7 CG iterations, 6 pricing calls, 878 inserted columns；`OPTIMAL`, open=0, feasible=true，global LB `498.490550213` | tree `PAPER_STATS`：5 exhaustive + 1 route-cap call，16595 labels created，23041 merge pairs；只作为稍大代表性实例 |
 
 因此，最准确的进度表述是：
 
 ```text
-工程可运行核心: 约 88%-92%
-严格论文级完整 BCP: 约 75%-80%
+工程可运行核心: 约 91%-94%
+严格论文级完整 BCP: 约 80%-84%
 ```
 
 这个比例只是管理口径，不能替代下面的逐项验收。
@@ -2997,8 +3000,8 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | 论文条款 | 当前源码位置 | 当前实现 | 证据强度 | 继续工作 |
 |---|---|---|---|---|
 | PDPTW node/request model | `PDPTWInstance`, `Node`, `Request` | 内部编号固定为 depot, pickup, delivery, end depot | 强：route checker + tiny instances | 不要用原始文件编号直接推断 pickup/delivery |
-| Master rows | `MasterProblem` | request GE, fleet LE, robust rows, SR rows, branch rows | 强：active-row full-master/CG objective/order/dual/version | 增加每类 row 的统计输出 |
-| Artificial columns | `ColumnGenerationSolver`, `MasterProblem` | 严格 Phase-I/II；base、robust、branch 三类人工变量；初始化只保留 RouteChecker 可行 single routes，不再加入消耗车辆的空路线 | 强：exact/limited/rescue/impossible/tolerance + active-row down-child 0.5 contract | 扩大多层树统计 |
+| Master rows | `MasterProblem` | request GE, fleet LE, robust rows, SR rows, branch rows | 强：active-row full-master/CG objective/order/dual/version + node/tree active-family snapshots | 未知 row family 逐类 exact gate |
+| Artificial columns | `ColumnGenerationSolver`, `MasterProblem` | 严格 Phase-I/II；base、robust、branch 三类人工变量；初始化只保留 RouteChecker 可行 single routes，不再加入消耗车辆的空路线 | 强：exact/limited/rescue/impossible/tolerance + active-row down-child 0.5 contract + PAPER_STATS maxima | 扩大带 active cuts 的多层树证书 |
 | Forward alpha=1 | `ResourceExtensionFunction` | pickup-side dual split | 强：tiny direct RC audit | 扩展到更多 cut combinations |
 | Backward alpha=0 | `ResourceExtensionFunction` | delivery-side dual split | 强：tiny direct RC audit | 补 backward load 口径专门合同 |
 | DTI/PTI repair | `ResourceExtensionFunction.rebuildArcCosts` | robust/branch arc dual 后做 potential repair | 强：fixed dual + multi-row + active-row master/child oracle | 未知 row family 逐类审计 |
@@ -3012,8 +3015,8 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 允许已认证 SR/robust/additive branch rows；拒绝 NG/unsupported branch | 强：full-master、n=12 60-SR root、fractional cut-aware child | 未知 row family 逐类认证 |
 | Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil；BranchEvent 保存实际 selector 决策 | 强：row/CG contract + 真实两层 SET_OUTFLOW tree | 论文 >= branch priority/depth-first 不同 |
 | B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：三棵 `--tiny-bp` tree + n=12/n=14 | 维持 validator 回归并累计统计 |
-| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；只按 Phase-I proof 剪枝 | 强：vehicle/cut-aware/SET_OUTFLOW tiny trees + n=12 cut-aware root | 更大非整数、active-cut 多层 tree |
-| Experiment tables | `PricingStats`, `Solution` | 已有很多 pricing counters | 中 | 累计到 strategy/node/cut family 输出 |
+| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；每个实际 CG 节点保存不可变 NodeRunStats，整树累计 PricingAggregate | 强：三棵 tiny tree 的 node-sum/tree invariants + n=12/n=14 tree rows | 更大非整数、active-cut 多层 tree |
+| Experiment tables | `PricingAggregate`, `NodeRunStats`, `ExperimentStatsRow` | LP 输出 node/tree 两行；B&P 输出每个 CG node + tree；64-key `PAPER_STATS` 固定 schema | 强：双 backend tiny contract + n=12/n=14 实际输出 | 尚未批量复现论文全部 strategy/workload 表 |
 
 ### 18.4 当前源码职责边界
 
@@ -3027,9 +3030,9 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | `MasterProblem` | row order、column coefficients、dual extraction、Phase-I artificial | label dominance |
 | `ColumnGenerationSolver` | RMP -> cuts -> pricing -> columns -> lower-bound gate | branch tree exploration |
 | `BranchingRule` | branch row data、route/arc coefficient、RHS | node queue |
-| `BranchAndPrice` | node lifecycle、branch、prune、incumbent、tree status | pricing internals |
-| `PDPTWSolver` | solver orchestration and final Solution assembly | row 数学 |
-| `Solution` | user-facing status and feasibility report | BCP proof logic |
+| `BranchAndPrice` | node lifecycle、branch、prune、incumbent、tree status、不可变 NodeRunStats/tree aggregate | pricing internals |
+| `PDPTWSolver` | solver orchestration and final Solution assembly、node/tree PAPER_STATS mapping | row 数学 |
+| `Solution` | user-facing status、feasibility report、内嵌 ExperimentStatsRow 和固定 schema output | BCP proof logic |
 | `Verify` | tiny contracts、independent enumeration、audit probes | production solver behavior |
 
 ### 18.5 已关闭的 P0：带 cuts 的 exact certificate 路线
@@ -3208,23 +3211,208 @@ dominance 只比较 residue，但 `srVisits` 仍保存完整计数。merge 继�
    root `OPTIMAL`、open=0、目标 `421.699417814`、2 vehicles。
 
 仍不能声称 NG 下 tailored dominance 已证明，也不能把 tiny 标签下降比例外推到论文 workload
-表。下一步应在论文式累计统计中分别输出 configured/effective SR mode、labels dominated、
-retired、merge pairs 和 pricing time。
+表。当前累计统计已经输出实际生效的 SR mode、labels dominated/rejected/retired、merge pairs
+和方向/merge pricing time；下一步应使用同一 schema 复现论文策略 workload 表，而不是继续
+增加另一套临时日志。
 
 ### 18.9 论文风格统计
 
-现有 `PricingStats`、`CGResult` 和 `BranchAndPriceResult` 已有统计基础，但还不能直接形成
-论文策略表。应沿现有 result classes 累计并输出一行稳定、可脚本读取的记录，至少包括：
+`2e26fda feat: accumulate paper-style pricing statistics` 和
+`3fb6bc8 feat: expose branch-and-price experiment statistics` 已关闭“统计只有零散打印、
+无法比较 strategy/node/tree”的工程缺口。它们不是论文全量 workload 表：当前只保证统计
+口径可重复、可验证、可由脚本读取；论文的全实例批量实验仍是后续工作。
+
+#### 18.9.1 数据流和唯一写入点
+
+统计只能沿现有 result object 传递，不能在 `Main`、shell 脚本或第二套日志类中重新推断：
 
 ```text
-instance, strategy, cuts, ng, treeStatus, nodeStatus,
-cgIterations, generatedColumns, labelsCreated, labelsDominated,
-mergePairsTested, negativeRoutes, srCuts, robustRows,
-pricingTermination, exhaustive, artificialMass, elapsedSeconds
+BidirectionalLabelingSolver.PricingResult / PricingStats
+    -> ColumnGenerationSolver.MutablePricingAggregate
+    -> ColumnGenerationSolver.PricingAggregate (immutable)
+    -> CGResult
+    -> BranchAndPrice.NodeRunStats (one actual CG node)
+    -> BranchAndPriceResult.tree PricingAggregate (sum of node aggregates)
+    -> Solution.ExperimentStatsRow
+    -> Solution.toString() / existing .solution.txt output
 ```
 
-统计口径必须区分 node 和整棵树，区分 heuristic pricing 与 exact closure，并按 cut family
-累计。先用 n=12、n=14 和 tiny probes 验证字段一致，不在当前阶段批量跑论文全部实例。
+唯一的累计点如下：
+
+| 层级 | 源码位置 | 写入时机 | 绝不能改成 |
+|---|---|---|---|
+| 单次 pricing | `ColumnGenerationSolver.solve()` | `solvePricing()` 返回后立即记录 | 从 console 文本解析 labels/routes |
+| 插列 | `ColumnGenerationSolver.solve()` | route 去重和 `addExistingColumn` 后记录 inserted/duplicate | 使用最终 column pool 代替 generated columns |
+| cut separation | `ColumnGenerationSolver.solve()` | SR、RCI、2PATH row 实际成功加入后 | 用 active row 数倒推本次新增数 |
+| CG snapshot | `CGResult` 构造时 | master dispose 前，复制 active rows 和 aggregate | 保存可变 `CutManager` 引用 |
+| B&P node | `BranchAndPrice.processNode()` | `cgSolver.solve()` 返回的紧后一行，所有 return 前 | 只记录 PROVEN node，漏掉 Phase-I infeasible/incomplete node |
+| B&P tree | `PricingAggregate.plus()` | 对每个实际运行 CG 的 node 求和 | 用 `totalColumns`、incumbent 列或最后一个 CG 代替树累计 |
+| 输出 | `PDPTWSolver` -> `Solution.ExperimentStatsRow` | LP: node+tree；B&P: every CG node+tree | 新建平行 CSV writer 或修改 `Main` |
+
+`BranchAndPrice` 的 pre-bound prune node 没有运行 CG，也没有 `NodeRunStats`；不能为了让
+行数等于已创建节点数而伪造零统计。`exploredNodes` 在当前实现的语义正好是实际
+`processNode()` 调用数，因此 tiny verifier 要求 `nodeRuns.size()==exploredNodes`。
+
+#### 18.9.2 `PricingAggregate` 的不可混用口径
+
+`ColumnGenerationSolver.PricingAggregate` 是不可变值对象。`plus()` 对次数、labels、时间、
+routes、columns 和新增 rows 做加法；对 strategy/dominance mode 使用相同值或 `MIXED`；
+对 `ngEffective/cutsEnabled` 使用 OR；对 active SR/robust row 数使用 max。后两类不是累计
+计数，不能把它们再相加。
+
+| 字段组 | 精确定义 | 常见错误 |
+|---|---|---|
+| `pricingCalls` | 每次实际调用 pricing 的次数 | 等同 CG iterations；cut-only iteration 不调用 pricing |
+| `phaseOneCalls/phaseTwoCalls` | pricing 运行时所在的 master Phase-I/II | 用最终 phase 覆盖全部历史 |
+| `exhaustiveCalls/limitedCalls` | `PricingResult.isExhaustive()` 的逐调用累计 | 以 B&P final TreeStatus 推断 |
+| primary/triggered termination buckets | primary 每次恰一项；triggered 可有多个 limit | 将多个 triggered limit 误当成多次 pricing |
+| `negativeRoutesFound` | return cap 截断前的负路线数 | 与 `routesReturned` 或 inserted columns 混同 |
+| `routesReturned` | pricing 返回给 CG 的负路线数 | 假定全部都能插入；可能 duplicate |
+| `generatedColumns` | 实际插入的、此前不存在的 pricing column 数 | `columns.size()`；后者含初始/人工/parent warm start |
+| `duplicateColumns` | returned route 因已存在而未插入的次数 | tree 中不同 node 的同序列路线去重为全局一次 |
+| labels dominated | dominance 事件累计 | 最终 inactive label 数 |
+| SR/RCI/2PATH rows added | 本 CG solve 中 separation 实际加入的数 | 当前 active row 数 |
+| active SR/robust rows | CG 结束时实际活动 rows；tree 为 node peak | tree node 数量乘以 rows |
+
+单次和累计均由 `Verify.pricingAggregateViolation(...)` 检查下列不变量：
+
+```text
+pricingCalls = phaseOneCalls + phaseTwoCalls
+pricingCalls = exhaustiveCalls + limitedCalls
+pricingCalls = sum(primary termination buckets)
+primary[COMPLETE] = exhaustiveCalls
+routesReturned <= negativeRoutesFound
+generatedColumns + duplicateColumns <= routesReturned
+created(direction) = accepted(direction) + rejected(direction)
+dominated(direction) = rejected(direction) + retired(direction)
+retired(direction) <= accepted(direction)
+processed(direction) + inactiveSkipped(direction) <= accepted(direction)
+```
+
+在 clean tiny exact runs 中还会检查
+`generatedColumns + duplicateColumns == routesReturned`。对 audit mismatch 早退的生产路径
+不能写成全局等式，因为记录 pricing 后会在进入插列前中止。
+
+#### 18.9.3 node/tree 快照和 proof 语义
+
+`BranchAndPrice.NodeRunStats` 保存 node id、parent id、depth、branch-row 数、CG status、
+iterations、model/solved version、RMP objective、certified lower bound、三类人工质量、
+active row family、final pricing 状态和不可变 aggregate。它在 `processNode()` 的唯一汇合点
+创建，所以以下 node 都必须被输出：
+
+1. 已认证的 `LP_OPTIMAL` node；
+2. `EXHAUSTIVE_PHASE_ONE` 证明的不可行 node；
+3. 有 current RMP solution 但 pricing limited、人工变量残留或 lower bound 未证明的 node；
+4. 无 current RMP solution 的 numerical/incomplete node。
+
+tree 结果要求：
+
+```text
+sum(node.iterations) = BranchAndPriceResult.cgIterations
+max(node.columnPoolSize) = BranchAndPriceResult.peakColumnPool
+sum(node.PricingAggregate) = tree PricingAggregate
+last(node.rmpObjective) = BranchAndPriceResult.currentRmpObjective
+```
+
+`peakColumnPool` 保留了旧 `getTotalColumns()` 的兼容语义，但文档和新 schema 不再把它叫
+“total generated columns”。`cumulativeInsertedColumns` 应读取 tree aggregate 的
+`generatedColumns`；在不同 branch node 中同一路线重新生成是允许的，因此它可以明显大于
+peak pool，也不等于最终 incumbent 路线数。
+
+`pricingTermination` 与 node `exhaustive` 只在 CG 的最终 RMP solution 当前有效时输出。
+若 cut-only iteration 改变了 model version 而尚未重解，旧 pricing call 已不代表最终模型，
+这两个字段必须为 `NA`。tree 的 `pricingTermination=NA`，tree `exhaustive` 表示“全部
+pricing calls 是否 exhaustive”，不是“最终 tree 有没有 optimality proof”。因此 n=12/n=14
+可以是 `TreeStatus=OPTIMAL` 而 `exhaustive=false`：早期 route-return cap 曾发生，但后续
+complete pricing 在最终模型上给出了允许 root closure 的 certificate。
+
+`incumbentObjective` 也不能无条件写入。LP-only heuristic 只有经过路线可行、唯一覆盖和
+fleet 检查后才能写数值；CG limited 时可能只得到部分 tours，此时字段必须为 `NA`。这项在
+`tiny-wide-3-limited-stats` 回归中显式验证。
+
+#### 18.9.4 `PAPER_STATS` 固定 schema
+
+`Solution.toString()` 在 routes 之前追加每行：
+
+```text
+PAPER_STATS,schemaVersion=1,scope=node|tree,...
+```
+
+它同时出现在 console 和既有 solution 文本文件中，不需要改 `Main.java`。所有数值使用
+`Locale.ROOT`，未知值只写 `NA`；包含逗号的 value 会把整个 `key=value` 作为 CSV field
+转义；termination buckets 使用 `|`，例如
+`COMPLETE=6|ROUTE_RETURN_LIMIT=1`，不在 value 内引入逗号。
+
+schema 固定为 64 个 key，顺序不可变。脚本不应依赖人类摘要行：
+
+| key 组 | 固定 key |
+|---|---|
+| identity | `schemaVersion,scope,instance,nodeId,depth` |
+| configuration | `strategy,forwardDominance,backwardDominance,srDominance,cutsEnabled,ngEffective` |
+| solve state | `treeStatus,nodeStatus,cgStatus,cgIterations` |
+| pricing calls | `pricingCalls,phaseOneCalls,phaseTwoCalls,exhaustiveCalls,limitedCalls,pricingTermination,primaryTerminationCounts,triggeredLimitCounts,exhaustive` |
+| columns/routes | `generatedColumns,duplicateColumns,peakColumnPool,negativeRoutes,routesReturned` |
+| labels | `labelsCreated,forwardLabelsCreated,backwardLabelsCreated,labelsProcessed,forwardLabelsProcessed,backwardLabelsProcessed,labelsDominated,forwardLabelsDominated,backwardLabelsDominated,labelsRejected,labelsRetired,inactiveLabelsSkipped` |
+| merge/time | `mergePairsChecked,forwardTimeMs,backwardTimeMs,mergeTimeMs,pricingTimeMs,elapsedSeconds` |
+| cuts | `srRowsAdded,robustRowsAdded,rciRowsAdded,twoPathRowsAdded,activeSrRows,activeRobustRows,activeRciRows,activeTwoPathRows,activeOtherRobustRows,activeBranchRows` |
+| proof/objective | `maxBaseArtificialMass,maxRobustArtificialMass,maxBranchArtificialMass,maxArtificialMass,rmpObjective,incumbentObjective,lowerBound` |
+
+LP-only 总是有两行：`nodeId=0,depth=0,nodeStatus=LP_ONLY`，随后是 nodeId/depth 为 `NA` 的
+tree 行。B&P 先按实际 CG node 的处理顺序输出 node 行，最后一行才是 tree。tree 中
+`max*ArtificialMass` 和 active row family 是 node peak；row-added 和 aggregate counters 是
+tree sum。`maxArtificialMass` 是单个 node 的三类人工质量之和的最大值，不能把三类各自峰值
+来自不同 node 后再相加。
+
+#### 18.9.5 当前验证证据
+
+`Verify` 没有新增测试目录，现有入口已增加：
+
+1. tiny CG certificate 与 active-row certificate 检查 aggregate 关系、strategy、NG、active
+   SR/robust rows；
+2. Phase-I exact/infeasible child helpers 同样调用 aggregate invariant；
+3. 三棵 tiny B&P tree 检查 node aggregate 求和、iteration sum、peak pool、last RMP、
+   Phase-I/II 覆盖及 preloaded active rows；
+4. `checkPaperStatsOutputContract` 检查两行 LP output、64-key 顺序、`NA`、`Locale.ROOT`、
+   quoted instance、渲染进 `Solution.toString()`，并验证 incomplete heuristic 的
+   `incumbentObjective=NA`；
+5. root-fractional B&P probe 检查每个 node row 与 `NodeRunStats` aggregate 相同，最后 tree
+   row 与 `BranchAndPriceResult` aggregate 相同。
+
+已通过的命令必须保持为 PowerShell 工作流：
+
+```powershell
+Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
+cmd /c .\build.bat
+cmd /c .\verify.bat --tiny-oracle
+cmd /c .\verify.bat --tiny-bp
+java -cp target\classes pdp.Verify --tiny-oracle
+java -cp target\classes pdp.Verify --tiny-bp
+cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
+cmd /c .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --bp --nong --pricing=dynamic
+```
+
+不要把 n=12/n=14 的 `PAPER_STATS` 时间直接写进论文对比表：它们依赖本机、JVM 和当前
+small-instance 配置。可比较的是同一次、同 backend、同参数下的 strategy 相对 labels、
+merge pairs、calls 和 columns；正式表必须保存完整命令、commit、backend 和 schemaVersion。
+
+#### 18.9.6 下一位 Agent 的统计扩展卡
+
+若论文表需要的新统计字段，按以下顺序操作，禁止从输出文本回填：
+
+1. 先在 `PricingStats` 或已有 master/branch result 中确认原始事件的唯一发生点；
+2. 仅在 `MutablePricingAggregate` 增加累计字段、`recordPricing/recordColumns` 或既有
+   row-separation 点记录；增加对应 immutable getter 和 `plus()`；
+3. 把字段加入 `samePricingAggregate`、`pricingAggregateViolation` 或 tree invariant；
+4. 在 `NodeRunStats` 补充 node-local 快照；tree 的 sum/max 规则必须显式写出；
+5. 只在 `Solution.ExperimentStatsRow` 追加 schemaVersion=2 的字段，不能静默改变 version=1
+   的 key 顺序或含义；
+6. 用 tiny oracle/B&P 先验证，再只跑一个 n=12 和一个 n=14；
+7. 代码与 README 分开显式暂存、分开提交。
+
+仍未完成的实验工作不是再造日志，而是：固定论文实例/strategy/configuration matrix，逐格运行，
+保存 schemaVersion、commit、backend、wall-clock 环境，验证 `exact/limited` 口径后再生成
+论文可比汇总。不得把 route-return-cap 的早期 limited call 从统计中删除，也不得把
+`TreeStatus=OPTIMAL` 错写成“每一次 pricing 都 exhaustive”。
 
 ### 18.10 小步 Git 节奏
 
@@ -3237,7 +3425,11 @@ test: expand mixed-row exact pricing oracle
 fix: preserve incomplete branch-and-price nodes
 test: certify set-outflow branch-and-price tree
 test: certify dynamic half-way final merge
-feat: add paper-style pricing and tree statistics
+feat: add tailored subset-row dominance
+docs: close tailored subset-row reproduction gap
+feat: accumulate paper-style pricing statistics
+feat: expose branch-and-price experiment statistics
+docs: close paper-style experiment statistics gap
 ```
 
 每轮只显式暂存本轮文件，禁止 `git add .`。提交前使用 PowerShell 执行：
@@ -3265,17 +3457,21 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 3. 所有用于 prune 或 global lower bound 的 B&P nodes 都有 exact certificate；
 4. incumbent 经过 binary theta、真实路线、唯一覆盖、fleet、branch rows 和 objective 复核；
 5. root-fractional 小树与至少一个带 cuts 的 child tree 能真实关闭，limited node 不被隐藏；
-6. n=12、n=14 代表性实例稳定，并能输出论文策略比较需要的统计；
+6. n=12、n=14 代表性实例稳定，并能输出 node/tree、strategy、cut-family、termination、
+   labels、merge、columns 和人工质量的固定 `PAPER_STATS`；但这不等于论文全量 workload 表
+   已复现；
 7. README 的差距、证据和限制与当前 HEAD 同步。
 
 当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance 也已在 elementary
 模式闭合。第 3 项已在三棵 tiny tree（含一个真实
 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14 上成立，但尚未覆盖
 任意规模/row family；第 6 项的实例稳定性已具备，论文策略
-统计仍未完成。因此现阶段应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
+统计基础设施和代表性输出已完成，但论文全量 strategy/workload 矩阵仍未运行。因此现阶段
+应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
 root-level cut-aware B&P、一个 active-row fractional child tree、一个无 cuts 两层
-SET_OUTFLOW tree、dynamic final-boundary 路线证书和 elementary SR tailored dominance 已闭合；
-带 cuts 的更广树级证书与论文实验统计尚未完成。
+SET_OUTFLOW tree、dynamic final-boundary 路线证书、elementary SR tailored dominance 和
+node/tree `PAPER_STATS` 管线已闭合；带 cuts 的更广树级证书、未知 row family gate 和论文
+全量实验表尚未完成。
 
 ## 19. Codenote/优化空间（文档最终章节）
 
@@ -3293,13 +3489,29 @@ SET_OUTFLOW tree、dynamic final-boundary 路线证书和 elementary SR tailored
 6. SR tailored dominance 已默认用于 elementary；后续优化必须保持 exact minimum RC、FULL
    oracle route set、无 extra route 和 NG conservative fallback，并用累计统计评估收益；
 7. 以结构化单行统计做 profiling，同实例、同 dual、同策略比较修改前后的 labels、merge、
-   columns 和时间。
+   columns 和时间；任何性能提交必须保存修改前后同 schemaVersion 的行；
 8. `CGResult` 的 active-row snapshot 必须在 native master dispose 前生成；未来若启用持久
    CPLEX 模型，禁止测试或上层代码读取已释放的 `MasterProblem`。
 9. 当前 B&P 串行节点共享 `CutManager`，row 的 sigma/omega 会被后求解节点覆盖；若未来并行
    节点，应使用 node-local dual snapshot 或不可变 row signature，不能共享可变 dual 状态。
 10. 多层树统计应按 node id/depth/row family 聚合，而不是只保存最后一个 RMP；这既支持
     论文表格，也能发现某一 child 独有的 label/merge 爆炸。
+11. n=12/n=14 都观察到一次 `ROUTE_RETURN_LIMIT`，随后 complete pricing 才关闭 root；可研究
+    自适应 returned-route cap 或按 reduced cost 分层返回，但 cap 只能影响列批量，不能把
+    limited call 伪装成 exact call，也不能跳过最终 complete pricing。
+12. n=14 当前约 16595 labels created、23041 merge pairs；优先用现有字段比较 merge bucket
+    索引、required-open key 和 time/load window 的收益。优化必须保持 FULL negative route
+    set、所有 strategy exact minimum RC 和 dynamic final-boundary certificate。
+13. n=12/n=14 均一次加入 60 个 SR rows，说明 separation batch、row aging 和 inactive-row
+    管理可能比继续微调单个 dominance 比较更有收益。任何 row 删除/aging 都必须同步
+    model version、dual layout、label resource dimension 和 tree exact gate，不能只从
+    `CutManager` 列表删除对象。
+14. labels retired 与 inactive skipped 已可观察；可以研究 queue 中 inactive label 的压缩、
+    bucket active-count 和对象池，但不可复用仍被 path reconstruction、merge candidate 或
+    dominance bucket 引用的可变 label。
+15. 深树逐 node 输出 64-key 行会放大 console；可在不改变 `Solution` 内不可变 rows 和
+    solution 文件的前提下增加显式 quiet-console 选项。不能默认只输出 tree row，因为这会
+    丢失 child-specific Phase-I、cut-family 和 workload 证据。
 
 总原则：先证明节点和路线没有被错误接受或遗漏，再优化内存、队列、merge 和 RMP。任何
 会减少可搜索路线但缺少等价性证明的优化，都只能作为 heuristic 选项，不能进入 exact
