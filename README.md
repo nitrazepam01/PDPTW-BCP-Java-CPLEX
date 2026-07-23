@@ -2769,12 +2769,13 @@ incumbent=42.099751242, served=3
 2. labeling 返回的最小 direct reduced cost；
 3. 所有返回路线的 arc-sum/merge correction/direct RC audit；
 4. `PricingResult.exhaustive` 与 termination flags；
-5. dominance 开启前后的 route-set 或最小 RC 等价性。
+5. 各策略在默认 dominance 下的最小 RC 等价性；dominance 开关前后的
+   route-set 对照仍待后续扩展。
 
 robust separation 本身仍是 deterministic heuristic；它可以生成候选有效行，但“行有效”
 与“定价在该行对偶下完整”是两个独立命题，必须分别测试。下一步要扩展到多个 SR rows、
-多条 robust rows、不同 branch-row 深度和 Phase-I 活跃状态，并核对 dominance/merge 在
-每种组合下的 route-set 等价性。只有上述 exact pricing oracle、row validity 和 RMP
+多条 robust rows、不同 branch-row 深度和 Phase-I 活跃状态，并补做 dominance 开关与
+merge 的 route-set 等价性。只有上述 exact pricing oracle、row validity 和 RMP
 model-version 三者同时通过，才能逐步放宽 lower-bound gate；当前不应放宽。
 
 #### 17.10.6 每轮修改和 Git 验收卡
