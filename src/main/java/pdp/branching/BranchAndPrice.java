@@ -58,6 +58,7 @@ public class BranchAndPrice {
     private int totalCgIterations;
     private int totalColumns;
     private double lastRmpObjective;
+    private final List<BranchEvent> branchEvents;
 
     // Active (open) nodes in the branch-and-bound tree
     private final PriorityQueue<BranchNode> openNodes;
@@ -86,6 +87,7 @@ public class BranchAndPrice {
         this.totalCgIterations = 0;
         this.totalColumns = 0;
         this.lastRmpObjective = Double.NaN;
+        this.branchEvents = new ArrayList<>();
         // Open nodes sorted by LP bound (best-first search)
         this.openNodes = new PriorityQueue<>(
                 (a, b) -> Double.compare(a.getLpObjective(), b.getLpObjective()));
@@ -117,6 +119,7 @@ public class BranchAndPrice {
         totalCgIterations = 0;
         totalColumns = 0;
         lastRmpObjective = Double.NaN;
+        branchEvents.clear();
         openNodes.clear();
         System.out.println("==============================================");
         System.out.println("Branch-and-Price Solver");
@@ -144,7 +147,8 @@ public class BranchAndPrice {
                     prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
                     Double.NaN,
                     "root relaxation incomplete or uncertified",
-                    totalCgIterations, totalColumns, lastRmpObjective);
+                    totalCgIterations, totalColumns, lastRmpObjective,
+                    branchEvents);
         }
 
         if (rootStatus == NodeProcessStatus.INFEASIBLE) {
@@ -157,7 +161,8 @@ public class BranchAndPrice {
                     TreeStatus.INFEASIBLE, openNodes.size(), prunedByBound,
                     prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
                     Double.NaN, "root node infeasible",
-                    totalCgIterations, totalColumns, lastRmpObjective);
+                    totalCgIterations, totalColumns, lastRmpObjective,
+                    branchEvents);
         }
 
         IntegerIncumbentValidation rootValidation = validateIntegerIncumbent(rootNode);
@@ -187,7 +192,8 @@ public class BranchAndPrice {
                     rootOptimal ? rootNode.getLpObjective() : Double.NaN, rootOptimal
                             ? "root LP integer and bound-certified"
                             : "root LP integer but bound tolerance was insufficient",
-                    totalCgIterations, totalColumns, lastRmpObjective);
+                    totalCgIterations, totalColumns, lastRmpObjective,
+                    branchEvents);
         }
 
         if (rootValidation.thetaIntegral()) {
@@ -202,7 +208,8 @@ public class BranchAndPrice {
                     prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
                     Double.NaN,
                     "integral theta vector failed incumbent validation: " + rootValidation.reason(),
-                    totalCgIterations, totalColumns, lastRmpObjective);
+                    totalCgIterations, totalColumns, lastRmpObjective,
+                    branchEvents);
         }
 
         // Branch at root
@@ -221,7 +228,8 @@ public class BranchAndPrice {
                     prunedByBound, prunedByInfeasibility,
                     exactNodes, limitedNodes, infeasibleNodes, Double.NaN,
                     "fractional root had no valid paper-compatible branch candidate",
-                    totalCgIterations, totalColumns, lastRmpObjective);
+                    totalCgIterations, totalColumns, lastRmpObjective,
+                    branchEvents);
         }
         exactNodes++;
         createChildNodes(rootNode, branches);
@@ -368,7 +376,8 @@ public class BranchAndPrice {
                 totalTime, treeStatus, openNodes.size(), prunedByBound,
                 prunedByInfeasibility, exactNodes, limitedNodes, infeasibleNodes,
                 globalLowerBound, terminationReason,
-                totalCgIterations, totalColumns, lastRmpObjective);
+                totalCgIterations, totalColumns, lastRmpObjective,
+                branchEvents);
     }
 
     private void keepOpen(BranchNode node) {
@@ -467,6 +476,8 @@ public class BranchAndPrice {
                     nextNodeId++, totalVehicles, node.getDepth() + 1, parentRule));
             candidates.add(BranchingRule.createVehicleCountUp(
                     nextNodeId++, totalVehicles, node.getDepth() + 1, parentRule));
+            branchEvents.add(BranchEvent.of(node, BranchingRule.BranchType.VEHICLE_COUNT,
+                    totalVehicles, null, candidates));
             return candidates; // Prioritize vehicle count branching
         }
 
@@ -479,6 +490,8 @@ public class BranchAndPrice {
                     nextNodeId++, best.vertexSet(), best.value(), node.getDepth() + 1, parentRule));
             candidates.add(BranchingRule.createSetOutflowUp(
                     nextNodeId++, best.vertexSet(), best.value(), node.getDepth() + 1, parentRule));
+            branchEvents.add(BranchEvent.of(node, BranchingRule.BranchType.SET_OUTFLOW,
+                    best.value(), best.vertexSet(), candidates));
         }
         return candidates;
     }
@@ -863,6 +876,27 @@ public class BranchAndPrice {
         }
     }
 
+    /** Immutable snapshot of a paper-compatible branching decision. */
+    public record BranchEvent(int nodeId, int depth, BranchingRule.BranchType type,
+                              double activity, BitSet vertexSet,
+                              double downRhs, double upRhs) {
+        public BranchEvent {
+            vertexSet = vertexSet == null ? null : (BitSet) vertexSet.clone();
+        }
+
+        @Override
+        public BitSet vertexSet() {
+            return vertexSet == null ? null : (BitSet) vertexSet.clone();
+        }
+
+        private static BranchEvent of(BranchNode node, BranchingRule.BranchType type,
+                                      double activity, BitSet vertexSet,
+                                      List<BranchingRule> children) {
+            return new BranchEvent(node.getNodeId(), node.getDepth(), type, activity,
+                    vertexSet, children.get(0).getRowRhs(), children.get(1).getRowRhs());
+        }
+    }
+
     /**
      * Result of the Branch-and-Price algorithm.
      */
@@ -884,6 +918,7 @@ public class BranchAndPrice {
         private final int cgIterations;
         private final int totalColumns;
         private final double currentRmpObjective;
+        private final List<BranchEvent> branchEvents;
 
         public BranchAndPriceResult(double obj, boolean opt, int nodes,
                                     List<Column> cols, double time) {
@@ -891,7 +926,7 @@ public class BranchAndPrice {
                     opt ? TreeStatus.OPTIMAL : TreeStatus.NO_INCUMBENT,
                     0, 0, 0, 0, 0, 0,
                     Double.NaN, "legacy result constructor",
-                    0, 0, Double.NaN);
+                    0, 0, Double.NaN, Collections.emptyList());
         }
 
         public BranchAndPriceResult(double obj, boolean opt, int nodes,
@@ -901,7 +936,8 @@ public class BranchAndPrice {
                                     int limitedNodes, int infeasibleNodes,
                                     double globalLowerBound,
                                     String terminationReason, int cgIterations,
-                                    int totalColumns, double currentRmpObjective) {
+                                    int totalColumns, double currentRmpObjective,
+                                    List<BranchEvent> branchEvents) {
             this.objectiveValue = obj;
             this.optimal = opt;
             this.exploredNodes = nodes;
@@ -919,6 +955,7 @@ public class BranchAndPrice {
             this.cgIterations = cgIterations;
             this.totalColumns = totalColumns;
             this.currentRmpObjective = currentRmpObjective;
+            this.branchEvents = List.copyOf(branchEvents);
         }
 
         public double getObjectiveValue() { return objectiveValue; }
@@ -938,5 +975,6 @@ public class BranchAndPrice {
         public int getCgIterations() { return cgIterations; }
         public int getTotalColumns() { return totalColumns; }
         public double getCurrentRmpObjective() { return currentRmpObjective; }
+        public List<BranchEvent> getBranchEvents() { return branchEvents; }
     }
 }

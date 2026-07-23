@@ -214,7 +214,9 @@ public class Verify {
             }
             baseTreeFailures = 2;
         }
-        return baseTreeFailures + checkCutAwareFractionalChildTreeCertificate();
+        return baseTreeFailures
+                + checkCutAwareFractionalChildTreeCertificate()
+                + checkSetOutflowFractionalTreeCertificate();
     }
 
     /**
@@ -448,6 +450,274 @@ public class Verify {
                     treeManager.cutReads, treeManager.robustReads);
         }
         return failures;
+    }
+
+    /**
+     * Certify the production hierarchy after the fleet activity becomes
+     * integer: SET_OUTFLOW at the root, then vehicle-count branching below its
+     * feasible fractional child. Two incompatible three-request clusters make
+     * the root route count exactly three while both odd-cycle covers remain
+     * fractional.
+     */
+    private static int checkSetOutflowFractionalTreeCertificate() {
+        PDPTWInstance instance = buildSetOutflowFractionalSixRequestInstance();
+        List<TinyRoute> routes = new TinyRouteOracle(instance).enumerateAllRoutes();
+        ActiveRowFixture emptyRows = new ActiveRowFixture(
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        boolean routeFixtureValid = routes.size() == 30
+                && servedMaskCount(routes, requestMask(0)) == 1
+                && servedMaskCount(routes, requestMask(1)) == 1
+                && servedMaskCount(routes, requestMask(2)) == 1
+                && servedMaskCount(routes, requestMask(3)) == 1
+                && servedMaskCount(routes, requestMask(4)) == 1
+                && servedMaskCount(routes, requestMask(5)) == 1
+                && servedMaskCount(routes, requestMask(0, 1)) == 4
+                && servedMaskCount(routes, requestMask(0, 2)) == 4
+                && servedMaskCount(routes, requestMask(1, 2)) == 4
+                && servedMaskCount(routes, requestMask(3, 4)) == 4
+                && servedMaskCount(routes, requestMask(3, 5)) == 4
+                && servedMaskCount(routes, requestMask(4, 5)) == 4;
+
+        MasterProblem fullRoot = buildCompleteTinyMaster(instance, routes, emptyRows);
+        double rootObjective = fullRoot.solve();
+        MasterActivity rootActivity = masterActivity(fullRoot, emptyRows);
+        BitSet expectedSet = bitSet(1, 2, 3, 4, 5, 6, 7);
+        double rootOutflow = setOutflowActivity(
+                fullRoot.getColumns(), fullRoot.getSolution(), expectedSet, instance);
+        boolean rootValid = routeFixtureValid
+                && Math.abs(rootObjective - 68.099751242242) <= 1e-6
+                && rootActivity.fractional()
+                && Math.abs(rootActivity.fleet() - 3.0) <= TINY_TOL
+                && Math.abs(rootOutflow - 2.5) <= TINY_TOL
+                && fullRoot.getPhaseOneObjective() <= TINY_TOL
+                && artificialMass(fullRoot.getColumns(), fullRoot.getSolution()) <= TINY_TOL
+                && fullRoot.getNumConstraints() == 7;
+
+        BranchingRule setDown = BranchingRule.createSetOutflowDown(
+                1200, expectedSet, rootOutflow, 1, null);
+        BranchingRule setUp = BranchingRule.createSetOutflowUp(
+                1201, expectedSet, rootOutflow, 1, null);
+        ActiveRowFixture downRows = new ActiveRowFixture(
+                Collections.emptyList(), Collections.emptyList(), List.of(setDown));
+        ActiveRowFixture upRows = new ActiveRowFixture(
+                Collections.emptyList(), Collections.emptyList(), List.of(setUp));
+
+        MasterProblem fullDown = buildCompleteTinyMaster(instance, routes, downRows);
+        double downObjective = fullDown.solve();
+        boolean downValid = fullDown.isPhaseOneActive()
+                && Math.abs(downObjective - 0.5) <= TINY_TOL
+                && Math.abs(fullDown.getPhaseOneObjective() - 0.5) <= TINY_TOL
+                && Math.abs(artificialMass(fullDown.getColumns(), fullDown.getSolution())
+                    - 0.5) <= TINY_TOL
+                && fullDown.getPositiveRobustArtificialMass() <= TINY_TOL
+                && fullDown.getPositiveBranchArtificialMass() <= TINY_TOL
+                && fullDown.getNumConstraints() == 8
+                && sameActiveRowOrder(fullDown, downRows);
+
+        MasterProblem fullUp = buildCompleteTinyMaster(instance, routes, upRows);
+        double upObjective = fullUp.solve();
+        MasterActivity upActivity = masterActivity(fullUp, upRows);
+        double upOutflow = setOutflowActivity(
+                fullUp.getColumns(), fullUp.getSolution(), expectedSet, instance);
+        boolean upValid = !fullUp.isPhaseOneActive()
+                && Math.abs(upObjective - 73.074813431681) <= 1e-6
+                && upActivity.fractional()
+                && Math.abs(upActivity.fleet() - 3.25) <= TINY_TOL
+                && Math.abs(upOutflow - 3.0) <= TINY_TOL
+                && artificialMass(fullUp.getColumns(), fullUp.getSolution()) <= TINY_TOL
+                && fullUp.getPositiveBranchArtificialMass() <= TINY_TOL
+                && fullUp.getNumConstraints() == 8
+                && sameActiveRowOrder(fullUp, upRows);
+
+        BranchingRule vehicleDown = BranchingRule.createVehicleCountDown(
+                1202, upActivity.fleet(), 2, setUp);
+        BranchingRule vehicleUp = BranchingRule.createVehicleCountUp(
+                1203, upActivity.fleet(), 2, setUp);
+        ActiveRowFixture vehicleDownRows = new ActiveRowFixture(
+                Collections.emptyList(), Collections.emptyList(),
+                List.of(setUp, vehicleDown));
+        ActiveRowFixture vehicleUpRows = new ActiveRowFixture(
+                Collections.emptyList(), Collections.emptyList(),
+                List.of(setUp, vehicleUp));
+
+        MasterProblem fullVehicleDown = buildCompleteTinyMaster(
+                instance, routes, vehicleDownRows);
+        double vehicleDownObjective = fullVehicleDown.solve();
+        boolean vehicleDownValid = fullVehicleDown.isPhaseOneActive()
+                && Math.abs(vehicleDownObjective - 0.25) <= TINY_TOL
+                && Math.abs(fullVehicleDown.getPhaseOneObjective() - 0.25) <= TINY_TOL
+                && artificialMass(fullVehicleDown.getColumns(),
+                    fullVehicleDown.getSolution()) <= TINY_TOL
+                && Math.abs(fullVehicleDown.getPositiveBranchArtificialMass()
+                    - 0.25) <= TINY_TOL
+                && fullVehicleDown.getNumConstraints() == 9
+                && sameActiveRowOrder(fullVehicleDown, vehicleDownRows);
+
+        MasterProblem fullVehicleUp = buildCompleteTinyMaster(
+                instance, routes, vehicleUpRows);
+        double integerObjective = fullVehicleUp.solve();
+        MasterActivity integerActivity = masterActivity(fullVehicleUp, vehicleUpRows);
+        boolean integerValid = !fullVehicleUp.isPhaseOneActive()
+                && Math.abs(integerObjective - 84.199502484484) <= 1e-6
+                && !integerActivity.fractional()
+                && Math.abs(integerActivity.fleet() - 4.0) <= TINY_TOL
+                && artificialMass(fullVehicleUp.getColumns(),
+                    fullVehicleUp.getSolution()) <= TINY_TOL
+                && fullVehicleUp.getPositiveBranchArtificialMass() <= TINY_TOL
+                && fullVehicleUp.getNumConstraints() == 9
+                && sameActiveRowOrder(fullVehicleUp, vehicleUpRows);
+
+        pdp.colgen.ColumnGenerationSolver.CGResult rootCg = configuredTinyCg(instance).solve();
+        pdp.colgen.ColumnGenerationSolver downCgSolver = configuredTinyCg(instance);
+        downCgSolver.setBranchingRules(downRows.branchingRules);
+        pdp.colgen.ColumnGenerationSolver.CGResult downCg = downCgSolver.solve();
+        pdp.colgen.ColumnGenerationSolver upCgSolver = configuredTinyCg(instance);
+        upCgSolver.setBranchingRules(upRows.branchingRules);
+        pdp.colgen.ColumnGenerationSolver.CGResult upCg = upCgSolver.solve();
+        pdp.colgen.ColumnGenerationSolver vehicleDownCgSolver = configuredTinyCg(instance);
+        vehicleDownCgSolver.setBranchingRules(vehicleDownRows.branchingRules);
+        pdp.colgen.ColumnGenerationSolver.CGResult vehicleDownCg = vehicleDownCgSolver.solve();
+        pdp.colgen.ColumnGenerationSolver vehicleUpCgSolver = configuredTinyCg(instance);
+        vehicleUpCgSolver.setBranchingRules(vehicleUpRows.branchingRules);
+        pdp.colgen.ColumnGenerationSolver.CGResult vehicleUpCg = vehicleUpCgSolver.solve();
+        boolean cgValid = exactCgMatches(rootCg, rootObjective, 7, emptyRows)
+                && infeasibleCgMatches(downCg, 0.5, 0.5, 0.0, 8, downRows)
+                && exactCgMatches(upCg, upObjective, 8, upRows)
+                && infeasibleCgMatches(vehicleDownCg, 0.25, 0.0, 0.25,
+                    9, vehicleDownRows)
+                && exactCgMatches(vehicleUpCg, integerObjective, 9, vehicleUpRows);
+
+        BranchAndPrice bap = new BranchAndPrice(instance, null, 30, 30.0);
+        bap.setEnableCuts(false);
+        bap.setEnableRobustCuts(false);
+        bap.setUseNGRoutes(false);
+        BranchAndPrice.BranchAndPriceResult tree = bap.solve();
+        List<BranchAndPrice.BranchEvent> events = tree.getBranchEvents();
+        boolean traceValid = events.size() == 2
+                && events.get(0).type() == BranchingRule.BranchType.SET_OUTFLOW
+                && events.get(0).depth() == 0
+                && Math.abs(events.get(0).activity() - 2.5) <= TINY_TOL
+                && expectedSet.equals(events.get(0).vertexSet())
+                && Math.abs(events.get(0).downRhs() - 2.0) <= TINY_TOL
+                && Math.abs(events.get(0).upRhs() - 3.0) <= TINY_TOL
+                && events.get(1).type() == BranchingRule.BranchType.VEHICLE_COUNT
+                && events.get(1).depth() == 1
+                && Math.abs(events.get(1).activity() - 3.25) <= TINY_TOL
+                && Math.abs(events.get(1).downRhs() - 3.0) <= TINY_TOL
+                && Math.abs(events.get(1).upRhs() - 4.0) <= TINY_TOL;
+        IncumbentAudit incumbent = auditIncumbent(instance, tree, emptyRows);
+        boolean treeValid = tree.getTreeStatus() == BranchAndPrice.TreeStatus.OPTIMAL
+                && tree.getExploredNodes() >= 5
+                && tree.getOpenNodes() == 0
+                && tree.getLimitedNodes() == 0
+                && tree.getExactNodes() >= 3
+                && tree.getInfeasibleNodes() >= 2
+                && Math.abs(tree.getObjectiveValue() - integerObjective) <= 1e-6
+                && Math.abs(tree.getGlobalLowerBound() - integerObjective) <= 1e-5
+                && incumbent.valid()
+                && Math.abs(incumbent.cost() - integerObjective) <= 1e-6;
+
+        fullRoot.dispose();
+        fullDown.dispose();
+        fullUp.dispose();
+        fullVehicleDown.dispose();
+        fullVehicleUp.dispose();
+
+        int failures = 0;
+        if (!rootValid || !downValid || !upValid
+                || !vehicleDownValid || !integerValid) {
+            System.out.printf("[FAIL] SET_OUTFLOW full-master fixture: routes=%d root=%.9f "
+                            + "fleet=%.9f outflow=%.9f down=%.9f up=%.9f/%.9f "
+                            + "vehicleDown=%.9f integer=%.9f%n",
+                    routes.size(), rootObjective, rootActivity.fleet(), rootOutflow,
+                    downObjective, upObjective, upActivity.fleet(),
+                    vehicleDownObjective, integerObjective);
+            failures++;
+        }
+        if (!cgValid) {
+            System.out.printf("[FAIL] SET_OUTFLOW child CG certificate: root=%s/%.9f "
+                            + "down=%s/%.9f up=%s/%.9f vehicleDown=%s/%.9f "
+                            + "integer=%s/%.9f%n",
+                    rootCg.getStatus(), rootCg.getObjectiveValue(),
+                    downCg.getStatus(), downCg.getObjectiveValue(),
+                    upCg.getStatus(), upCg.getObjectiveValue(),
+                    vehicleDownCg.getStatus(), vehicleDownCg.getObjectiveValue(),
+                    vehicleUpCg.getStatus(), vehicleUpCg.getObjectiveValue());
+            failures++;
+        }
+        if (!traceValid || !treeValid) {
+            System.out.printf("[FAIL] SET_OUTFLOW real tree: trace=%b events=%s status=%s "
+                            + "explored=%d exact=%d limited=%d infeasible=%d "
+                            + "objective=%.9f globalLB=%.9f incumbent=%b/%.9f%n",
+                    traceValid, events, tree.getTreeStatus(), tree.getExploredNodes(),
+                    tree.getExactNodes(), tree.getLimitedNodes(), tree.getInfeasibleNodes(),
+                    tree.getObjectiveValue(), tree.getGlobalLowerBound(),
+                    incumbent.valid(), incumbent.cost());
+            failures++;
+        }
+        if (failures == 0) {
+            System.out.printf("[OK] SET_OUTFLOW fractional tree: routes=%d root=%.9f "
+                            + "fleet=%.2f outflow=%.2f up=%.9f/fleet=%.2f "
+                            + "integer=%.9f nodes=%d exact=%d infeasible=%d events=%s%n",
+                    routes.size(), rootObjective, rootActivity.fleet(), rootOutflow,
+                    upObjective, upActivity.fleet(), integerObjective,
+                    tree.getExploredNodes(), tree.getExactNodes(),
+                    tree.getInfeasibleNodes(), events);
+        }
+        return failures;
+    }
+
+    private static boolean exactCgMatches(
+            pdp.colgen.ColumnGenerationSolver.CGResult result, double objective,
+            int constraints, ActiveRowFixture rows) {
+        return result.getStatus() == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && result.isLowerBoundProven()
+                && result.hasCurrentRmpSolution()
+                && result.getLastPricingResult() != null
+                && result.getLastPricingResult().isExhaustive()
+                && Math.abs(result.getObjectiveValue() - objective) <= 1e-6
+                && result.getPositiveArtificialMass() <= TINY_TOL
+                && result.getPositiveRobustArtificialMass() <= TINY_TOL
+                && result.getPositiveBranchArtificialMass() <= TINY_TOL
+                && result.getNumConstraints() == constraints
+                && sameActiveRowOrder(result, rows);
+    }
+
+    private static boolean infeasibleCgMatches(
+            pdp.colgen.ColumnGenerationSolver.CGResult result, double objective,
+            double baseArtificial, double branchArtificial,
+            int constraints, ActiveRowFixture rows) {
+        return result.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE
+                && result.isInfeasibilityProven()
+                && result.getInfeasibilityProof()
+                    == pdp.colgen.ColumnGenerationSolver.InfeasibilityProof.EXHAUSTIVE_PHASE_ONE
+                && result.hasCurrentRmpSolution()
+                && result.getLastPricingResult() != null
+                && result.getLastPricingResult().isExhaustive()
+                && Math.abs(result.getObjectiveValue() - objective) <= TINY_TOL
+                && Math.abs(result.getPositiveArtificialMass() - baseArtificial) <= TINY_TOL
+                && result.getPositiveRobustArtificialMass() <= TINY_TOL
+                && Math.abs(result.getPositiveBranchArtificialMass()
+                    - branchArtificial) <= TINY_TOL
+                && !result.isLowerBoundProven()
+                && result.getNumConstraints() == constraints
+                && sameActiveRowOrder(result, rows);
+    }
+
+    private static double setOutflowActivity(List<Column> columns, double[] solution,
+                                             BitSet set, PDPTWInstance instance) {
+        double activity = 0.0;
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            if (solution[k] <= TINY_TOL || columns.get(k).isArtificial()) continue;
+            int[] route = columns.get(k).getNodeSequence();
+            for (int i = 1; i < route.length; i++) {
+                if (set.get(route[i - 1]) && !set.get(route[i])) {
+                    activity += solution[k];
+                }
+            }
+        }
+        return activity;
     }
 
     private static int checkIntegerIncumbentValidationContract() {
@@ -2647,6 +2917,35 @@ public class Verify {
                         0, 11, 20, 1000, 1));
         return new PDPTWInstance("tiny-cut-aware-fractional-5", start, end,
                 requests, 2.0, 1000.0, 3);
+    }
+
+    /**
+     * Two time-incompatible three-request clusters. Each cluster has a
+     * fractional triangle cover of 1.5 pair routes, so the combined root fleet
+     * activity is the integer value three while theta remains fractional.
+     * Small y offsets remove route-order cost ties that otherwise make the
+     * incumbent basis backend-dependent.
+     */
+    private static PDPTWInstance buildSetOutflowFractionalSixRequestInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 1000, 0, 0);
+        Node end = new Node(13, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 1000, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 10, 0, 10, 0,
+                        0, 14, 20, 1000, 1),
+                tinyRequest(1, 3, 4, 10, 1, 10, 1,
+                        0, 14, 20, 1000, 1),
+                tinyRequest(2, 5, 6, 10, -1, 10, -1,
+                        0, 14, 20, 1000, 1),
+                tinyRequest(3, 7, 8, -10, 0, -10, 0,
+                        0, 14, 20, 1000, 1),
+                tinyRequest(4, 9, 10, -10, 1, -10, 1,
+                        0, 14, 20, 1000, 1),
+                tinyRequest(5, 11, 12, -10, -1, -10, -1,
+                        0, 14, 20, 1000, 1));
+        return new PDPTWInstance("tiny-set-outflow-fractional-6", start, end,
+                requests, 2.0, 1000.0, 4);
     }
 
     private static PDPTWInstance buildTightFourRequestInstance() {
