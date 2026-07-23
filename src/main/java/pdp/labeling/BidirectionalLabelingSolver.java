@@ -26,6 +26,8 @@ public class BidirectionalLabelingSolver {
         BIDIRECTIONAL_FULL,
         BIDIRECTIONAL_STATIC,
         BIDIRECTIONAL_STATIC_SW,
+        BIDIRECTIONAL_DYNAMIC,
+        BIDIRECTIONAL_DYNAMIC_SW,
         FORWARD_ONLY,
         BACKWARD_ONLY
     }
@@ -68,7 +70,8 @@ public class BidirectionalLabelingSolver {
             throw new IllegalArgumentException(
                     "Unsupported pdp.pricing.strategy: " + value
                             + " (expected BIDIRECTIONAL_FULL, BIDIRECTIONAL_STATIC, "
-                            + "BIDIRECTIONAL_STATIC_SW, FORWARD_ONLY or BACKWARD_ONLY)", ex);
+                            + "BIDIRECTIONAL_STATIC_SW, BIDIRECTIONAL_DYNAMIC, "
+                            + "BIDIRECTIONAL_DYNAMIC_SW, FORWARD_ONLY or BACKWARD_ONLY)", ex);
         }
     }
 
@@ -161,6 +164,15 @@ public class BidirectionalLabelingSolver {
         private final Label.DominanceMode forwardDominanceMode;
         private final Label.DominanceMode backwardDominanceMode;
         private final double halfwayTime;
+        private final double forwardHalfwayBoundary;
+        private final double backwardHalfwayBoundary;
+        private final long forwardHalfwayUpdates;
+        private final long backwardHalfwayUpdates;
+        private final long forwardDirectionSelections;
+        private final long backwardDirectionSelections;
+        private final long directionSelectionTies;
+        private final int maxForwardPendingLabels;
+        private final int maxBackwardPendingLabels;
         private final long forwardBoundaryLabelsAccepted;
         private final long backwardBoundaryLabelsAccepted;
         private final long forwardMergeCandidates;
@@ -193,6 +205,15 @@ public class BidirectionalLabelingSolver {
             this.forwardDominanceMode = stats.forwardDominanceMode;
             this.backwardDominanceMode = stats.backwardDominanceMode;
             this.halfwayTime = stats.halfwayTime;
+            this.forwardHalfwayBoundary = stats.forwardHalfwayBoundary;
+            this.backwardHalfwayBoundary = stats.backwardHalfwayBoundary;
+            this.forwardHalfwayUpdates = stats.forwardHalfwayUpdates;
+            this.backwardHalfwayUpdates = stats.backwardHalfwayUpdates;
+            this.forwardDirectionSelections = stats.forwardDirectionSelections;
+            this.backwardDirectionSelections = stats.backwardDirectionSelections;
+            this.directionSelectionTies = stats.directionSelectionTies;
+            this.maxForwardPendingLabels = stats.maxForwardPendingLabels;
+            this.maxBackwardPendingLabels = stats.maxBackwardPendingLabels;
             this.forwardBoundaryLabelsAccepted = stats.forwardBoundaryLabelsAccepted;
             this.backwardBoundaryLabelsAccepted = stats.backwardBoundaryLabelsAccepted;
             this.forwardMergeCandidates = stats.forwardMergeCandidates;
@@ -225,6 +246,15 @@ public class BidirectionalLabelingSolver {
         public Label.DominanceMode getForwardDominanceMode() { return forwardDominanceMode; }
         public Label.DominanceMode getBackwardDominanceMode() { return backwardDominanceMode; }
         public double getHalfwayTime() { return halfwayTime; }
+        public double getForwardHalfwayBoundary() { return forwardHalfwayBoundary; }
+        public double getBackwardHalfwayBoundary() { return backwardHalfwayBoundary; }
+        public long getForwardHalfwayUpdates() { return forwardHalfwayUpdates; }
+        public long getBackwardHalfwayUpdates() { return backwardHalfwayUpdates; }
+        public long getForwardDirectionSelections() { return forwardDirectionSelections; }
+        public long getBackwardDirectionSelections() { return backwardDirectionSelections; }
+        public long getDirectionSelectionTies() { return directionSelectionTies; }
+        public int getMaxForwardPendingLabels() { return maxForwardPendingLabels; }
+        public int getMaxBackwardPendingLabels() { return maxBackwardPendingLabels; }
         public long getForwardBoundaryLabelsAccepted() { return forwardBoundaryLabelsAccepted; }
         public long getBackwardBoundaryLabelsAccepted() { return backwardBoundaryLabelsAccepted; }
         public long getForwardMergeCandidates() { return forwardMergeCandidates; }
@@ -295,6 +325,15 @@ public class BidirectionalLabelingSolver {
         Label.DominanceMode forwardDominanceMode;
         Label.DominanceMode backwardDominanceMode;
         double halfwayTime = Double.NaN;
+        double forwardHalfwayBoundary = Double.NaN;
+        double backwardHalfwayBoundary = Double.NaN;
+        long forwardHalfwayUpdates;
+        long backwardHalfwayUpdates;
+        long forwardDirectionSelections;
+        long backwardDirectionSelections;
+        long directionSelectionTies;
+        int maxForwardPendingLabels;
+        int maxBackwardPendingLabels;
         long forwardBoundaryLabelsAccepted;
         long backwardBoundaryLabelsAccepted;
         long forwardMergeCandidates;
@@ -307,6 +346,9 @@ public class BidirectionalLabelingSolver {
         int startDepot = instance.getStartDepotIndex();
         int endDepot = instance.getEndDepotIndex();
         final PricingStrategy strategy = pricingStrategy;
+        if (usesDynamicHalfway(strategy)) {
+            return solveDynamicPricing(strategy);
+        }
         final Label.DominanceMode forwardDominanceMode =
                 forwardDominanceMode(strategy);
         final Label.DominanceMode backwardDominanceMode =
@@ -321,7 +363,11 @@ public class BidirectionalLabelingSolver {
         final boolean staticHalfway = usesStaticHalfway(strategy);
         final double halfway = (instance.getNode(startDepot).getReadyTime()
                 + instance.getNode(endDepot).getDueTime()) / 2.0;
-        if (staticHalfway) stats.halfwayTime = halfway;
+        if (staticHalfway) {
+            stats.halfwayTime = halfway;
+            stats.forwardHalfwayBoundary = halfway;
+            stats.backwardHalfwayBoundary = halfway;
+        }
 
         // Safeguards so pricing always terminates even on very large instances
         // (the unoptimised labelling can otherwise explode combinatorially).
@@ -464,27 +510,238 @@ public class BidirectionalLabelingSolver {
         }
         stats.backwardTimeMs = System.currentTimeMillis() - bwdStart;
 
-        // ---- Merge ----
-        // The naive merge compares every forward label at a node with every
-        // backward label at the same node (O(F*B)), which is prohibitive once
-        // the label sets grow (e.g. lc101 with tens of thousands of labels).
-        // We exploit the fact that two labels can only be compatible if their
-        // `open` request sets are complementary at the merge vertex (see
-        // openRequestsCompatible).  Indexing the backward labels by their
-        // `open` set turns the inner scan into a direct lookup, so only
-        // genuinely candidate pairs are ever compared.  This is an exact
-        // equivalence: every compatible pair necessarily shares the required
-        // `open` set, so no feasible merged route is missed.
+        return finishPricing(fwdByNode, bwdByNode, stats, triggeredLimits,
+                strategy, halfway, endDepot);
+    }
+
+    /**
+     * Tilk et al. (2017) Algorithm 1 for the PDPTW time resource.  The two
+     * label queues are processed in opposite monotone orders and the next
+     * direction is selected from the number of currently unprocessed active
+     * labels.  Boundary labels remain in the node buckets and are polled, but
+     * are not extended once they violate the current one-sided bound.
+     */
+    private PricingResult solveDynamicPricing(PricingStrategy strategy) {
+        final ResourceExtensionFunction r = ref;
+        final int startDepot = instance.getStartDepotIndex();
+        final int endDepot = instance.getEndDepotIndex();
+        final Label.DominanceMode forwardMode = forwardDominanceMode(strategy);
+        final Label.DominanceMode backwardMode = backwardDominanceMode(strategy);
+        final MutablePricingStats stats = new MutablePricingStats();
+        stats.pricingStrategy = strategy;
+        stats.forwardDominanceMode = forwardMode;
+        stats.backwardDominanceMode = backwardMode;
+        final EnumSet<PricingTermination> triggeredLimits =
+                EnumSet.noneOf(PricingTermination.class);
+
+        final long labelStart = System.currentTimeMillis();
+        final long timeLimitMs = Long.getLong("pdp.pricing.timeLimitMs", 20000);
+        final int maxLabels = Integer.getInteger("pdp.pricing.maxLabels", 200000);
+
+        final List<Label> forwardLabels = new ArrayList<>();
+        final Map<Integer, List<Label>> fwdByNode = new HashMap<>();
+        final List<Label> backwardLabels = new ArrayList<>();
+        final Map<Integer, List<Label>> bwdByNode = new HashMap<>();
+
+        final Label fStart = new Label(true, startDepot, 0.0,
+                Math.max(0.0, instance.getNode(startDepot).getReadyTime()),
+                0.0, new BitSet(), new BitSet(),
+                ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
+                new int[cuts.size()], Collections.singletonList(startDepot));
+        final Label bStart = new Label(false, endDepot, 0.0,
+                instance.getNode(endDepot).getDueTime(), 0.0,
+                new BitSet(), new BitSet(),
+                ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
+                new int[cuts.size()], Collections.singletonList(endDepot));
+        addForward(forwardLabels, fwdByNode, fStart, forwardMode, stats);
+        addBackward(backwardLabels, bwdByNode, bStart, backwardMode, stats);
+
+        final PriorityQueue<Label> fQueue = new PriorityQueue<>(
+                Comparator.comparingDouble(Label::getTime));
+        final PriorityQueue<Label> bQueue = new PriorityQueue<>(
+                Comparator.comparingDouble(Label::getTime).reversed());
+        fQueue.add(fStart);
+        bQueue.add(bStart);
+
+        double forwardBound = bStart.getTime();
+        double backwardBound = fStart.getTime();
+        stats.forwardHalfwayBoundary = forwardBound;
+        stats.backwardHalfwayBoundary = backwardBound;
+
+        long forwardNanos = 0L;
+        long backwardNanos = 0L;
+        while (true) {
+            stats.forwardInactiveLabelsSkipped += purgeInactive(fQueue);
+            stats.backwardInactiveLabelsSkipped += purgeInactive(bQueue);
+            int forwardPending = fQueue.size();
+            int backwardPending = bQueue.size();
+            stats.maxForwardPendingLabels = Math.max(stats.maxForwardPendingLabels, forwardPending);
+            stats.maxBackwardPendingLabels = Math.max(stats.maxBackwardPendingLabels, backwardPending);
+            if (forwardPending == 0 && backwardPending == 0) break;
+            if (Thread.currentThread().isInterrupted()) {
+                triggeredLimits.add(PricingTermination.INTERRUPTED);
+                break;
+            }
+
+            final boolean chooseForward = backwardPending == 0
+                    || (forwardPending > 0 && forwardPending <= backwardPending);
+            if (forwardPending > 0 && backwardPending > 0
+                    && forwardPending == backwardPending) {
+                stats.directionSelectionTies++;
+            }
+
+            if (timeLimitMs >= 0
+                    && System.currentTimeMillis() - labelStart > timeLimitMs) {
+                triggeredLimits.add(chooseForward
+                        ? PricingTermination.FORWARD_TIME_LIMIT
+                        : PricingTermination.BACKWARD_TIME_LIMIT);
+                break;
+            }
+
+            if (chooseForward) {
+                stats.forwardDirectionSelections++;
+                if (maxLabels > 0 && forwardLabels.size() >= maxLabels) {
+                    triggeredLimits.add(PricingTermination.FORWARD_LABEL_LIMIT);
+                    break;
+                }
+                Label lab = fQueue.poll();
+                if (lab == null || !lab.isActive()) continue;
+                stats.forwardLabelsProcessed++;
+                long stepStart = System.nanoTime();
+                boolean withinBound = lab.getTime() <= forwardBound + HALFWAY_EPS;
+                if (withinBound) {
+                    stats.maxForwardExpandedTime = Math.max(
+                            stats.maxForwardExpandedTime, lab.getTime());
+                    if (lab.getCurrentNode() != endDepot) {
+                        if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()
+                                && !isArcForbidden(lab.getCurrentNode(), endDepot)) {
+                            Label closed = r.extendForward(lab, endDepot);
+                            if (closed != null && addForward(forwardLabels, fwdByNode,
+                                    closed, forwardMode, stats)) {
+                                fQueue.add(closed);
+                            }
+                        }
+                        for (int requestId = 0; requestId < instance.getNumRequests(); requestId++) {
+                            if (!lab.getOpen().get(requestId)
+                                    && !lab.getCompleted().get(requestId)) {
+                                int pickup = instance.getPickupIndex(requestId);
+                                if (!isArcForbidden(lab.getCurrentNode(), pickup)) {
+                                    Label next = r.extendForward(lab, pickup);
+                                    if (next != null && addForward(forwardLabels, fwdByNode,
+                                            next, forwardMode, stats)) {
+                                        fQueue.add(next);
+                                    }
+                                }
+                            }
+                            if (lab.getOpen().get(requestId)) {
+                                int delivery = instance.getDeliveryIndex(requestId);
+                                if (!isArcForbidden(lab.getCurrentNode(), delivery)) {
+                                    Label next = r.extendForward(lab, delivery);
+                                    if (next != null && addForward(forwardLabels, fwdByNode,
+                                            next, forwardMode, stats)) {
+                                        fQueue.add(next);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    stats.forwardBoundaryLabelsAccepted++;
+                }
+                double nextBackwardBound = Math.max(backwardBound,
+                        Math.min(lab.getTime(), forwardBound));
+                if (nextBackwardBound > backwardBound + HALFWAY_EPS) {
+                    stats.forwardHalfwayUpdates++;
+                }
+                backwardBound = nextBackwardBound;
+                forwardNanos += System.nanoTime() - stepStart;
+            } else {
+                stats.backwardDirectionSelections++;
+                if (maxLabels > 0 && backwardLabels.size() >= maxLabels) {
+                    triggeredLimits.add(PricingTermination.BACKWARD_LABEL_LIMIT);
+                    break;
+                }
+                Label lab = bQueue.poll();
+                if (lab == null || !lab.isActive()) continue;
+                stats.backwardLabelsProcessed++;
+                long stepStart = System.nanoTime();
+                boolean withinBound = lab.getTime() > backwardBound + HALFWAY_EPS;
+                if (withinBound) {
+                    stats.minBackwardExpandedLatestTime = Math.min(
+                            stats.minBackwardExpandedLatestTime, lab.getTime());
+                    if (lab.getCurrentNode() != startDepot) {
+                        if (lab.getOpen().isEmpty() && !lab.getCompleted().isEmpty()
+                                && !isArcForbidden(startDepot, lab.getCurrentNode())) {
+                            Label closed = r.extendBackward(lab, startDepot);
+                            if (closed != null && addBackward(backwardLabels, bwdByNode,
+                                    closed, backwardMode, stats)) {
+                                bQueue.add(closed);
+                            }
+                        }
+                        for (int requestId = 0; requestId < instance.getNumRequests(); requestId++) {
+                            if (!lab.getOpen().get(requestId)
+                                    && !lab.getCompleted().get(requestId)) {
+                                int delivery = instance.getDeliveryIndex(requestId);
+                                if (!isArcForbidden(delivery, lab.getCurrentNode())) {
+                                    Label next = r.extendBackward(lab, delivery);
+                                    if (next != null && addBackward(backwardLabels, bwdByNode,
+                                            next, backwardMode, stats)) {
+                                        bQueue.add(next);
+                                    }
+                                }
+                            }
+                            if (lab.getOpen().get(requestId)) {
+                                int pickup = instance.getPickupIndex(requestId);
+                                if (!isArcForbidden(pickup, lab.getCurrentNode())) {
+                                    Label next = r.extendBackward(lab, pickup);
+                                    if (next != null && addBackward(backwardLabels, bwdByNode,
+                                            next, backwardMode, stats)) {
+                                        bQueue.add(next);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    stats.backwardBoundaryLabelsAccepted++;
+                }
+                double nextForwardBound = Math.min(forwardBound,
+                        Math.max(lab.getTime(), backwardBound));
+                if (nextForwardBound < forwardBound - HALFWAY_EPS) {
+                    stats.backwardHalfwayUpdates++;
+                }
+                forwardBound = nextForwardBound;
+                backwardNanos += System.nanoTime() - stepStart;
+            }
+        }
+
+        stats.forwardTimeMs = forwardNanos / 1_000_000L;
+        stats.backwardTimeMs = backwardNanos / 1_000_000L;
+        stats.forwardHalfwayBoundary = forwardBound;
+        stats.backwardHalfwayBoundary = backwardBound;
+        stats.halfwayTime = 0.5 * (forwardBound + backwardBound);
+        if (forwardBound < backwardBound - 1e-7) {
+            triggeredLimits.add(PricingTermination.NUMERICAL_ERROR);
+        }
+        return finishPricing(fwdByNode, bwdByNode, stats, triggeredLimits,
+                strategy, stats.halfwayTime, endDepot);
+    }
+
+    private static int purgeInactive(PriorityQueue<Label> queue) {
+        int before = queue.size();
+        queue.removeIf(label -> !label.isActive());
+        return before - queue.size();
+    }
+
+    private PricingResult finishPricing(Map<Integer, List<Label>> fwdByNode,
+                                        Map<Integer, List<Label>> bwdByNode,
+                                        MutablePricingStats stats,
+                                        EnumSet<PricingTermination> triggeredLimits,
+                                        PricingStrategy strategy,
+                                        double halfway,
+                                        int endDepot) {
         List<PricingRoute> routes = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        // Merge guard: the pairwise comparison below has no built-in termination
-        // bound and can explode (O(F*B) over compatible pairs) once the label
-        // sets grow on large instances, making a single pricing call run for
-        // minutes and the whole column-generation loop hang.  Cap it by
-        // wall-clock and by total pair count so pricing always returns within a
-        // predictable budget.  Bailing out early only means fewer (still valid,
-        // negative-reduced-cost) columns are returned -- a sound column-generation
-        // step, at the cost of possibly slower RMP convergence on dense instances.
         final long mergeStart = System.currentTimeMillis();
         final long MERGE_TIME_LIMIT = Long.getLong("pdp.pricing.mergeTimeLimitMs", 8000);
         final long MAX_MERGE_PAIRS = Long.getLong("pdp.pricing.maxMergePairs", 30_000_000L);
@@ -569,12 +826,18 @@ public class BidirectionalLabelingSolver {
                 || strategy == PricingStrategy.BIDIRECTIONAL_STATIC_SW;
     }
 
+    private static boolean usesDynamicHalfway(PricingStrategy strategy) {
+        return strategy == PricingStrategy.BIDIRECTIONAL_DYNAMIC
+                || strategy == PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW;
+    }
+
     private static Label.DominanceMode forwardDominanceMode(PricingStrategy strategy) {
         return Label.DominanceMode.STRONG;
     }
 
     private static Label.DominanceMode backwardDominanceMode(PricingStrategy strategy) {
         return strategy == PricingStrategy.BIDIRECTIONAL_STATIC_SW
+                || strategy == PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW
                 ? Label.DominanceMode.WEAK : Label.DominanceMode.STRONG;
     }
 
@@ -584,6 +847,7 @@ public class BidirectionalLabelingSolver {
             case BACKWARD_ONLY -> false;
             case BIDIRECTIONAL_STATIC, BIDIRECTIONAL_STATIC_SW ->
                     label.getTime() <= halfway + HALFWAY_EPS;
+            case BIDIRECTIONAL_DYNAMIC, BIDIRECTIONAL_DYNAMIC_SW -> true;
             case BIDIRECTIONAL_FULL, FORWARD_ONLY -> true;
         };
     }
@@ -594,6 +858,7 @@ public class BidirectionalLabelingSolver {
             case FORWARD_ONLY -> false;
             case BIDIRECTIONAL_STATIC, BIDIRECTIONAL_STATIC_SW ->
                     label.getTime() > halfway + HALFWAY_EPS;
+            case BIDIRECTIONAL_DYNAMIC, BIDIRECTIONAL_DYNAMIC_SW -> true;
             case BIDIRECTIONAL_FULL, BACKWARD_ONLY -> true;
         };
     }
@@ -604,6 +869,9 @@ public class BidirectionalLabelingSolver {
             case FORWARD_ONLY -> label.getCurrentNode() == endDepot;
             case BACKWARD_ONLY -> label.getCurrentNode() == instance.getStartDepotIndex();
             case BIDIRECTIONAL_STATIC, BIDIRECTIONAL_STATIC_SW ->
+                    label.getCurrentNode() == endDepot
+                    || label.getTime() > halfway + HALFWAY_EPS;
+            case BIDIRECTIONAL_DYNAMIC, BIDIRECTIONAL_DYNAMIC_SW ->
                     label.getCurrentNode() == endDepot
                     || label.getTime() > halfway + HALFWAY_EPS;
             case BIDIRECTIONAL_FULL -> true;

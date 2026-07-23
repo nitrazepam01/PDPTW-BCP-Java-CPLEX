@@ -23,7 +23,8 @@ import java.util.*;
  *     --nocuts       Disable Subset-Row cuts
  *     --nong         Disable NG-route relaxation
  *     --ngk=<int>    NG-set size (default: 6)
- *     --pricing=<full|static|static-sw|forward|backward>  Pricing strategy (default: static)
+ *     --pricing=<full|static|static-sw|dynamic|dynamic-sw|forward|backward>
+ *                    Pricing strategy (default: static)
  *     --nodes=<int>  Max B&B nodes (default: 100)
  *     --time=<sec>   Time limit in seconds (default: 300)
  */
@@ -63,13 +64,18 @@ public class Main {
                                     "pdp.pricing.strategy", "BIDIRECTIONAL_STATIC");
                             case "static-sw" -> System.setProperty(
                                     "pdp.pricing.strategy", "BIDIRECTIONAL_STATIC_SW");
+                            case "dynamic" -> System.setProperty(
+                                    "pdp.pricing.strategy", "BIDIRECTIONAL_DYNAMIC");
+                            case "dynamic-sw" -> System.setProperty(
+                                    "pdp.pricing.strategy", "BIDIRECTIONAL_DYNAMIC_SW");
                             case "forward" -> System.setProperty(
                                     "pdp.pricing.strategy", "FORWARD_ONLY");
                             case "backward" -> System.setProperty(
                                     "pdp.pricing.strategy", "BACKWARD_ONLY");
                             default -> throw new IllegalArgumentException(
                                     "Unsupported pricing strategy: " + mode
-                                            + " (expected full, static, static-sw, forward or backward)");
+                                            + " (expected full, static, static-sw, dynamic, dynamic-sw, "
+                                            + "forward or backward)");
                         }
                     } else if (arg.startsWith("--nodes=")) {
                         maxBranchNodes = Integer.parseInt(arg.substring(8));

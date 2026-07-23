@@ -37,6 +37,8 @@ public class Verify {
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL,
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC,
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW,
+            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC,
+            BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW,
             BidirectionalLabelingSolver.PricingStrategy.FORWARD_ONLY,
             BidirectionalLabelingSolver.PricingStrategy.BACKWARD_ONLY
     };
@@ -96,6 +98,7 @@ public class Verify {
             failures += checkSubsetRowCutContract();
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
+            failures += checkDynamicHalfwayCases();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
@@ -263,6 +266,70 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] SR cut contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkDynamicHalfwayCases() {
+        PDPTWInstance instance = buildTightFourRequestInstance();
+        List<String> violations = new ArrayList<>();
+        long directionSelections = 0;
+        long ties = 0;
+        long boundaryUpdates = 0;
+        long boundaryLabels = 0;
+        Map<String, String> oldProperties = setUnlimitedTinyPricingProperties();
+        try {
+            for (BidirectionalLabelingSolver.PricingStrategy strategy : new BidirectionalLabelingSolver.PricingStrategy[]{
+                    BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC,
+                    BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW}) {
+                BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+                pricing.setPricingStrategy(strategy);
+                pricing.setCuts(Collections.emptyList());
+                pricing.setBranchingRules(Collections.emptyList());
+                for (int caseId = 0; caseId < TINY_DUAL_CASES_PER_INSTANCE; caseId++) {
+                    pricing.setDualPrices(fixedRequestDuals(instance.getNumRequests(), caseId),
+                            -2.0 * (caseId % 4));
+                    BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+                    BidirectionalLabelingSolver.PricingStats stats = result.getStats();
+                    double lower = instance.getStartDepot().getReadyTime();
+                    double upper = instance.getEndDepot().getDueTime();
+                    if (!result.isExhaustive()
+                            || stats.getForwardHalfwayBoundary()
+                                < stats.getBackwardHalfwayBoundary() - TINY_TOL
+                            || stats.getHalfwayTime()
+                                < stats.getBackwardHalfwayBoundary() - TINY_TOL
+                            || stats.getHalfwayTime()
+                                > stats.getForwardHalfwayBoundary() + TINY_TOL
+                            || stats.getHalfwayTime() < lower - TINY_TOL
+                            || stats.getHalfwayTime() > upper + TINY_TOL) {
+                        violations.add(String.format(Locale.ROOT,
+                                "%s case=%d final boundary/H contract HF=%.6f HB=%.6f H=%.6f",
+                                strategy, caseId, stats.getForwardHalfwayBoundary(),
+                                stats.getBackwardHalfwayBoundary(), stats.getHalfwayTime()));
+                    }
+                    directionSelections += stats.getForwardDirectionSelections()
+                            + stats.getBackwardDirectionSelections();
+                    ties += stats.getDirectionSelectionTies();
+                    boundaryUpdates += stats.getForwardHalfwayUpdates()
+                            + stats.getBackwardHalfwayUpdates();
+                    boundaryLabels += stats.getForwardBoundaryLabelsAccepted()
+                            + stats.getBackwardBoundaryLabelsAccepted();
+                }
+            }
+        } finally {
+            restoreProperties(oldProperties);
+        }
+        if (directionSelections == 0) violations.add("no dynamic direction selections");
+        if (ties == 0) violations.add("no forward tie selection observed");
+        if (boundaryUpdates == 0) violations.add("no H_F/H_B updates observed");
+        if (violations.isEmpty()) {
+            System.out.printf("[OK] dynamic half-way contract: directions=%d ties=%d "
+                    + "boundaryUpdates=%d retainedBoundaryLabels=%d%n",
+                    directionSelections, ties, boundaryUpdates, boundaryLabels);
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] dynamic half-way contract: " + violation);
         }
         return violations.size();
     }
@@ -548,6 +615,10 @@ public class Verify {
                         == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC
                         || strategy
                         == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW;
+                boolean dynamicHalfway = strategy
+                        == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC
+                        || strategy
+                        == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW;
                 if (staticHalfway) {
                     staticForwardBoundaryLabels += stats.getForwardBoundaryLabelsAccepted();
                     staticBackwardBoundaryLabels += stats.getBackwardBoundaryLabelsAccepted();
@@ -564,6 +635,24 @@ public class Verify {
                                 stats.getMinBackwardExpandedLatestTime());
                         caseFailures++;
                     }
+                } else if (dynamicHalfway) {
+                    double startBound = instance.getStartDepot().getReadyTime();
+                    double endBound = instance.getEndDepot().getDueTime();
+                    if (!Double.isFinite(stats.getHalfwayTime())
+                            || !Double.isFinite(stats.getForwardHalfwayBoundary())
+                            || !Double.isFinite(stats.getBackwardHalfwayBoundary())
+                            || stats.getForwardHalfwayBoundary()
+                                < stats.getBackwardHalfwayBoundary() - TINY_TOL
+                            || stats.getHalfwayTime() < startBound - TINY_TOL
+                            || stats.getHalfwayTime() > endBound + TINY_TOL
+                            || stats.getForwardDirectionSelections()
+                                + stats.getBackwardDirectionSelections() == 0) {
+                        System.out.printf("[FAIL] %s dynamic boundary stats H=%.12f HF=%.12f HB=%.12f%n",
+                                context, stats.getHalfwayTime(),
+                                stats.getForwardHalfwayBoundary(),
+                                stats.getBackwardHalfwayBoundary());
+                        caseFailures++;
+                    }
                 } else if (Double.isFinite(stats.getHalfwayTime())
                         || stats.getForwardBoundaryLabelsAccepted() != 0
                         || stats.getBackwardBoundaryLabelsAccepted() != 0) {
@@ -573,6 +662,8 @@ public class Verify {
                 }
                 Label.DominanceMode expectedBackwardDominance = strategy
                         == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC_SW
+                        || strategy
+                        == BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW
                         ? Label.DominanceMode.WEAK : Label.DominanceMode.STRONG;
                 if (stats.getForwardDominanceMode() != Label.DominanceMode.STRONG
                         || stats.getBackwardDominanceMode() != expectedBackwardDominance) {
@@ -1143,6 +1234,7 @@ public class Verify {
                     pricing.getStats().getBackwardLabelsCreated(),
                     pricing.getStats().getMergePairsChecked());
             System.out.printf("  Pricing strategy: %s, dominance=%s/%s, halfway=%s, "
+                            + "bounds=%s..%s, updates=%d/%d, directions=%d/%d, ties=%d, "
                             + "boundaryAccepted=%d/%d, "
                             + "forwardMergeCandidates=%d%n",
                     pricing.getStats().getPricingStrategy(),
@@ -1151,6 +1243,17 @@ public class Verify {
                     Double.isFinite(pricing.getStats().getHalfwayTime())
                             ? String.format("%.3f", pricing.getStats().getHalfwayTime())
                             : "n/a",
+                    Double.isFinite(pricing.getStats().getBackwardHalfwayBoundary())
+                            ? String.format("%.3f", pricing.getStats().getBackwardHalfwayBoundary())
+                            : "n/a",
+                    Double.isFinite(pricing.getStats().getForwardHalfwayBoundary())
+                            ? String.format("%.3f", pricing.getStats().getForwardHalfwayBoundary())
+                            : "n/a",
+                    pricing.getStats().getForwardHalfwayUpdates(),
+                    pricing.getStats().getBackwardHalfwayUpdates(),
+                    pricing.getStats().getForwardDirectionSelections(),
+                    pricing.getStats().getBackwardDirectionSelections(),
+                    pricing.getStats().getDirectionSelectionTies(),
                     pricing.getStats().getForwardBoundaryLabelsAccepted(),
                     pricing.getStats().getBackwardBoundaryLabelsAccepted(),
                     pricing.getStats().getForwardMergeCandidates());
