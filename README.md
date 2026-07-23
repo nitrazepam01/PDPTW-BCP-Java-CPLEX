@@ -35,8 +35,9 @@
    与 static half-way 的 `SS`/`SW` 策略已完成交叉验证；dynamic `SS`/`SW` 也已在同一
    solver 中实现并通过 336 次 tiny pricing 回归。
 2. static half-way 和 dynamic half-way 已接入；dynamic 使用 Tilk et al. (2017) 的
-   queue/bound 更新规则。当前 immediate dominance 的触发时机与论文批量 dominance
-   统计不同，因此动态标签数只能作为当前实现的工程基线，不能直接当作论文实验复现。
+   queue/bound 更新规则。最终 merge 的中点过滤已完成单调边界审计和专项路线 oracle；
+   当前 immediate dominance 的触发时机与论文批量 dominance 统计不同，因此动态标签数
+   只能作为当前实现的工程基线，不能直接当作论文实验复现。
 3. 无 NG、所有活动行均已进入定价且三类人工质量为零时，完整 elementary pricing 可给出
    容差修正下界；`AA30_12` 的 no-cuts 和 60 条 SR cuts 两种 B&P 根节点都已闭合。
    NG 与尚未覆盖的 row family 仍不能升级为论文级 LP/BCP 证书。
@@ -345,8 +346,8 @@ flowchart TD
 - “找到 incumbent 就 optimal”：已改为 `TreeStatus`、open-node、剪枝计数和全局下界
   门控；只有完整树关闭且节点 bound 合法才报告 `OPTIMAL`。
 
-当前仍未完成的是：未知 row family 的 exact gate、更大实例上的非整数树级回归、dynamic
-half-way 最终边界专项审计、SR tailored dominance，以及论文级节点/策略/cut-family 统计。
+当前仍未完成的是：未知 row family 的 exact gate、更大实例上的非整数树级回归、
+SR tailored dominance，以及论文级节点/策略/cut-family 统计。
 root-fractional 小树的具体证据以第 17.8 和 17.10 为准。
 
 ## 5. 当前模块的真实实现状态
@@ -666,7 +667,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | strong/weak dominance | strong 为 completed/open 子集；weak 为 completed 子集、open 相等 | 已实现 | `Label.dominates` | dominance 合同与 exhaustive pricing |
 | bounded bidirectional labeling | static/dynamic SS/SW 已实现，FULL/单向作为基线 | 基础实现完成 | `BidirectionalLabelingSolver` | 336 次 tiny pricing + n=12 对照 |
 | static half-way | `h=(a0+b_end)/2`，跨界标签保留不扩展 | 已实现 SS/SW | `BidirectionalLabelingSolver`, `Verify` | 两策略均通过等号、pickup/delivery merge、early end 测试 |
-| dynamic half-way | `BIDIRECTIONAL_DYNAMIC` / `_SW` 已实现 | 结果一致，统计口径仍待论文级复现 | `BidirectionalLabelingSolver`, `SolverConfig` | 336 次 tiny pricing、动态边界合同、AA30_12 对照 |
+| dynamic half-way | `BIDIRECTIONAL_DYNAMIC` / `_SW` 已实现 | 最终中点 merge 已完成单调边界审计；统计口径仍待论文级复现 | `BidirectionalLabelingSolver`, `SolverConfig`, `Verify` | 336 次 tiny pricing、动态边界合同、唯一负 RC 非仓库 merge 证书、AA30_12 对照 |
 | merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 48 组 dual x 7 策略 exhaustive test |
 | merge reduced cost (5) | 请求、SR 和 robust repair 修正已实现 | 基本一致 | `mergeCorrection` | 701 条基线路线 + robust contract direct audit |
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
@@ -2119,7 +2120,6 @@ rounded-capacity、2-path、paper-compatible branching 和代表性 cut-aware ch
 当前优先任务转为关闭仍会影响论文结论的广度和统计缺口：
 
 ```text
-P0: dynamic half-way final merge boundary 专项 oracle
 P0/P1: 带 active cuts 的多层 SET_OUTFLOW 与更大 fractional tree exact-node certificate
 P1: SR tailored dominance，只有 route-set/min-RC 等价后才能默认启用
 P1: strategy/node/cut-family/termination 的论文式累计统计
@@ -2340,6 +2340,7 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 |---|---|---|---|
 | 基础 RMP/CG | 严格词典序 Phase-I/II、显式 status/modelVersion/三类 artificial 门控 | build、tiny CG/Phase-I certificate | 所有大实例都 exact |
 | 七种 pricing | FULL、STATIC-SS/SW、DYNAMIC-SS/SW、FORWARD、BACKWARD | 48 dual x 7 strategies = 336 runs, 0 failures | 论文完整 workload 统计 |
+| dynamic final merge | 最终 `H=(H_F+H_B)/2` 用于论文 forward-candidate test | 单调边界证明 + 3-route 专项 oracle；唯一负 RC 路线只能在 `H=15` 后的 delivery 合并 | 任意规模的性能统计 |
 | DTI/PTI | forward/backward repair 和 merge correction | tiny direct RC audit | 未覆盖所有未知 row family |
 | SR | l=2、三请求、cap=60、parity/merge | SR contract | tailored dominance 已完成 |
 | robust row | directed coefficient、GE/LE、Phase-I、dual propagation | robust row contract | branching row 已完成 |
@@ -2408,11 +2409,20 @@ incumbent 已独立 RouteChecker 复核、所有被剪枝节点都有合法 boun
 
 #### 3. dynamic half-way 语义审计
 
-当前 dynamic solver 已有 H_F/H_B 边界统计和 tiny boundary contract，但 finishPricing
-仍需审计：不能只用最终 (H_F + H_B) / 2 过滤所有 merge candidates。论文语义要求
-forward label 在自己的 H_F 之前、backward label 在自己的 H_B 之后结束，并保证兼容
-pair 不被错误丢弃。下一步先写一个保存每个 label crossing boundary 的 tiny case，再修改
-BidirectionalLabelingSolver，不要先做性能优化。
+该项已完成，不需要保存历史 boundary label 身份，也不需要修改 merge 集合。动态循环中
+`H_F` 单调不增、`H_B` 单调不减：任一被停止的 forward label 满足
+`t_f > H_F(at stop) >= H_F(final) >= H`；任一被停止的 backward label 满足
+`t_b <= H_B(at stop) <= H_B(final) <= H`。因此最终取任意
+`H in [H_B(final), H_F(final)]`，包括当前中点，都不会把历史 forward boundary label 从
+论文 pp.524 的 `end depot or t_f > H` candidate test 中删掉；所有 backward labels 仍按论文
+要求参与同顶点兼容检查。被 dominance 淘汰的标签由论文 Proposition 2 的替代路径论证覆盖，
+无需保留失活快照。
+
+`Verify.checkDynamicHalfwayFinalMergeCertificate()` 进一步构造 3 条可行路线，其中唯一负
+约化成本路线为 `[0,1,2,3,4,5]`、`rc=-0.1`，最后 delivery 时间 16 且最终 `H=15`，forward
+不能把该标签扩展到终点，只能依赖非仓库 merge。DYNAMIC-SS/SW 均穷尽返回该唯一路线，
+并观察到双侧 boundary labels、方向切换和实际 merge pairs。生产算法保持不变，仅补充上述
+不变量注释和回归证书。
 
 #### 4. SR tailored dominance
 
@@ -2696,6 +2706,7 @@ src/main/java/pdp/Verify.java
 |---|---|---|
 | 项目可编译 | `cmd /c .\\build.bat` 返回 `Build done.` | Java 源码和已有依赖在当前环境可编译 |
 | 7 种 pricing tiny 等价 | `cmd /c .\\verify.bat --tiny-oracle` | 48 个 dual case、7 种策略、336 次运行、0 failure |
+| dynamic final merge | 同一 tiny oracle 的 `dynamic final-merge certificate` | 3-route oracle；唯一负 RC 路线 `rc=-0.1`，最终 `H=15`、末 delivery=16，DYNAMIC-SS/SW 只能经非仓库 merge 找到 |
 | fallback LP 后端 | `java -cp target\\classes pdp.Verify --tiny-oracle` 与 `--tiny-bp` | 不加载 CPLEX jar 时，同一 Phase-I/active-row/tree suite 均通过 |
 | SR/robust/2-path 接线 | 同一 tiny oracle 的 contract 行 | 行系数、sense、dual sign、Phase-I、DTI/PTI、merge repair 的小规模不变量成立 |
 | branching row 接线 | tiny oracle 的 `branching row contract` 与 `branching CG contract` | vehicle/SET_OUTFLOW 的 floor/ceil、逐弧出流系数和 additive branch dual 成立 |
@@ -2920,9 +2931,8 @@ README.md
 当前项目已经实现了 1-10 的主体接线；第 11 项已经有 vehicle-count、active-row 和
 SET_OUTFLOW -> vehicle-count 三类 tiny tree 代表性闭环，但尚不能外推到任意 row family、
 任意规模和所有大实例节点；第 12 项仍未达到论文实验复现标准。当前最危险的剩余缺口是：
-dynamic half-way 最终边界是否在所有 merge 候选上完整、SR tailored dominance 是否按论文
-实现、未知 row family 如何逐类进入 exact gate，以及 strategy/node/cut-family 统计能否稳定
-累计到整棵树。
+SR tailored dominance 是否按论文实现、未知 row family 如何逐类进入 exact gate，以及
+strategy/node/cut-family 统计能否稳定累计到整棵树。
 
 ### 18.2 当前可声称事实
 
@@ -3179,9 +3189,9 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14 上成立，但尚未覆盖
 任意规模/row family；第 6 项的实例稳定性已具备，论文策略
 统计仍未完成。因此现阶段应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
-root-level cut-aware B&P、一个 active-row fractional child tree 和一个无 cuts 两层
-SET_OUTFLOW tree 已闭合；dynamic final boundary、SR tailored dominance、带 cuts 的更广
-树级证书与论文实验统计尚未完成。
+root-level cut-aware B&P、一个 active-row fractional child tree、一个无 cuts 两层
+SET_OUTFLOW tree 和 dynamic final-boundary 路线证书已闭合；SR tailored dominance、带 cuts
+的更广树级证书与论文实验统计尚未完成。
 
 ## 19. Codenote/优化空间（文档最终章节）
 
