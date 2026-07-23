@@ -367,7 +367,7 @@ flowchart TD
 自动回退到保守 equality。
 root-fractional 小树的具体证据以第 17.8 和 17.10 为准。
 
-## 5. 当前模块的真实实现状态
+## 5. 初始审计快照（历史，非当前 HEAD）
 
 ### 5.1 输入和数据层
 
@@ -385,7 +385,7 @@ root-fractional 小树的具体证据以第 17.8 和 17.10 为准。
 - 基于最早离开时间的基础弧可行性矩阵。
 - 容量、车辆数和最大路线时长存储。
 
-当前缺口：
+当时缺口：
 
 - `feasibleArc` 基本没有进入 pricing 扩展流程，预处理没有带来实际剪枝。
 - 输入字段数量、需求符号、配对唯一性、时间窗和容量缺少系统验证。
@@ -430,7 +430,7 @@ root-fractional 小树的具体证据以第 17.8 和 17.10 为准。
 - 新增 cuts/branch rules 后会重建已有列的系数。
 - CPLEX 返回 primal 和 dual。
 
-当前缺口：
+当时缺口：
 
 - 每次 RMP 求解都重新创建 CPLEX 模型，没有持久模型、basis warm start 或增量加列。
 - branch dual 没有单独暴露给 pricing。
@@ -2137,11 +2137,11 @@ boundary label 的更新语义以及 tie 选择完全不变。
 4. 修改后必须跑什么测试。
 5. 什么条件满足后才能进入下一阶段。
 
-## 16. 当前最优先的下一项工作
+## 16. 历史阶段优先项（已由第 18.12 节取代）
 
 Phase 0、Phase 1、Phase 2、Phase 3、Phase 4A，以及 Phase 4B 的 robust row、DTI/PTI、
 rounded-capacity、2-path、paper-compatible branching 和代表性 cut-aware child tree 已完成。
-当前优先任务转为关闭仍会影响论文结论的广度和统计缺口：
+当时优先任务转为关闭仍会影响论文结论的广度和统计缺口：
 
 ```text
 P0/P1: 默认 cut cap 下更深、多 cut 或更大 fractional tree 的 exact-node certificate
@@ -2383,11 +2383,11 @@ Ropke 2009 §6.2.2 使用的不是 `U[0,0.1]`，而是对选择节点时涉及�
 | cut-aware active rows | fixed-dual oracle + full-master/CG objective、row order、dual sign、model version + child-row snapshot 对照 | 7 strategies master；5-request preloaded-row child tree；8-request default-cap K3+C5 真实 separation/child inheritance | 默认 cap 下更深、多 cut 或更大 active-cut tree |
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
-按功能覆盖估计，核心程序约 95%-97% 已有可运行实现；按严格的完整论文
+该阶段按功能覆盖估计，核心程序约 95%-97% 已有可运行实现；按严格的完整论文
 Branch-Cut-and-Price 复现估计约 88%-91%。这个数字不应替代逐项验收表，尤其不能
 把一个 n=14 可行解当作整数最优证明。
 
-### 17.4 当前未实现项和推荐顺序
+### 17.4 历史差距账本（当前状态以第 18.12 节为准）
 
 #### 1. 论文 branching
 
@@ -2675,7 +2675,7 @@ dual 的节点升级为 `LP_OPTIMAL`。兼容构造器建立的未知 robust row
 `NOT_CERTIFIED`；Phase-I/II 都会输出阻断它的 row id/family/capability，且等价行重复加入时
 采用保守合并，结果不依赖插入顺序。n=12 with 60 SR cuts 已在根节点闭合；带预装
 SR/robust rows 的 fractional child 和默认 cap 下真实 SR separation/child inheritance
-均有代表性证书。当前树级剩余工作是默认 cap 下更深、多 cut 或更大 active-cut tree，并验证更大实例
+均有代表性证书。可选的树级证据扩展是默认 cap 下更深、多 cut 或更大 active-cut tree，并验证更大实例
 所有用于 prune 的节点都维持同一 exact gate。`openNodes`、`globalLowerBound`、
 exact/limited counters、incumbent 路线/覆盖/容量/时间窗/branch row/objective audit 已成为固定回归项。
 
@@ -2935,7 +2935,7 @@ tree 和 dynamic final-boundary route certificate 已复现；默认 cut 配置�
 ```text
 project: G:\optbp\PDPTW20260528\PDPTW20260528
 branch: codex/pdptw-paper-reproduction
-implementation checkpoint: ec78cda feat: derive RC plus instance data
+implementation checkpoint: d5ad291 fix: make RC plus provenance explicit
 paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
 forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
 paper scope: main paper PDF and papers already supplied in paper_required/ only
@@ -2989,9 +2989,10 @@ column-finding workload 不再混计，但论文全量 strategy/workload 表尚�
 dominance 已按 Jepsen Proposition 6 在 elementary 模式闭合。未知 robust row 的 exact gate
 已 fail closed：validity 与 pricing-dual capability 必须分别认证。随机化 2-path、RC/RC+
 branch-before-cuts 和显式 `>=` child priority 已分别由 `71f9c32`、`b2e9e79`、`a39046e`
-关闭。当前剩余程序缺口主要转为 RC+ 的输入派生、reverse 变换语义、默认 separation 下更广的
-多 cut fractional tree代表性证书，以及未来新增 row family 的 validity 证明。用户已明确：
-全量 benchmark 数值和 Table 2/3 runner 不作为当前程序复现完成目标。
+关闭。RC+ 输入派生和 provenance 随后由 `ec78cda`、`6f1a794`、`fd1159e`、`d5ad291`
+闭合；reverse generator 因论文未公开 demand permutation/seed 明确排除。默认 separation 下
+更广的多 cut fractional tree只属于可选代表性证据，未来新增 row family 则必须重新提供 validity
+证明。用户已明确：全量 benchmark 数值和 Table 2/3 runner 不作为当前程序复现完成目标。
 
 ### 18.2 当前可声称事实
 
@@ -3132,15 +3133,15 @@ branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
    分数时立即 vehicle branch，车辆数整数时才进入 `RCI -> 2-path -> SR` Stage B 并重解。
 6. **已关闭：随机化 2-path 协议**：`71f9c32` 已实现 `[0,0.3]`、per-customer 多 trial、固定
    seed、feasibility cache、严格 flow 边界和状态限额 fail-closed。
-7. **下一实现：RC+ 输入派生**：只扩展现有 `PDPTWInstance/Main/Verify`，不新建平行 loader；
-   验证容量、时间窗、depot、precedence、固定车辆成本和重复变换保护。reverse 只读取明确提供
-   的文件；不实现论文未公开 demand permutation/seed 的 reverse generator。
+7. **已关闭：RC+ 输入派生**：`ec78cda`/`6f1a794` 完成数据层和 paper group 接线，
+   `fd1159e`/`d5ad291` 补齐 provenance、配置和完整回归。reverse 只读取明确提供的文件；不实现
+   论文未公开 demand permutation/seed 的 reverse generator。
 8. **验证口径**：后续算法提交只跑 tiny 双后端和 1-2 个代表算例；Table 2/3 不计入当前完成度。
 
 每个 Agent 开始前必须先回答：本轮修改关闭上表哪一行、exact/heuristic 边界在哪里、
 哪个命令能证伪错误实现、会修改哪些已有文件。若回答不清楚，不得先写代码。
 
-##### 18.3.1.A 下一实现卡：RC/RC+ 两阶段节点调度
+##### 18.3.1.A 已关闭实施卡：RC/RC+ 两阶段节点调度
 
 论文一般节点顺序是 `RCI -> 2-path -> SR -> branching`，但 RC、RC+、RC reverse 和
 RC+ reverse 是明确例外：先尝试 vehicle-count branching，再分离 cuts。这个例外不能通过
@@ -3907,11 +3908,11 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 arrival-function、RC-family Stage A/Stage B、显式 `>=` DFS priority 和随机化 2-path 已在
 elementary paper profile 中闭合。第 3 项已在四类 tiny tree（含真实 SR separation/child
 inheritance 与 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14/n=16 上成立，
-但不外推为任意规模树证明。现阶段程序级剩余项是 RC+ 内存派生（含显式
-`RC_PLUS_REVERSE` 文件上的同一放宽）及其回归，以及 README 与 HEAD 的最终逐项审计。
-reverse generator 因未公开 demand permutation/seed 不属于目标。全量 strategy/workload matrix
-和 benchmark 数值不是当前完成目标；未来新增 row family 仍必须单独证明 validity 与
-pricing-dual capability。
+但不外推为任意规模树证明。RC+ 内存派生、显式 `RC_PLUS_REVERSE` 文件上的同一放宽、实际
+派生配置输出和 duration provenance 已由 `ec78cda`、`6f1a794`、`fd1159e`、`d5ad291` 闭合。
+按“程序机制复现，不计全量 benchmark”的当前口径，已无论文和已提供原文能够唯一确定、但
+源码仍未实现的已知机制。reverse generator 因未公开 demand permutation/seed 不属于目标；
+未来新增 row family 仍必须单独证明 validity 与 pricing-dual capability。
 
 ### 18.12 当前权威交接：程序级复现（2026-07-24）
 
@@ -3972,14 +3973,13 @@ b2e9e79 feat: schedule RC cuts after vehicle branching
 | `pdp/branching/BranchAndPrice.java` | node 调度、两阶段 RC 流程、分支、树证书 | limited/artificial node 保持 open；禁止伪 prune |
 | `pdp/Verify.java` | 所有内存 oracle、合同和代表性 probe | 不新建碎片化测试文件；失败必须能定位到论文不变量 |
 
-#### 18.12.4 当前与目标 paper exact 执行路径
+#### 18.12.4 当前 paper exact 执行路径
 
-当前 HEAD 已闭合固定成本以后的控制流；最前端 RC+ 派生仍是下一实现项。完成该项后的完整
-单节点流程如下：
+当前 HEAD 的完整单节点流程如下：
 
 ```text
 load instance
-  -> apply paper group: RC+ due/capacity derivation (pending) + vehicle fixed cost (current)
+  -> apply paper group: RC+ due/capacity derivation + vehicle fixed cost
   -> build initial real + artificial columns
   -> heuristic arc-reduced pricing (ignore-open dominance)
   -> unrestricted exact pricing on the same solved model version
@@ -4010,13 +4010,16 @@ heuristic pass 找不到列、只找到重复列或达到任意 heuristic 限额
 9. integer incumbent 对 binary theta、路线、覆盖、fleet、branch rows 和 objective 的复核；
 10. node/tree `PAPER_STATS v1` 和 heuristic `PAPER_HEURISTIC_STATS v2` 聚合合同；
 11. RC/RC+ 每条非空路线固定车辆成本 10000；
-12. paper profile 的 elementary、NG off、Bi-Dy-SS、arc-reduced/ignore-open/exact 配置。
+12. paper profile 的 elementary、NG off、Bi-Dy-SS、arc-reduced/ignore-open/exact 配置；
+13. RC+ 不可变派生：所有节点 due `+25`、capacity `+10`、depot-horizon duration provenance、
+    travel/feasible-arc 重建、七组 paper mapping 和实际 `SOLVER_CONFIG` 派生标记。
 
-#### 18.12.6 当前真实剩余程序项
+#### 18.12.6 当前完成边界
 
-当前唯一明确的输入派生缺口是 RC+：论文把原 RC 实例所有时间窗右端增加25，并把车辆容量
-增加10。实现必须在现有不可变实例结构中返回派生副本，保留 id、request mapping、坐标、
-ready time、service、load、车辆数和固定车辆成本，并重新计算 travel/feasible-arc 数据。
+RC+ 已在现有不可变实例结构内完成：派生副本保留 id、request mapping、坐标、ready time、
+service、load、车辆数和固定车辆成本，对所有 depot/pickup/delivery 的 due 增加25、容量增加10，
+并重建 travel/feasible-arc 数据。文件 loader 通过命名 factory 记录 max-route-duration 来自 start
+depot horizon；手工构造实例的独立 duration 即使数值碰巧等于 depot horizon 也不会被误改。
 
 reverse 不是一个可凭空完整重建的确定性程序步骤。论文除交换 pickup/delivery、使用
 `[b_end-b_i, b_end-a_i]` 时间窗外，还随机置换 request demands，但未公布 permutation/seed。
@@ -4024,21 +4027,24 @@ reverse 不是一个可凭空完整重建的确定性程序步骤。论文除交
 原 reverse 数据集。`RC_PLUS_REVERSE` 可在一个明确的 RC reverse 文件上应用 RC+ 的 due/capacity
 放宽，因为该放宽与论文 reverse 时间窗公式的右端变化一致。
 
-完成 RC+ 后仍需做一次最终审计：搜索 README 和源码中的旧“未实现”描述；确认所有 paper
-group 配置、派生标记、固定成本和 solver 输出一致；只保留无法由现有论文/文件证明的限制项。
+最终审计已确认 paper group、派生标记、固定成本、solver 控制台和 solution 首行一致。
+`reverseGroup=true` 只表示外部输入的 paper group 声明，不表示程序生成或验证了官方 reverse
+数据。源码中不存在 RC+ 相关 TODO/FIXME；历史章节里的实验表和更大树覆盖只作为可选证据或
+未来优化，不参与当前程序机制完成度。
 
-#### 18.12.7 RC+ 最小实施卡
+#### 18.12.7 RC+ 完成证书
 
-1. 在 `SolverConfig.PaperInstanceGroup` 增加 `usesRcPlusRelaxation()`；
-2. 在 `PDPTWInstance` 增加幂等的不可变派生方法，不修改 `Node`/`Request` 类结构；
-3. 对每个 depot/pickup/delivery 创建同属性新 Node，仅 due time `+25`；
-4. capacity `+10`；若现有 `maxRouteDuration` 明确等于 depot planning horizon，则同步 `+25`，
-   否则保留独立 route-duration constraint；
-5. `withVehicleFixedCost()` 必须保留派生标记，且“先 fixed cost 后 RC+”与相反顺序等价；
-6. `Main` 通过一个集中方法应用 group，禁止分散写两次 if；
-7. `SOLVER_CONFIG` 输出 `rcPlusDerived=true|false`；
-8. `Verify` 检查原实例不变、派生幂等、所有节点属性、capacity/horizon、fixed-cost 交换律、
-   RC/RC_PLUS/RC_PLUS_REVERSE group mapping 和非 RC+ 不变性。
+1. `SolverConfig.PaperInstanceGroup.usesRcPlusRelaxation()` 仅对 `RC_PLUS`、
+   `RC_PLUS_REVERSE` 返回 true；
+2. `PDPTWInstance.withRcPlusData()` 幂等并返回深拷贝节点/请求的派生实例；
+3. `createWithDepotHorizonDuration()` 显式保存 duration 来源，公共构造器保持独立 duration；
+4. `Main.applyPaperInstanceGroup()` 集中应用 RC+ 放宽和车辆固定成本；
+5. `SOLVER_CONFIG` 输出 actual `rcPlusDerived`、due/capacity extension 和 `reverseGroup`；
+6. `Verify` 覆盖 source immutability、所有节点/Request 配对、travel matrix、可行弧单调性、
+   fixed-cost 交换律、全部七组 mapping 和配置行；
+7. CPLEX/fallback tiny oracle 各420次定价零失败，双 backend tiny B&P 通过；
+8. 显式 `--paper-group=RC_PLUS` 的 `AA30_12.ll`：capacity=25、`rcPlusDerived=true`、
+   `OPTIMAL`、objective/global LB=`10405.337937053`。
 
 #### 18.12.8 每次提交的最小验证矩阵
 
@@ -4140,6 +4146,10 @@ feasibility 证书。
 24. Table 2 same-dual replay 会受到 JVM warm-up、GC 和六策略执行顺序影响。实验 runner 应固定
     strategy rotation、记录 warm-up policy 和完整环境，并保证 replay 不修改 CG 状态；否则结构化
     输出再完整也不能与论文的同一 ESPPRC 比较口径对应。
+25. RC+ 不改变坐标，因此 travel matrix 数值不变；当前派生仍通过构造器重新计算完整矩阵以保持
+    简单和可靠。若 profiling 表明确有收益，可在先消除 `getTravelTimes()` 可变数组暴露、建立
+    不可变矩阵所有权后复用 travel matrix，只重算 time-window feasible arcs。不得共享可被调用方
+    修改的二维数组，也不得因复用矩阵跳过 depot/customer due 放宽后的 arc 可行性重建。
 
 总原则：先证明节点和路线没有被错误接受或遗漏，再优化内存、队列、merge 和 RMP。任何
 会减少可搜索路线但缺少等价性证明的优化，都只能作为 heuristic 选项，不能进入 exact
