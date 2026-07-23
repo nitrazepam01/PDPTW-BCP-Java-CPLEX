@@ -100,8 +100,7 @@ public class PDPTWSolver {
             this.bestObjective = result.getObjectiveValue();
 
             // Build solution from result
-            solution = buildSolutionFromColumns(result.getColumns(), result.getObjectiveValue(),
-                    result.isOptimal());
+            solution = buildSolutionFromColumns(result);
         } else {
             // === LP Relaxation only ===
             System.out.println("--- Phase 1: Column Generation (LP Relaxation) ---");
@@ -175,8 +174,14 @@ public class PDPTWSolver {
     /**
      * Build a Solution from Branch-and-Price result columns.
      */
-    private Solution buildSolutionFromColumns(List<Column> columns, double objective,
-                                              boolean optimal) {
+    private Solution buildSolutionFromColumns(
+            BranchAndPrice.BranchAndPriceResult result) {
+        List<Column> columns = result.getColumns();
+        double objective = result.getObjectiveValue();
+        boolean optimal = result.isOptimal()
+                && result.getTreeStatus() == BranchAndPrice.TreeStatus.OPTIMAL;
+        double lowerBound = optimal && Double.isFinite(result.getGlobalLowerBound())
+                ? result.getGlobalLowerBound() : Double.NaN;
         List<Solution.PdpTour> tours = new ArrayList<>();
         for (int i = 0; i < columns.size(); i++) {
             Column col = columns.get(i);
@@ -187,17 +192,18 @@ public class PDPTWSolver {
             tours.add(new Solution.PdpTour(i, path, col.getCost(), load));
         }
 
-        long totalTime = 0; // approximate
+        double totalTime = result.getSolveTime();
 
         return new Solution(
                 instance, tours, objective, tours.size(),
-                0, columns.size(), totalTime,
+                result.getCgIterations(), result.getTotalColumns(), totalTime,
                 cutManager != null ? cutManager.getNumCuts() : 0,
                 exploredNodes,
                 optimal ? Solution.SolveStatus.BRANCH_AND_PRICE_OPTIMAL
                         : Solution.SolveStatus.INCOMPLETE_BRANCH_AND_PRICE,
-                Double.NaN,
-                Double.NaN
+                Double.isFinite(result.getCurrentRmpObjective())
+                        ? result.getCurrentRmpObjective() : Double.NaN,
+                lowerBound
         );
     }
 

@@ -2322,7 +2322,7 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | n=12 | AA30_12 exact elementary no cuts/NG baseline 421.69942981 | existing README run record | 带 cuts/NG 的 proven bound |
 | n=14 | t_AA40_14 dynamic, robust/no-robust 在 2-path 接入后均为 498.4906 | run output and route audit | 完整 BCP integer optimum |
 | branching | vehicle-count + deterministic SET_OUTFLOW rows；branch dual 已进入 pricing 并有合同测试 | `Verify` branching row contract、tiny oracle | 完整树级 exact BCP 和论文全部候选启发式 |
-| BCP tree | root/limited states propagated | source status guards | full-tree optimality |
+| BCP tree | `TreeStatus`、open-node/prune counters、global lower bound and termination reason added | root-integral B&P regression; node guards | full tree with cut-enabled exact certificates |
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
 按功能覆盖估计，核心程序约 65%-70% 已有可运行实现；按严格的完整论文
@@ -2363,17 +2363,19 @@ Gschwind 2018 §2.4 和 Ropke 2009 §6.3 的 exact branching 不是单弧 forbid
 计入、branch dual 已生效时，节点 lower bound 才能用于 prune。全树只有 open node 为空、
 incumbent 已独立 RouteChecker 复核、所有被剪枝节点都有合法 bound 时才可报告 BCP_OPTIMAL。
 
-需要补的字段和输出仍应放在 BranchAndPriceResult / CGResult，不新建日志框架：
+`BranchAndPriceResult` 已在现有类中增加以下结构化字段，不新建日志框架：
 
     openNodes
-    processedNodes
     prunedByBound
-    prunedInfeasible
-    nodeExactCount
-    nodeLimitedCount
+    prunedByInfeasibility
     globalLowerBound
-    incumbentCost
+    treeStatus
     terminationReason
+
+仍待增加的是按节点记录 `exact/limited` 计数和 cut family 统计；当前结果对象已经能区分
+`OPTIMAL`、`PRICING_LIMITED`、`TIME_LIMIT`、`NODE_LIMIT`、`INCUMBENT_HEURISTIC`、
+`INFEASIBLE` 和 `NO_INCUMBENT`。只有 `TreeStatus.OPTIMAL` 才允许上层把结果当作完整
+树关闭；根节点整数但带有未经证明的下界时，会保留 heuristic 状态。
 
 #### 3. dynamic half-way 语义审计
 
@@ -2567,6 +2569,9 @@ fidelity，应在现有 `BranchAndPrice` 内补一个有限 label-setting/route-
   这两个实例都没有创建 child，因此它们验证的是 root-integral B&P 收口，不是
   `SET_OUTFLOW` 子节点搜索；后续若要证明非根节点行为，应加入一个 root fractional 的
   tiny instance 或在 Verify 中直接构造带 branch rule 的 CG 节点。
+- `BranchAndPriceResult` 现在暴露 `TreeStatus`、`openNodes`、bound/infeasible prune、
+  `globalLowerBound` 和 `terminationReason`；这些字段用于区分完整树关闭和受限停止，
+  不改变现有 `PDPTWSolver` 的旧构造器兼容性。
 
 当前 lower-bound gate 只把“无 cuts、无 NG、且 branch rows 都能 additive pricing”的节点升级为
 `LP_OPTIMAL`。带 SR/robust cuts 的 branch node 仍然不能自动获得论文级 node certificate；
