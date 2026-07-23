@@ -351,12 +351,14 @@ public class ColumnGenerationSolver {
                                 "Exhaustive Phase-I pricing proved artificial lower bound %.9g",
                                 phaseOneLowerBound);
                     } else {
+                        String blocker = pricingCertificationBlocker();
                         status = CGStatus.PRICING_LIMITED;
                         terminationDetail = String.format(Locale.ROOT,
                                 "Phase-I residual is not proof-safe after pricing tolerance "
-                                        + "(objective=%.9g lowerBound=%.9g certified=%b)",
+                                        + "(objective=%.9g lowerBound=%.9g certified=%b "
+                                        + "blocker=%s)",
                                 master.getPhaseOneObjective(), phaseOneLowerBound,
-                                canCertifyPricing());
+                                blocker == null, blocker == null ? "NONE" : blocker);
                     }
                 } else {
                     status = CGStatus.PRICING_COMPLETE;
@@ -427,6 +429,9 @@ public class ColumnGenerationSolver {
                     * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
             status = CGStatus.LP_OPTIMAL;
             terminationDetail = "Certified elementary pricing completed within reduced-cost tolerance";
+        } else if (status == CGStatus.PRICING_COMPLETE && !canCertifyPricing()) {
+            terminationDetail = "Pricing completed but exact lower-bound certification is blocked: "
+                    + pricingCertificationBlocker();
         }
 
         int numConstraints = master.getNumConstraints();
@@ -508,9 +513,30 @@ public class ColumnGenerationSolver {
     }
 
     private boolean canCertifyPricing() {
-        return PRICING_CORRECTNESS_CERTIFIED
-                && ngManager == null
-                && branchingRules.stream().allMatch(BranchingRule::supportsPricingDual);
+        return pricingCertificationBlocker() == null;
+    }
+
+    private String pricingCertificationBlocker() {
+        if (!PRICING_CORRECTNESS_CERTIFIED) {
+            return "pricing correctness contract is not certified";
+        }
+        if (ngManager != null) {
+            return "NG-route relaxation is active";
+        }
+        for (CutManager.RobustRow row : master.getActiveRobustRows()) {
+            if (!row.supportsExactPricingCertificate()) {
+                return String.format(Locale.ROOT,
+                        "robust row id=%d family=%s pricingDual=%s validity=%s",
+                        row.getRowId(), row.getFamily(), row.getPricingDualCapability(),
+                        row.getValidityCertification());
+            }
+        }
+        for (BranchingRule rule : branchingRules) {
+            if (!rule.supportsPricingDual()) {
+                return "branching rule lacks an additive pricing dual: " + rule;
+            }
+        }
+        return null;
     }
 
     // === Query ===

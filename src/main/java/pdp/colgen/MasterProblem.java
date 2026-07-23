@@ -128,7 +128,12 @@ public class MasterProblem {
 
     public boolean addRobustRow(CutManager.RobustRow row) {
         Objects.requireNonNull(row, "row");
-        if (activeRobustRows.contains(row)) return false;
+        for (CutManager.RobustRow existing : activeRobustRows) {
+            if (existing.equals(row)) {
+                existing.mergeCertificationConservatively(row);
+                return false;
+            }
+        }
         activeRobustRows.add(row);
         rebuildCoefficients();
         markModelChanged();
@@ -140,7 +145,15 @@ public class MasterProblem {
         int added = 0;
         for (CutManager.RobustRow row : rows) {
             Objects.requireNonNull(row, "row");
-            if (!activeRobustRows.contains(row)) {
+            boolean duplicate = false;
+            for (CutManager.RobustRow existing : activeRobustRows) {
+                if (existing.equals(row)) {
+                    existing.mergeCertificationConservatively(row);
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
                 activeRobustRows.add(row);
                 added++;
             }

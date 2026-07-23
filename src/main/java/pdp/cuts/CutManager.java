@@ -71,7 +71,13 @@ public class CutManager {
 
     public void addRobustRow(RobustRow row) {
         Objects.requireNonNull(row, "row");
-        if (!robustRows.contains(row)) robustRows.add(row);
+        for (RobustRow existing : robustRows) {
+            if (existing.equals(row)) {
+                existing.mergeCertificationConservatively(row);
+                return;
+            }
+        }
+        robustRows.add(row);
     }
 
     public int addRobustRows(Collection<RobustRow> rows) {
@@ -120,8 +126,9 @@ public class CutManager {
         int remaining = maxRobustRows - robustRows.size();
         for (int i = 0; i < candidates.size() && newRows.size() < remaining; i++) {
             RobustCandidate candidate = candidates.get(i);
-            RobustRow row = new RobustRow(nextRobustRowId++, "RCI",
-                    RobustRow.Sense.GE, candidate.arcCoefficients(), candidate.rhs());
+            RobustRow row = RobustRow.certifiedArcAdditive(
+                    nextRobustRowId++, "RCI", RobustRow.Sense.GE,
+                    candidate.arcCoefficients(), candidate.rhs());
             if (!robustRows.contains(row)) {
                 robustRows.add(row);
                 newRows.add(row);
@@ -165,8 +172,9 @@ public class CutManager {
         int remaining = maxRobustRows - robustRows.size();
         for (int i = 0; i < candidates.size() && newRows.size() < remaining; i++) {
             TwoPathCandidate candidate = candidates.get(i);
-            RobustRow row = new RobustRow(nextRobustRowId++, "2PATH",
-                    RobustRow.Sense.GE, candidate.arcCoefficients(), 2.0);
+            RobustRow row = RobustRow.certifiedArcAdditive(
+                    nextRobustRowId++, "2PATH", RobustRow.Sense.GE,
+                    candidate.arcCoefficients(), 2.0);
             if (!robustRows.contains(row)) {
                 robustRows.add(row);
                 newRows.add(row);
@@ -662,29 +670,72 @@ public class CutManager {
     public static final class RobustRow {
         public enum Sense { GE, LE }
 
+        /**
+         * Declares whether this master row has an exact pricing-dual
+         * representation.  Family names are deliberately not used as a
+         * capability whitelist: any directed-arc additive row can be
+         * certified, while a future row without that structure must opt out.
+         */
+        public enum PricingDualCapability {
+            DIRECTED_ARC_ADDITIVE,
+            NOT_CERTIFIED
+        }
+
+        /** Independent evidence that the inequality is valid for the original PDPTW. */
+        public enum ValidityCertification {
+            VALID_INEQUALITY_CERTIFIED,
+            NOT_CERTIFIED
+        }
+
         private final int rowId;
         private final String family;
         private final Sense sense;
         private final Map<Long, Double> arcCoefficients;
         private final double rhs;
+        private PricingDualCapability pricingDualCapability;
+        private ValidityCertification validityCertification;
         private double omega;
 
         public RobustRow(int rowId, Map<Long, Double> arcCoefficients, double rhs) {
-            this(rowId, "ROBUST", Sense.GE, arcCoefficients, rhs);
+            this(rowId, "ROBUST", Sense.GE, arcCoefficients, rhs,
+                    PricingDualCapability.DIRECTED_ARC_ADDITIVE,
+                    ValidityCertification.NOT_CERTIFIED);
         }
 
         public RobustRow(int rowId, String family,
                          Map<Long, Double> arcCoefficients, double rhs) {
-            this(rowId, family, Sense.GE, arcCoefficients, rhs);
+            this(rowId, family, Sense.GE, arcCoefficients, rhs,
+                    PricingDualCapability.DIRECTED_ARC_ADDITIVE,
+                    ValidityCertification.NOT_CERTIFIED);
         }
 
         public RobustRow(int rowId, String family, Sense sense,
                          Map<Long, Double> arcCoefficients, double rhs) {
+            this(rowId, family, sense, arcCoefficients, rhs,
+                    PricingDualCapability.DIRECTED_ARC_ADDITIVE,
+                    ValidityCertification.NOT_CERTIFIED);
+        }
+
+        public RobustRow(int rowId, String family, Sense sense,
+                         Map<Long, Double> arcCoefficients, double rhs,
+                         PricingDualCapability pricingDualCapability) {
+            this(rowId, family, sense, arcCoefficients, rhs,
+                    pricingDualCapability, ValidityCertification.NOT_CERTIFIED);
+        }
+
+        public RobustRow(int rowId, String family, Sense sense,
+                         Map<Long, Double> arcCoefficients, double rhs,
+                         PricingDualCapability pricingDualCapability,
+                         ValidityCertification validityCertification) {
             if (arcCoefficients == null) throw new IllegalArgumentException("arcCoefficients");
             if (!Double.isFinite(rhs)) throw new IllegalArgumentException("rhs must be finite");
             this.rowId = rowId;
             this.family = family == null ? "ROBUST" : family;
             this.sense = Objects.requireNonNull(sense, "sense");
+            this.pricingDualCapability = Objects.requireNonNull(
+                    pricingDualCapability, "pricingDualCapability");
+            this.validityCertification = Objects.requireNonNull(
+                    validityCertification, "validityCertification");
             Map<Long, Double> copy = new LinkedHashMap<>();
             for (Map.Entry<Long, Double> entry : arcCoefficients.entrySet()) {
                 if (entry.getKey() == null || entry.getValue() == null
@@ -700,6 +751,14 @@ public class CutManager {
             this.omega = 0.0;
         }
 
+        public static RobustRow certifiedArcAdditive(
+                int rowId, String family, Sense sense,
+                Map<Long, Double> arcCoefficients, double rhs) {
+            return new RobustRow(rowId, family, sense, arcCoefficients, rhs,
+                    PricingDualCapability.DIRECTED_ARC_ADDITIVE,
+                    ValidityCertification.VALID_INEQUALITY_CERTIFIED);
+        }
+
         public static long arcKey(int from, int to) {
             return ((long) from << 32) ^ (to & 0xffffffffL);
         }
@@ -710,6 +769,40 @@ public class CutManager {
         public Map<Long, Double> getArcCoefficients() { return arcCoefficients; }
         public double getRhs() { return rhs; }
         public double getOmega() { return omega; }
+        public PricingDualCapability getPricingDualCapability() {
+            return pricingDualCapability;
+        }
+        public boolean supportsPricingDual() {
+            return pricingDualCapability == PricingDualCapability.DIRECTED_ARC_ADDITIVE;
+        }
+        public ValidityCertification getValidityCertification() {
+            return validityCertification;
+        }
+        public boolean isValidityCertified() {
+            return validityCertification
+                    == ValidityCertification.VALID_INEQUALITY_CERTIFIED;
+        }
+        public boolean supportsExactPricingCertificate() {
+            return supportsPricingDual() && isValidityCertified();
+        }
+
+        /**
+         * Keep one mathematical master row while retaining the least trusted
+         * certificate among equivalent sources. This prevents insertion order
+         * from upgrading an exact lower-bound claim.
+         */
+        public void mergeCertificationConservatively(RobustRow equivalent) {
+            Objects.requireNonNull(equivalent, "equivalent");
+            if (!equals(equivalent)) {
+                throw new IllegalArgumentException("rows are not mathematically equivalent");
+            }
+            if (!equivalent.supportsPricingDual()) {
+                pricingDualCapability = PricingDualCapability.NOT_CERTIFIED;
+            }
+            if (!equivalent.isValidityCertified()) {
+                validityCertification = ValidityCertification.NOT_CERTIFIED;
+            }
+        }
 
         public void setOmega(double omega) {
             if (!Double.isFinite(omega)) throw new IllegalArgumentException("omega must be finite");
@@ -752,8 +845,10 @@ public class CutManager {
 
         @Override
         public String toString() {
-            return String.format("RobustRow[%d] family=%s sense=%s arcs=%d rhs=%.4f omega=%.4f",
-                    rowId, family, sense, arcCoefficients.size(), rhs, omega);
+            return String.format("RobustRow[%d] family=%s sense=%s arcs=%d rhs=%.4f "
+                            + "omega=%.4f pricingDual=%s validity=%s",
+                    rowId, family, sense, arcCoefficients.size(), rhs, omega,
+                    pricingDualCapability, validityCertification);
         }
     }
 }
