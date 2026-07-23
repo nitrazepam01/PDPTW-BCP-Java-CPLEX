@@ -2900,6 +2900,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | build | `Build done.` | 编译通过 |
 | `--tiny-oracle` | 48 dual cases x 7 strategies = 336 pricing runs, 0 failures | 基础 pricing、SR、robust、branch、DTI/PTI、merge 小规模合同通过 |
 | cut-aware fixed dual | 4 combined cases x 7 strategies, 0 failures | SR + GE robust + LE robust + SET_OUTFLOW 组合 arithmetic contract |
+| multi-row cut-aware | 3 combined cases x 7 strategies, 0 failures | 2 overlapping SR + 4 GE/LE robust + vehicle-count + 2 SET_OUTFLOW；full baseline route-set 与 exhaustive oracle 一致，其余策略保持 exact min RC |
 | `--tiny-bp` | incumbent validator contract 0 failures；随后 15 nodes, open=0, `TreeStatus=OPTIMAL`, value `42.099751242` | root-fractional 小树真实闭合；不含 cuts；拒绝 theta>1、负值、人工列、重复覆盖等伪 incumbent |
 | n=12 no cuts/no NG | value `421.699417814`, 2 vehicles, 610 columns, 6 CG iterations, root LP integer | elementary baseline 的小实例 root 收口 |
 | n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 716 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
@@ -2923,14 +2924,14 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | Artificial columns | `ColumnGenerationSolver`, `MasterProblem` | base artificial per request；robust Phase-I artificial per robust row | 中强 | active cuts 下的 Phase-I tree-level 统计 |
 | Forward alpha=1 | `ResourceExtensionFunction` | pickup-side dual split | 强：tiny direct RC audit | 扩展到更多 cut combinations |
 | Backward alpha=0 | `ResourceExtensionFunction` | delivery-side dual split | 强：tiny direct RC audit | 补 backward load 口径专门合同 |
-| DTI/PTI repair | `ResourceExtensionFunction.rebuildArcCosts` | robust/branch arc dual 后做 potential repair | 中强：fixed dual + robust contract | 多 robust rows、多 branch rows oracle |
+| DTI/PTI repair | `ResourceExtensionFunction.rebuildArcCosts` | robust/branch arc dual 后做 potential repair | 强：fixed dual + multi-row robust/branch oracle | active-row child node 和 Phase-I 证书 |
 | Weak/strong dominance | `Label.dominates` | strong: completed subset + open subset；weak: open equality | 强：基础 oracle | SR tailored dominance 未做 |
-| SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、merge correction | 中强：SR contract | 多 SR overlapping rows + route-set oracle |
+| SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、merge correction | 强：overlapping SR multi-row oracle | SR tailored dominance 未做 |
 | Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation | 中强 | separation 是 deterministic variant |
 | Static half-way | `BidirectionalLabelingSolver` | time midpoint and merge candidate filter | 中强：tiny boundary cases | paper Table 1/2 统计 |
 | Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向并更新边界 | 中：tiny contract | 审计 final merge candidate test |
 | Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
-| Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits | 强 | cut-aware exact 证书 |
+| Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits | 强：mixed-row exact min RC | active-row master/Phase-I/tree certificate |
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 只允许 no cuts/no NG/additive branch rows | 强且保守 | P0：扩大 oracle 后再改 gate |
 | Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil | 中强 | 论文 >= branch priority/depth-first 不同 |
 | B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：`--tiny-bp` contract + n=12/n=14 | 修复 incomplete node 生命周期；增加 exact/limited/infeasible counters |
@@ -2956,17 +2957,22 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 
 ### 18.5 P0：带 cuts 的 exact certificate 路线
 
-当前不能解除 `ColumnGenerationSolver` 的 cut-aware lower-bound gate。已有的 4 组固定
-combined dual 只证明 row arithmetic 能对上 direct reduced cost，还没有覆盖足够多的
-active-row 组合、dominance 剪枝和 Phase-I 状态。下一步必须继续复用
-`Verify.checkCutAwarePricingCertificate`，按以下顺序扩展：
+当前仍不能解除 `ColumnGenerationSolver` 的 cut-aware lower-bound gate，但 fixed-dual
+pricing 证据已经显著加强。`dd9e43b` 增加 4-request multi-row oracle：两条 overlapping
+SR、4 条 GE/LE robust、vehicle-count 和两层 SET_OUTFLOW 同时活跃，3 个 dual cases
+× 7 strategies 全部通过。`BIDIRECTIONAL_FULL` 返回的 negative route set 与 independent
+exhaustive enumeration 完全一致；其他 dominance/half-way strategies 只允许省略被支配
+路线，但必须保持 exact minimum reduced cost、不能返回 oracle 外路线，并逐路线通过
+cost/direct RC audit。
 
-1. 两条或以上相互重叠的 SR rows，覆盖不同 parity 状态和 merge correction；
-2. 多条 GE/LE robust rows 同时活跃，验证 dual sign、逐弧系数和 DTI/PTI repair；
-3. vehicle-count 与多层 SET_OUTFLOW rows 同时活跃，逐条复算 route coefficient；
-4. SR、robust、branch 三类 row 混合，并包含 positive robust Phase-I artificial mass；
-5. unlimited pricing 下逐策略比较 exhaustive elementary route set、最小 direct RC、
-   termination/exhaustive flags，以及 dominance 开关前后的负 reduced-cost route set。
+下一步证据已经从“再测 row arithmetic”转移到 master 和 tree 层：
+
+1. tiny full master 在多 active rows 下与 CG objective、dual order、model/solved version 对齐；
+2. positive robust Phase-I artificial mass 和 base artificial mass 的 exact/limited/infeasible
+   分类在带 cuts 节点上闭合；
+3. root-fractional child tree 继承 active SR/robust rows 后，每个 child 都有 exact pricing
+   termination、route coefficient 和 incumbent audit；
+4. 只对证据完整的 row family 逐步放宽 lower-bound gate，不做一次性全开。
 
 只有 exact route-set oracle、row validity、artificial mass 和 RMP model-version 四项同时
 闭合，才可以为某一类 active rows 放宽 gate。放宽必须按 row family 小步提交；不能用
