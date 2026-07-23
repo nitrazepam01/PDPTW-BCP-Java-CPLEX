@@ -97,6 +97,8 @@ public class PDPTWSolver {
                 + (heuristicPricing
                     ? "YES (K=" + System.getProperty(
                             "pdp.pricing.heuristic.maxArcsPerNode", "8")
+                        + "; ignore-open=" + System.getProperty(
+                            "pdp.pricing.heuristic.ignoreOpen", "false")
                         + "; unrestricted exact fallback)"
                     : "NO"));
         System.out.println("  - Tree node selection: "

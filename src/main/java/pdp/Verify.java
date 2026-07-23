@@ -117,6 +117,7 @@ public class Verify {
             failures += checkDynamicHalfwayCases();
             failures += checkDynamicHalfwayFinalMergeCertificate();
             failures += checkBackwardDurationDominanceCertificate();
+            failures += checkIgnoreOpenPricingAbCertificate();
             failures += checkTwoLevelPricingFallbackCertificate();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
@@ -152,7 +153,8 @@ public class Verify {
                 "pdp.pricing.mergeTimeLimitMs", "pdp.pricing.maxMergePairs",
                 "pdp.pricing.maxRoutesPerIter", "pdp.cg.maxIterations",
                 "pdp.pricing.heuristic.enabled",
-                "pdp.pricing.heuristic.maxArcsPerNode"
+                "pdp.pricing.heuristic.maxArcsPerNode",
+                "pdp.pricing.heuristic.ignoreOpen"
         };
         Map<String, String> old = new LinkedHashMap<>();
         for (String key : keys) {
@@ -171,6 +173,12 @@ public class Verify {
                     solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
                     solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(), 6,
                     solver.getMaxBranchNodes(), solver.getTimeLimit());
+            System.setProperty("pdp.pricing.heuristic.ignoreOpen", "false");
+            String arcReducedOnlyConfig = SolverConfig.configurationLine(
+                    solver.isBranchAndPriceEnabled(), solver.areCutsEnabled(),
+                    solver.areRobustCutsEnabled(), solver.areNGRoutesEnabled(), 6,
+                    solver.getMaxBranchNodes(), solver.getTimeLimit());
+            System.setProperty("pdp.pricing.heuristic.ignoreOpen", "true");
 
             if (!SolverConfig.isPaperExactProfile()
                     || !solver.isBranchAndPriceEnabled()
@@ -197,6 +205,8 @@ public class Verify {
                             "pdp.pricing.heuristic.enabled"))
                     || !"8".equals(System.getProperty(
                             "pdp.pricing.heuristic.maxArcsPerNode"))
+                    || !"true".equals(System.getProperty(
+                            "pdp.pricing.heuristic.ignoreOpen"))
                     || !Integer.toString(Integer.MAX_VALUE).equals(
                             System.getProperty("pdp.cg.maxIterations"))) {
                 violations.add("two-level pricing defaults or exact fallback limits");
@@ -208,14 +218,22 @@ public class Verify {
                     || !config.contains("pricingPipeline=ARC_REDUCED_THEN_EXACT")
                     || !config.contains("heuristicPricing=true")
                     || !config.contains("heuristicMaxArcsPerNode=8")
+                    || !config.contains("heuristicIgnoreOpen=true")
                     || !config.contains("paperArcReduced=true")
-                    || !config.contains("paperIgnoreOpen=false")
-                    || !config.contains("paperHeuristic=false")
+                    || !config.contains("paperIgnoreOpen=true")
+                    || !config.contains("paperHeuristic=true")
                     || !config.contains("nodeSelection=DEPTH_FIRST")
                     || !config.contains("branchPriority=VEHICLE_THEN_SET_OUTFLOW")
                     || !config.contains("cutOrder=RCI_2PATH_SR")
                     || !config.contains("timeLimitSeconds=3600.00000")) {
                 violations.add("structured solver configuration line");
+            }
+            if (!arcReducedOnlyConfig.contains("heuristicPricing=true")
+                    || !arcReducedOnlyConfig.contains("heuristicIgnoreOpen=false")
+                    || !arcReducedOnlyConfig.contains("paperArcReduced=true")
+                    || !arcReducedOnlyConfig.contains("paperIgnoreOpen=false")
+                    || !arcReducedOnlyConfig.contains("paperHeuristic=false")) {
+                violations.add("arc-reduced-only configuration audit line");
             }
         } finally {
             restoreProperties(old);
@@ -223,7 +241,7 @@ public class Verify {
 
         if (violations.isEmpty()) {
             System.out.println("[OK] paper exact profile: elementary BCP, SR+robust, "
-                    + "arc-reduced/exact pricing, depth-first tree and structured config");
+                    + "arc-reduced/ignore-open/exact pricing, depth-first tree and structured config");
             return 0;
         }
         for (String violation : violations) {
@@ -2246,6 +2264,36 @@ public class Verify {
                         && !backwardOpenSmaller.dominates(backwardOpenLarger,
                             Label.DominanceMode.WEAK)
                         && !backwardOpenLarger.dominates(backwardOpenSmaller));
+        BitSet incomparableOpenA = new BitSet();
+        incomparableOpenA.set(0);
+        BitSet incomparableOpenB = new BitSet();
+        incomparableOpenB.set(1);
+        Label forwardOpenA = dominanceLabel(true, 1, 0.0, 10.0, 0.0,
+                empty, incomparableOpenA, empty, new int[0]);
+        Label forwardOpenB = dominanceLabel(true, 1, 1.0, 11.0, 0.0,
+                empty, incomparableOpenB, empty, new int[0]);
+        Label backwardOpenA = dominanceLabel(false, 1, 0.0, 11.0, 0.0,
+                empty, incomparableOpenA, empty, new int[0]);
+        Label backwardOpenB = dominanceLabel(false, 1, 1.0, 10.0, 0.0,
+                empty, incomparableOpenB, empty, new int[0]);
+        dominanceCheck(violations, "heuristic ignore-open forward only",
+                !forwardOpenA.dominates(forwardOpenB, Label.DominanceMode.STRONG)
+                        && !forwardOpenA.dominates(forwardOpenB,
+                            Label.DominanceMode.WEAK)
+                        && forwardOpenA.dominates(forwardOpenB,
+                            Label.DominanceMode.HEURISTIC_IGNORE_OPEN)
+                        && !forwardOpenB.dominates(forwardOpenA,
+                            Label.DominanceMode.HEURISTIC_IGNORE_OPEN));
+        dominanceCheck(violations, "heuristic ignore-open backward only",
+                !backwardOpenA.dominates(backwardOpenB, Label.DominanceMode.STRONG)
+                        && !backwardOpenA.dominates(backwardOpenB,
+                            Label.DominanceMode.WEAK)
+                        && backwardOpenA.dominates(backwardOpenB,
+                            Label.DominanceMode.HEURISTIC_IGNORE_OPEN)
+                        && !backwardOpenB.dominates(backwardOpenA,
+                            Label.DominanceMode.HEURISTIC_IGNORE_OPEN)
+                        && !forwardCompletedLarger.dominates(forwardBase,
+                            Label.DominanceMode.HEURISTIC_IGNORE_OPEN));
         Label forwardLater = dominanceLabel(true, 1, 0.0, 11.0, 0.0,
                 smallerCompleted, empty, empty, new int[0]);
         dominanceCheck(violations, "forward later time",
@@ -2387,8 +2435,8 @@ public class Verify {
                 !forwardBase.dominates(otherNode) && !otherNode.dominates(forwardBase));
 
         if (violations.isEmpty()) {
-            System.out.println("[OK] dominance contract: strong/weak paper rules, Jepsen SR "
-                    + "tailored slack and all resource/state guards");
+            System.out.println("[OK] dominance contract: strong/weak exact rules, heuristic "
+                    + "ignore-open mode, Jepsen SR tailored slack and all resource/state guards");
             return 0;
         }
         for (String violation : violations) {
@@ -2700,6 +2748,7 @@ public class Verify {
         pricing.setCuts(Collections.emptyList());
         pricing.setBranchingRules(Collections.emptyList());
         pricing.setDualPrices(requestDuals, 0.0);
+        pricing.setHeuristicIgnoreOpen(true);
 
         BidirectionalLabelingSolver.PricingResult heuristic = pricing.solvePricing(
                 BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED,
@@ -2749,6 +2798,10 @@ public class Verify {
                 && heuristicStats.getPricingPass()
                     == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
                 && heuristicStats.getPricingContextVersion() == pricingContextVersion
+                && heuristicStats.getForwardDominanceMode()
+                    == Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                && heuristicStats.getBackwardDominanceMode()
+                    == Label.DominanceMode.HEURISTIC_IGNORE_OPEN
                 && heuristicStats.getHeuristicArcLimit() == 0
                 && heuristicStats.getHeuristicForwardCandidateArcs()
                     == expectedForwardCandidates
@@ -2772,6 +2825,10 @@ public class Verify {
                 && exact.isExhaustive()
                 && exact.getPricingContextVersion() == pricingContextVersion
                 && exact.getStats().getPricingContextVersion() == pricingContextVersion
+                && exact.getStats().getForwardDominanceMode()
+                    == Label.DominanceMode.STRONG
+                && exact.getStats().getBackwardDominanceMode()
+                    == Label.DominanceMode.STRONG
                 && exact.getRoutes().size() == 1
                 && Arrays.equals(exact.getRoutes().get(0).nodes, expectedPair)
                 && Math.abs(exact.getRoutes().get(0).cost - 44.0) <= TINY_TOL
@@ -2786,6 +2843,7 @@ public class Verify {
         pdp.colgen.ColumnGenerationSolver twoLevel = configuredTinyCg(cgInstance);
         twoLevel.setEnableHeuristicPricing(true);
         twoLevel.setHeuristicArcLimit(0);
+        twoLevel.setHeuristicIgnoreOpen(true);
         pdp.colgen.ColumnGenerationSolver.CGResult twoLevelResult = twoLevel.solve();
         BidirectionalLabelingSolver.PricingResult lastExact =
                 twoLevelResult.getLastPricingResult();
@@ -2817,14 +2875,23 @@ public class Verify {
                 && twoLevelResult.getHeuristicDuplicateColumns() == 0
                 && twoLevelResult.getTotalGeneratedColumns()
                     == exactAggregate.getGeneratedColumns()
+                && "HEURISTIC_IGNORE_OPEN".equals(
+                    exactAggregate.getHeuristicForwardDominanceMode())
+                && "HEURISTIC_IGNORE_OPEN".equals(
+                    exactAggregate.getHeuristicBackwardDominanceMode())
+                && "TAILORED".equals(exactAggregate.getHeuristicSrDominanceMode())
                 && lastHeuristic != null
                 && lastHeuristic.getPricingPass()
                     == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
                 && lastHeuristic.getTermination()
                     == BidirectionalLabelingSolver.PricingTermination.HEURISTIC_COMPLETE
                 && !lastHeuristic.isExhaustive()
-                && lastHeuristic.getStats().getHeuristicArcLimit() == 0
-                && lastHeuristic.getRoutes().stream().allMatch(route -> {
+                 && lastHeuristic.getStats().getHeuristicArcLimit() == 0
+                 && lastHeuristic.getStats().getForwardDominanceMode()
+                     == Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                 && lastHeuristic.getStats().getBackwardDominanceMode()
+                     == Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                 && lastHeuristic.getRoutes().stream().allMatch(route -> {
                     TinyRoute direct = oracle.evaluateRoute(route.nodes);
                     return direct != null && Integer.bitCount(direct.servedMask) <= 1;
                 })
@@ -2835,9 +2902,13 @@ public class Verify {
                     == BidirectionalLabelingSolver.PricingTermination.COMPLETE
                 && lastExact.isExhaustive()
                 && lastExact.getPricingContextVersion() == twoLevelResult.getModelVersion()
-                && lastExact.getStats().getPricingContextVersion()
-                    == twoLevelResult.getSolvedVersion()
-                && twoLevelResult.getModelVersion() == twoLevelResult.getSolvedVersion()
+                 && lastExact.getStats().getPricingContextVersion()
+                     == twoLevelResult.getSolvedVersion()
+                 && lastExact.getStats().getForwardDominanceMode()
+                     == Label.DominanceMode.STRONG
+                 && lastExact.getStats().getBackwardDominanceMode()
+                     == Label.DominanceMode.STRONG
+                 && twoLevelResult.getModelVersion() == twoLevelResult.getSolvedVersion()
                 && twoLevelResult.getPricingCalls() == exactAggregate.getPricingCalls()
                 && twoLevelResult.getPricingCalls() == exactOnlyResult.getPricingCalls()
                 && exactAggregate.getExhaustiveCalls() == exactAggregate.getPricingCalls()
@@ -2857,6 +2928,7 @@ public class Verify {
             pdp.colgen.ColumnGenerationSolver heuristicLimited = configuredTinyCg(cgInstance);
             heuristicLimited.setEnableHeuristicPricing(true);
             heuristicLimited.setHeuristicArcLimit(20);
+            heuristicLimited.setHeuristicIgnoreOpen(true);
             heuristicLimitedResult = heuristicLimited.solve();
         } finally {
             if (oldMaxIterations == null) System.clearProperty("pdp.cg.maxIterations");
@@ -2953,6 +3025,95 @@ public class Verify {
                     twoLevelResult.getHeuristicPricingCalls());
         }
         return failures;
+    }
+
+    private static int checkIgnoreOpenPricingAbCertificate() {
+        PDPTWInstance instance = buildWideThreeRequestInstance();
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> routes = oracle.enumerateAllRoutes();
+        double[] requestDuals = {7.0, 7.0, 7.0};
+        double oracleMinimum = routes.stream()
+                .mapToDouble(route -> route.reducedCost(requestDuals, 0.0))
+                .min().orElse(Double.POSITIVE_INFINITY);
+
+        BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+        pricing.setPricingStrategy(
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL);
+        pricing.setCuts(Collections.emptyList());
+        pricing.setBranchingRules(Collections.emptyList());
+        pricing.setDualPrices(requestDuals, 0.0);
+
+        pricing.setHeuristicIgnoreOpen(false);
+        BidirectionalLabelingSolver.PricingResult baseline = pricing.solvePricing(
+                BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED,
+                1801L, Integer.MAX_VALUE);
+        pricing.setHeuristicIgnoreOpen(true);
+        BidirectionalLabelingSolver.PricingResult ignoreOpen = pricing.solvePricing(
+                BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED,
+                1801L, Integer.MAX_VALUE);
+        BidirectionalLabelingSolver.PricingResult exact = pricing.solvePricing(
+                BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED,
+                1801L, 0);
+
+        double exactMinimum = exact.getBestReducedCost();
+        long baselineDominated = baseline.getStats().getForwardLabelsDominated()
+                + baseline.getStats().getBackwardLabelsDominated();
+        long ignoreOpenDominated = ignoreOpen.getStats().getForwardLabelsDominated()
+                + ignoreOpen.getStats().getBackwardLabelsDominated();
+        long baselineCreated = baseline.getStats().getForwardLabelsCreated()
+                + baseline.getStats().getBackwardLabelsCreated();
+        long ignoreOpenCreated = ignoreOpen.getStats().getForwardLabelsCreated()
+                + ignoreOpen.getStats().getBackwardLabelsCreated();
+        boolean ok = baseline.getStats().getForwardDominanceMode()
+                    == Label.DominanceMode.STRONG
+                && baseline.getStats().getBackwardDominanceMode()
+                    == Label.DominanceMode.STRONG
+                && baseline.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
+                && baseline.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.HEURISTIC_COMPLETE
+                && !baseline.isExhaustive()
+                && baseline.getPricingContextVersion() == 1801L
+                && ignoreOpen.getStats().getForwardDominanceMode()
+                    == Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                && ignoreOpen.getStats().getBackwardDominanceMode()
+                    == Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                && ignoreOpen.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.HEURISTIC_ARC_REDUCED
+                && ignoreOpen.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.HEURISTIC_COMPLETE
+                && !ignoreOpen.isExhaustive()
+                && ignoreOpen.getPricingContextVersion() == 1801L
+                && ignoreOpenDominated > 0
+                && ignoreOpenCreated < baselineCreated
+                && exact.isExhaustive()
+                && exact.getPricingPass()
+                    == BidirectionalLabelingSolver.PricingPass.EXACT_UNRESTRICTED
+                && exact.getTermination()
+                    == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                && exact.getPricingContextVersion() == 1801L
+                && exact.getStats().getForwardDominanceMode()
+                    == Label.DominanceMode.STRONG
+                && exact.getStats().getBackwardDominanceMode()
+                    == Label.DominanceMode.STRONG
+                && Math.abs(exactMinimum - oracleMinimum) <= TINY_TOL;
+        if (ok) {
+            System.out.printf("[OK] ignore-open pricing A/B: labelsCreated=%d->%d, "
+                            + "ignoreOpenDominated=%d, exact minRC=%.9f matches oracle%n",
+                    baselineCreated, ignoreOpenCreated, ignoreOpenDominated, exactMinimum);
+            return 0;
+        }
+        System.out.printf("[FAIL] ignore-open pricing A/B: modes=%s/%s -> %s/%s "
+                        + "labelsCreated=%d->%d dominated=%d->%d "
+                        + "exact=%s/%s minRC=%.9f oracle=%.9f%n",
+                baseline.getStats().getForwardDominanceMode(),
+                baseline.getStats().getBackwardDominanceMode(),
+                ignoreOpen.getStats().getForwardDominanceMode(),
+                ignoreOpen.getStats().getBackwardDominanceMode(),
+                baselineCreated, ignoreOpenCreated,
+                baselineDominated, ignoreOpenDominated,
+                exact.getTermination(), exact.isExhaustive(), exactMinimum, oracleMinimum);
+        return 1;
     }
 
     private static double[] fixedRequestDuals(int numRequests, int caseId) {
@@ -3180,7 +3341,8 @@ public class Verify {
         }
         String[] keys = {
                 "schemaVersion", "scope", "instance", "nodeId", "depth",
-                "enabled", "arcLimit", "pricingCalls", "exhaustiveCalls",
+                "enabled", "arcLimit", "forwardDominance", "backwardDominance",
+                "srDominance", "pricingCalls", "exhaustiveCalls",
                 "nonExhaustiveCalls", "primaryTerminationCounts",
                 "triggeredLimitCounts", "generatedColumns", "duplicateColumns",
                 "negativeRoutes", "routesReturned", "labelsCreated",
@@ -3203,6 +3365,9 @@ public class Verify {
             if (!line.startsWith("PAPER_HEURISTIC_STATS,")
                     || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
                 return "invalid line prefix or embedded newline";
+            }
+            if (!line.startsWith("PAPER_HEURISTIC_STATS,schemaVersion=2,")) {
+                return "unexpected heuristic stats schema version";
             }
             if (countCsvFields(line) != keys.length + 1) {
                 return "PAPER_HEURISTIC_STATS field count changed from " + keys.length;
@@ -3368,6 +3533,13 @@ public class Verify {
         }
         if (a.getHeuristicExhaustiveCalls() != 0) {
             return "heuristic pricing was recorded as exhaustive";
+        }
+        boolean noHeuristicCalls = a.getHeuristicPricingCalls() == 0;
+        boolean noHeuristicModes = "NONE".equals(a.getHeuristicForwardDominanceMode())
+                && "NONE".equals(a.getHeuristicBackwardDominanceMode())
+                && "NONE".equals(a.getHeuristicSrDominanceMode());
+        if (noHeuristicCalls != noHeuristicModes) {
+            return "heuristic dominance modes do not match pricing-call presence";
         }
         long primaryTotal = 0;
         for (Map.Entry<BidirectionalLabelingSolver.PricingTermination, Integer> e
@@ -3551,6 +3723,12 @@ public class Verify {
                 && Objects.equals(a.getBackwardDominanceMode(),
                     b.getBackwardDominanceMode())
                 && Objects.equals(a.getSrDominanceMode(), b.getSrDominanceMode())
+                && Objects.equals(a.getHeuristicForwardDominanceMode(),
+                    b.getHeuristicForwardDominanceMode())
+                && Objects.equals(a.getHeuristicBackwardDominanceMode(),
+                    b.getHeuristicBackwardDominanceMode())
+                && Objects.equals(a.getHeuristicSrDominanceMode(),
+                    b.getHeuristicSrDominanceMode())
                 && a.isNgEffective() == b.isNgEffective()
                 && a.isCutsEnabled() == b.isCutsEnabled();
     }

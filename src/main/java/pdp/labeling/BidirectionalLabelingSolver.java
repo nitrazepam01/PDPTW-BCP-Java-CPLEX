@@ -50,6 +50,7 @@ public class BidirectionalLabelingSolver {
     private double[] branchingDuals = new double[0];
     private PricingStrategy pricingStrategy;
     private Label.SrDominanceMode srDominanceMode;
+    private boolean heuristicIgnoreOpen;
     private boolean phaseOneMode;
     private PricingPass activePricingPass = PricingPass.EXACT_UNRESTRICTED;
     private long activePricingContextVersion = -1L;
@@ -80,6 +81,8 @@ public class BidirectionalLabelingSolver {
         this.fleetDual = 0.0;
         this.pricingStrategy = configuredPricingStrategy();
         this.srDominanceMode = configuredSrDominanceMode();
+        this.heuristicIgnoreOpen = Boolean.parseBoolean(
+                System.getProperty("pdp.pricing.heuristic.ignoreOpen", "false"));
         this.phaseOneMode = false;
     }
 
@@ -123,6 +126,14 @@ public class BidirectionalLabelingSolver {
 
     public Label.SrDominanceMode getSrDominanceMode() {
         return srDominanceMode;
+    }
+
+    public void setHeuristicIgnoreOpen(boolean enabled) {
+        this.heuristicIgnoreOpen = enabled;
+    }
+
+    public boolean isHeuristicIgnoreOpen() {
+        return heuristicIgnoreOpen;
     }
 
     private Label.SrDominanceMode effectiveSrDominanceMode() {
@@ -502,9 +513,9 @@ public class BidirectionalLabelingSolver {
             return solveDynamicPricing(strategy);
         }
         final Label.DominanceMode forwardDominanceMode =
-                forwardDominanceMode(strategy);
+                effectiveForwardDominanceMode(strategy);
         final Label.DominanceMode backwardDominanceMode =
-                backwardDominanceMode(strategy);
+                effectiveBackwardDominanceMode(strategy);
         MutablePricingStats stats = new MutablePricingStats();
         stats.pricingStrategy = strategy;
         stats.forwardDominanceMode = forwardDominanceMode;
@@ -685,8 +696,8 @@ public class BidirectionalLabelingSolver {
         final ResourceExtensionFunction r = ref;
         final int startDepot = instance.getStartDepotIndex();
         final int endDepot = instance.getEndDepotIndex();
-        final Label.DominanceMode forwardMode = forwardDominanceMode(strategy);
-        final Label.DominanceMode backwardMode = backwardDominanceMode(strategy);
+        final Label.DominanceMode forwardMode = effectiveForwardDominanceMode(strategy);
+        final Label.DominanceMode backwardMode = effectiveBackwardDominanceMode(strategy);
         final MutablePricingStats stats = new MutablePricingStats();
         stats.pricingStrategy = strategy;
         stats.forwardDominanceMode = forwardMode;
@@ -1012,6 +1023,22 @@ public class BidirectionalLabelingSolver {
         return strategy == PricingStrategy.BIDIRECTIONAL_STATIC_SW
                 || strategy == PricingStrategy.BIDIRECTIONAL_DYNAMIC_SW
                 ? Label.DominanceMode.WEAK : Label.DominanceMode.STRONG;
+    }
+
+    private Label.DominanceMode effectiveForwardDominanceMode(
+            PricingStrategy strategy) {
+        return activePricingPass == PricingPass.HEURISTIC_ARC_REDUCED
+                && heuristicIgnoreOpen
+                ? Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                : forwardDominanceMode(strategy);
+    }
+
+    private Label.DominanceMode effectiveBackwardDominanceMode(
+            PricingStrategy strategy) {
+        return activePricingPass == PricingPass.HEURISTIC_ARC_REDUCED
+                && heuristicIgnoreOpen
+                ? Label.DominanceMode.HEURISTIC_IGNORE_OPEN
+                : backwardDominanceMode(strategy);
     }
 
     private boolean shouldPropagateForward(Label label, double halfway,

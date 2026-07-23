@@ -127,6 +127,10 @@ public class ColumnGenerationSolver {
         this.heuristicArcLimit = Math.max(0, limit);
     }
 
+    public void setHeuristicIgnoreOpen(boolean enabled) {
+        pricingSolver.setHeuristicIgnoreOpen(enabled);
+    }
+
     public void setBranchingRules(List<BranchingRule> rules) {
         this.branchingRules = rules != null ? new ArrayList<>(rules) : new ArrayList<>();
         this.enableBranching = !this.branchingRules.isEmpty();
@@ -739,6 +743,9 @@ public class ColumnGenerationSolver {
         private final long heuristicBackwardRetainedArcs;
         private final long heuristicForwardMaskRejected;
         private final long heuristicBackwardMaskRejected;
+        private final String heuristicForwardDominanceMode;
+        private final String heuristicBackwardDominanceMode;
+        private final String heuristicSrDominanceMode;
         private final long srRowsAdded;
         private final long rciRowsAdded;
         private final long twoPathRowsAdded;
@@ -812,6 +819,9 @@ public class ColumnGenerationSolver {
             this.heuristicBackwardRetainedArcs = source.heuristicBackwardRetainedArcs;
             this.heuristicForwardMaskRejected = source.heuristicForwardMaskRejected;
             this.heuristicBackwardMaskRejected = source.heuristicBackwardMaskRejected;
+            this.heuristicForwardDominanceMode = source.heuristicForwardDominanceMode;
+            this.heuristicBackwardDominanceMode = source.heuristicBackwardDominanceMode;
+            this.heuristicSrDominanceMode = source.heuristicSrDominanceMode;
             this.srRowsAdded = source.srRowsAdded;
             this.rciRowsAdded = source.rciRowsAdded;
             this.twoPathRowsAdded = source.twoPathRowsAdded;
@@ -959,6 +969,13 @@ public class ColumnGenerationSolver {
         public long getHeuristicMaskRejected() {
             return heuristicForwardMaskRejected + heuristicBackwardMaskRejected;
         }
+        public String getHeuristicForwardDominanceMode() {
+            return heuristicForwardDominanceMode;
+        }
+        public String getHeuristicBackwardDominanceMode() {
+            return heuristicBackwardDominanceMode;
+        }
+        public String getHeuristicSrDominanceMode() { return heuristicSrDominanceMode; }
         public long getSrRowsAdded() { return srRowsAdded; }
         public long getRciRowsAdded() { return rciRowsAdded; }
         public long getTwoPathRowsAdded() { return twoPathRowsAdded; }
@@ -1035,6 +1052,9 @@ public class ColumnGenerationSolver {
         long heuristicBackwardRetainedArcs;
         long heuristicForwardMaskRejected;
         long heuristicBackwardMaskRejected;
+        String heuristicForwardDominanceMode = "NONE";
+        String heuristicBackwardDominanceMode = "NONE";
+        String heuristicSrDominanceMode = "NONE";
         long srRowsAdded;
         long rciRowsAdded;
         long twoPathRowsAdded;
@@ -1119,6 +1139,14 @@ public class ColumnGenerationSolver {
             heuristicBackwardRetainedArcs += stats.getHeuristicBackwardRetainedArcs();
             heuristicForwardMaskRejected += stats.getHeuristicForwardMaskRejected();
             heuristicBackwardMaskRejected += stats.getHeuristicBackwardMaskRejected();
+            heuristicForwardDominanceMode = mergeName(
+                    heuristicForwardDominanceMode,
+                    stats.getForwardDominanceMode().name());
+            heuristicBackwardDominanceMode = mergeName(
+                    heuristicBackwardDominanceMode,
+                    stats.getBackwardDominanceMode().name());
+            heuristicSrDominanceMode = mergeName(
+                    heuristicSrDominanceMode, stats.getSrDominanceMode().name());
         }
 
         void recordHeuristicColumns(int inserted, int duplicates) {
@@ -1187,6 +1215,14 @@ public class ColumnGenerationSolver {
             heuristicBackwardRetainedArcs += value.heuristicBackwardRetainedArcs;
             heuristicForwardMaskRejected += value.heuristicForwardMaskRejected;
             heuristicBackwardMaskRejected += value.heuristicBackwardMaskRejected;
+            heuristicForwardDominanceMode = mergeName(
+                    heuristicForwardDominanceMode,
+                    value.heuristicForwardDominanceMode);
+            heuristicBackwardDominanceMode = mergeName(
+                    heuristicBackwardDominanceMode,
+                    value.heuristicBackwardDominanceMode);
+            heuristicSrDominanceMode = mergeName(
+                    heuristicSrDominanceMode, value.heuristicSrDominanceMode);
             srRowsAdded += value.srRowsAdded;
             rciRowsAdded += value.rciRowsAdded;
             twoPathRowsAdded += value.twoPathRowsAdded;

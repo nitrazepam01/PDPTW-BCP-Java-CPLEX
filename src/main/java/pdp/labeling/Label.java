@@ -28,7 +28,8 @@ public class Label {
 
     public enum DominanceMode {
         WEAK,
-        STRONG
+        STRONG,
+        HEURISTIC_IGNORE_OPEN
     }
 
     public enum SrDominanceMode {
@@ -166,10 +167,12 @@ public class Label {
         }
         if (this.load > other.load + 1e-9) return false;
         if (!isSubset(this.completed, other.completed)) return false;
-        if (mode == DominanceMode.WEAK) {
-            if (!this.open.equals(other.open)) return false;
-        } else if (!isSubset(this.open, other.open)) {
-            return false;
+        if (mode != DominanceMode.HEURISTIC_IGNORE_OPEN) {
+            if (mode == DominanceMode.WEAK) {
+                if (!this.open.equals(other.open)) return false;
+            } else if (!isSubset(this.open, other.open)) {
+                return false;
+            }
         }
         // NG dominance is not certified in the elementary Phase 2 proof.  Equal
         // critical sets are conservative; with NG disabled both sets are empty.

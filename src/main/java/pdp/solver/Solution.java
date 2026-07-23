@@ -519,7 +519,7 @@ public class Solution {
         /** Independent fixed-schema counters for heuristic arc-reduced pricing. */
         public String toPaperHeuristicStatsLine() {
             StringBuilder sb = new StringBuilder("PAPER_HEURISTIC_STATS");
-            append(sb, "schemaVersion", "1");
+            append(sb, "schemaVersion", "2");
             append(sb, "scope", scope);
             append(sb, "instance", instanceName);
             append(sb, "nodeId", nodeId);
@@ -528,6 +528,11 @@ public class Solution {
                     System.getProperty("pdp.pricing.heuristic.enabled", "false")));
             append(sb, "arcLimit", Integer.getInteger(
                     "pdp.pricing.heuristic.maxArcsPerNode", 8));
+            append(sb, "forwardDominance",
+                    aggregate.getHeuristicForwardDominanceMode());
+            append(sb, "backwardDominance",
+                    aggregate.getHeuristicBackwardDominanceMode());
+            append(sb, "srDominance", aggregate.getHeuristicSrDominanceMode());
             append(sb, "pricingCalls", aggregate.getHeuristicPricingCalls());
             append(sb, "exhaustiveCalls", aggregate.getHeuristicExhaustiveCalls());
             append(sb, "nonExhaustiveCalls", aggregate.getHeuristicLimitedCalls());
