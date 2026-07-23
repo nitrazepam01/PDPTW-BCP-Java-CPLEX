@@ -17,6 +17,7 @@ public class PDPTWInstance {
     private final double maxRouteDuration;  // Maximum route duration (optional)
     private final int numVehicles;          // Available vehicles
     private final double vehicleFixedCost;  // Charged once for every non-empty route
+    private final boolean rcPlusDerived;
 
     // Convenience: all nodes (0 = startDepot, ... , N-1 = endDepot)
     private final List<Node> allNodes;
@@ -36,23 +37,33 @@ public class PDPTWInstance {
                          List<Request> requests, double vehicleCapacity,
                          double maxRouteDuration, int numVehicles,
                          double vehicleFixedCost) {
+        this(name, startDepot, endDepot, requests, vehicleCapacity,
+                maxRouteDuration, numVehicles, vehicleFixedCost, false);
+    }
+
+    private PDPTWInstance(String name, Node startDepot, Node endDepot,
+                          List<Request> requests, double vehicleCapacity,
+                          double maxRouteDuration, int numVehicles,
+                          double vehicleFixedCost, boolean rcPlusDerived) {
         this.name = name;
         this.startDepot = startDepot;
         this.endDepot = endDepot;
-        this.requests = Collections.unmodifiableList(requests);
+        this.requests = List.copyOf(requests);
         this.vehicleCapacity = vehicleCapacity;
         this.maxRouteDuration = maxRouteDuration;
         this.numVehicles = numVehicles;
         this.vehicleFixedCost = vehicleFixedCost;
+        this.rcPlusDerived = rcPlusDerived;
 
         // Build allNodes list: [startDepot, pickup1, delivery1, pickup2, delivery2, ..., endDepot]
-        this.allNodes = new ArrayList<>();
-        allNodes.add(startDepot);
+        List<Node> nodes = new ArrayList<>();
+        nodes.add(startDepot);
         for (Request req : requests) {
-            allNodes.add(req.getPickup());
-            allNodes.add(req.getDelivery());
+            nodes.add(req.getPickup());
+            nodes.add(req.getDelivery());
         }
-        allNodes.add(endDepot);
+        nodes.add(endDepot);
+        this.allNodes = List.copyOf(nodes);
 
         int n = allNodes.size();
         this.travelTimes = new double[n][n];
@@ -94,6 +105,7 @@ public class PDPTWInstance {
     public double getMaxRouteDuration() { return maxRouteDuration; }
     public int getNumVehicles() { return numVehicles; }
     public double getVehicleFixedCost() { return vehicleFixedCost; }
+    public boolean isRcPlusDerived() { return rcPlusDerived; }
     public int getNumRequests() { return requests.size(); }
     public List<Node> getAllNodes() { return allNodes; }
     public int getNumNodes() { return allNodes.size(); }
@@ -138,7 +150,40 @@ public class PDPTWInstance {
     public PDPTWInstance withVehicleFixedCost(double fixedCost) {
         if (Double.compare(vehicleFixedCost, fixedCost) == 0) return this;
         return new PDPTWInstance(name, startDepot, endDepot, requests,
-                vehicleCapacity, maxRouteDuration, numVehicles, fixedCost);
+                vehicleCapacity, maxRouteDuration, numVehicles, fixedCost, rcPlusDerived);
+    }
+
+    /**
+     * Derive the paper's RC+ data from an RC instance without mutating the source.
+     * Every time-window upper bound increases by 25 and vehicle capacity by 10.
+     */
+    public PDPTWInstance withRcPlusData() {
+        if (rcPlusDerived) return this;
+
+        Node derivedStart = copyWithDueTime(startDepot, startDepot.getDueTime() + 25.0);
+        Node derivedEnd = copyWithDueTime(endDepot, endDepot.getDueTime() + 25.0);
+        List<Request> derivedRequests = new ArrayList<>(requests.size());
+        for (Request request : requests) {
+            Node pickup = copyWithDueTime(
+                    request.getPickup(), request.getPickup().getDueTime() + 25.0);
+            Node delivery = copyWithDueTime(
+                    request.getDelivery(), request.getDelivery().getDueTime() + 25.0);
+            derivedRequests.add(new Request(
+                    request.getId(), pickup, delivery, request.getLoad()));
+        }
+
+        double depotHorizon = startDepot.getDueTime() - startDepot.getReadyTime();
+        double derivedMaxDuration = Math.abs(maxRouteDuration - depotHorizon) <= 1e-9
+                ? maxRouteDuration + 25.0 : maxRouteDuration;
+        return new PDPTWInstance(name, derivedStart, derivedEnd, derivedRequests,
+                vehicleCapacity + 10.0, derivedMaxDuration, numVehicles,
+                vehicleFixedCost, true);
+    }
+
+    private static Node copyWithDueTime(Node node, double dueTime) {
+        return new Node(node.getId(), node.getRequestId(), node.getType(),
+                node.getX(), node.getY(), node.getReadyTime(), dueTime,
+                node.getServiceTime(), node.getLoad());
     }
 
     /**

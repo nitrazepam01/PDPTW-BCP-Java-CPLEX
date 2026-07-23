@@ -108,6 +108,7 @@ public class Verify {
         try {
             failures += checkPaperExactProfileContract();
             failures += checkPaperVehicleFixedCostContract();
+            failures += checkRcPlusInstanceContract();
             failures += checkSubsetRowCutContract();
             failures += checkRobustRowContract();
             failures += checkRobustSeparationContract();
@@ -336,6 +337,86 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] RC vehicle fixed cost: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkRcPlusInstanceContract() {
+        List<String> violations = new ArrayList<>();
+        PDPTWInstance source = buildWideThreeRequestInstance()
+                .withVehicleFixedCost(SolverConfig.RC_VEHICLE_FIXED_COST);
+        PDPTWInstance derived = source.withRcPlusData();
+
+        if (derived == source || !derived.isRcPlusDerived()
+                || derived.withRcPlusData() != derived) {
+            violations.add("immutable and idempotent derivation");
+        }
+        if (Math.abs(derived.getVehicleCapacity() - source.getVehicleCapacity() - 10.0)
+                    > TINY_TOL
+                || derived.getNumVehicles() != source.getNumVehicles()
+                || Math.abs(derived.getVehicleFixedCost() - source.getVehicleFixedCost())
+                    > TINY_TOL
+                || Math.abs(derived.getMaxRouteDuration()
+                    - source.getMaxRouteDuration() - 25.0) > TINY_TOL) {
+            violations.add("capacity, horizon, vehicle-count, or fixed-cost preservation");
+        }
+
+        for (int i = 0; i < source.getNumNodes(); i++) {
+            Node before = source.getNode(i);
+            Node after = derived.getNode(i);
+            if (before == after
+                    || before.getId() != after.getId()
+                    || before.getRequestId() != after.getRequestId()
+                    || before.getType() != after.getType()
+                    || Math.abs(before.getX() - after.getX()) > TINY_TOL
+                    || Math.abs(before.getY() - after.getY()) > TINY_TOL
+                    || Math.abs(before.getReadyTime() - after.getReadyTime()) > TINY_TOL
+                    || Math.abs(before.getDueTime() + 25.0 - after.getDueTime()) > TINY_TOL
+                    || Math.abs(before.getServiceTime() - after.getServiceTime()) > TINY_TOL
+                    || Math.abs(before.getLoad() - after.getLoad()) > TINY_TOL) {
+                violations.add("node-copy contract at index " + i);
+                break;
+            }
+        }
+        if (source.isRcPlusDerived()
+                || Math.abs(source.getVehicleCapacity() - 6.0) > TINY_TOL
+                || Math.abs(source.getStartDepot().getDueTime() - 120.0) > TINY_TOL) {
+            violations.add("source instance remains unchanged");
+        }
+
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        Node end = new Node(3, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        Request request = tinyRequest(0, 1, 2,
+                30, 0, 40, 0, 0, 20, 0, 100, 1);
+        PDPTWInstance arcSource = new PDPTWInstance(
+                "rc-plus-arc", start, end, List.of(request), 2.0, 40.0, 1);
+        PDPTWInstance arcDerived = arcSource.withRcPlusData();
+        if (arcSource.isFeasibleArc(0, 1) || !arcDerived.isFeasibleArc(0, 1)
+                || Math.abs(arcDerived.getMaxRouteDuration() - 40.0) > TINY_TOL) {
+            violations.add("feasible-arc rebuild or independent duration preservation");
+        }
+
+        PDPTWInstance fixedThenRc = buildWideThreeRequestInstance()
+                .withVehicleFixedCost(123.0).withRcPlusData();
+        PDPTWInstance rcThenFixed = buildWideThreeRequestInstance()
+                .withRcPlusData().withVehicleFixedCost(123.0);
+        if (Math.abs(fixedThenRc.getVehicleFixedCost()
+                    - rcThenFixed.getVehicleFixedCost()) > TINY_TOL
+                || fixedThenRc.getVehicleCapacity() != rcThenFixed.getVehicleCapacity()
+                || fixedThenRc.getStartDepot().getDueTime()
+                    != rcThenFixed.getStartDepot().getDueTime()) {
+            violations.add("fixed-cost and RC+ derivation commutativity");
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] RC+ instance derivation: immutable due/capacity relaxation, "
+                    + "duration semantics and arc rebuild");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] RC+ instance derivation: " + violation);
         }
         return violations.size();
     }
