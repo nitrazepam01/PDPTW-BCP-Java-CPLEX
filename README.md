@@ -2355,11 +2355,13 @@ alpha 参数多次调用；当前实现没有声称恢复这些未唯一公开�
 10. 有效行是 family=2PATH、sense=GE、rhs=2、有向 delta+(S) 系数；
 11. 重复行由 RobustRow 的数学等价判断消除。
 
-Ropke 2009 §6.2.2 使用的不是 `U[0,0.1]`，而是对选择节点时涉及的每个 `x_ij` 加独立
-`U[0,0.3]` 噪声，并且每个 customer start 要重复运行多次；checked set 的 feasibility 结果
-放入 hash table，避免重复 exact test。当前实现固定 noise=0.0、每个 seed 只运行一次，并在
-第一次 separation 时打印 noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能称为
-deterministic engineering variant；下一实现必须遵循第 18.3.1.B 的 seed/trials/cache 合同。
+Ropke 2009 §6.2.2 使用的不是 `U[0,0.1]`，而是对选择节点时涉及的每个 `x_ij` 加 `[0,0.3]`
+范围内的随机数，并且每个 customer start 要重复运行多次；checked set 的 feasibility 结果
+放入 hash table，避免重复 exact test。`71f9c32` 已在 paper profile 中实现每个 start 5 次、
+逐 trial/逐真实路线弧 iid uniform 扰动，并把 seed、trial 数、noiseMax、state cap 和采样口径
+写入 `SOLVER_CONFIG`。真实 violation 和严格 `<2`/`>3` 边界始终使用未扰动 flow；complete
+与 incomplete feasibility 都按 set 缓存。engineering/Verify profile 保留 noise=0、单 trial，
+所以旧工程基线不被随机化默认值改变。
 
 ### 17.3 已实现、已验证、只能有限声称
 
@@ -2933,7 +2935,7 @@ tree 和 dynamic final-boundary route certificate 已复现；默认 cut 配置�
 ```text
 project: G:\optbp\PDPTW20260528\PDPTW20260528
 branch: codex/pdptw-paper-reproduction
-implementation checkpoint: 631b8b7 feat: add paper ignore-open pricing heuristic
+implementation checkpoint: ec78cda feat: derive RC plus instance data
 paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
 forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
 paper scope: main paper PDF and papers already supplied in paper_required/ only
@@ -2985,11 +2987,11 @@ SET_OUTFLOW -> vehicle-count 两层树，以及 `activeSrRows=2` 的 depth-2 exa
 `PAPER_STATS v1` 与独立 39-key `PAPER_HEURISTIC_STATS v2` 组成，exact proof workload 与 heuristic
 column-finding workload 不再混计，但论文全量 strategy/workload 表尚未批量复现。SR tailored
 dominance 已按 Jepsen Proposition 6 在 elementary 模式闭合。未知 robust row 的 exact gate
-已 fail closed：validity 与 pricing-dual capability 必须分别认证。当前最危险的剩余缺口转为：
-原实验的随机化 2-path 参数、RC/RC+ 特殊 branch-before-cuts 调度、显式保证 `>=` child
-优先探索、默认 separation 下更广的多 cut fractional tree、
-新 row family validity 证明，以及如何在不把 tiny/n=12/n=14/n=16 外推为论文全量结论的
-前提下复现原文实验表。
+已 fail closed：validity 与 pricing-dual capability 必须分别认证。随机化 2-path、RC/RC+
+branch-before-cuts 和显式 `>=` child priority 已分别由 `71f9c32`、`b2e9e79`、`a39046e`
+关闭。当前剩余程序缺口主要转为 RC+ 的输入派生、reverse 变换语义、默认 separation 下更广的
+多 cut fractional tree代表性证书，以及未来新增 row family 的 validity 证明。用户已明确：
+全量 benchmark 数值和 Table 2/3 runner 不作为当前程序复现完成目标。
 
 ### 18.2 当前可声称事实
 
@@ -3085,16 +3087,16 @@ foreach ($strategy in 'full','static','static-sw','dynamic','dynamic-sw','forwar
 | DTI/PTI repair | `ResourceExtensionFunction.rebuildArcCosts` | robust/branch arc dual 后做 potential repair | 强：fixed dual + multi-row + active-row master/child oracle | 新 row family 逐类 pricing-dual 审计 |
 | Weak/strong/heuristic dominance | `Label.dominates`, `BidirectionalLabelingSolver` | exact strong: completed subset + open subset；exact weak: open equality；heuristic ignore-open 仅跳过 open 比较，保留 cost/time/load/completed/NG/SR/duration guards | 强：direct counterexamples + 全弧 A/B + exact oracle + 双 backend | 论文 workload/batch dominance 统计 |
 | SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、完整计数 merge correction、residue dominance | 强：3 dual x 7 strategies x 2 modes；双 backend | NG 保持 conservative；不外推非 elementary 证明 |
-| Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation；validity/pricing-dual 双认证；未知 row 默认 fail closed | 强：Phase-I/II blocker、2-path certified factory、等价行保守合并 | separation 仍是 deterministic variant；新 family 需单独 validity 证明 |
+| Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation；validity/pricing-dual 双认证；未知 row 默认 fail closed；2-path 使用可复现逐弧随机 greedy、严格 flow 边界和 feasibility cache | 强：Phase-I/II blocker、2-path randomized/replay/cache/fail-closed contract、等价行保守合并 | 新 family 仍需单独 validity 证明；大集合 exact feasibility 仍受 fail-closed state cap 保护 |
 | Static half-way | `BidirectionalLabelingSolver` | time midpoint and merge candidate filter | 中强：tiny boundary cases | paper Table 1/2 统计 |
 | Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向，`H_F` 单调下降、`H_B` 单调上升，最终 midpoint merge | 强：420-run oracle + 唯一负 RC 非仓库 boundary merge | 论文 workload/批量 dominance 统计 |
 | Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
 | Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits + Phase-I proof kind + exact blocker detail | 强：mixed-row + active-row master/child + Phase-I validity/pricing-dual 反例 | 扩大默认 active-cut tree 覆盖 |
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 允许已认证 SR、validity+pricing-dual 双认证 robust、additive branch rows；拒绝 NG/未认证 rows/unsupported branch | 强：full-master、n=12 60-SR root、fractional cut-aware child、Phase-I/II fail-closed | 新 row family 逐类证明 validity |
-| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil；BranchEvent 保存实际 selector 决策；paper profile 默认 depth-first，工程 profile 保持 best-bound | 强：row/CG contract + 真实两层 SET_OUTFLOW tree + profile/node-selection contract | RC/RC+ 系列“先 vehicle branch、再 cuts”的实例组特殊调度仍未实现 |
+| Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil；BranchEvent 保存实际 selector 决策；RC/RC+ 使用 Stage A/Stage B；paper profile depth-first 且显式优先 `>=` child | 强：row/CG contract + 真实两层 SET_OUTFLOW tree + RC 两阶段/profile/node-selection contract | 继续扩大默认 separation 下的非整数树代表性覆盖 |
 | B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：三棵 `--tiny-bp` tree + n=12/n=14 | 维持 validator 回归并累计统计 |
 | B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；每个实际 CG 节点保存不可变 NodeRunStats，整树累计 PricingAggregate | 强：四类 tiny tree（含 default-cap K3+C5 真实 separation）+ depth=2/2 SR rows node-sum/tree invariants + n=12/n=14/n=16 rows | 默认 separation 下更广或更大非整数 active-cut tree |
-| Experiment tables | `PricingAggregate`, `NodeRunStats`, `ExperimentStatsRow` | LP 输出 node/tree；B&P 输出每个 CG node + tree；64-key exact `PAPER_STATS v1` 与 39-key `PAPER_HEURISTIC_STATS v2` 固定 schema、逐 node/tree 配对 | 强：双 backend schema/aggregate contract + n=12 paper profile 实际两级输出 | 尚未实现 Table 2 same-dual replay runner 和 Table 3 全量 manifest |
+| Experiment tables（可选，不计当前完成度） | `PricingAggregate`, `NodeRunStats`, `ExperimentStatsRow` | LP 输出 node/tree；B&P 输出每个 CG node + tree；64-key exact `PAPER_STATS v1` 与 39-key `PAPER_HEURISTIC_STATS v2` 固定 schema、逐 node/tree 配对 | 强：双 backend schema/aggregate contract + n=12 paper profile 实际两级输出 | Table 2 same-dual replay runner 和 Table 3 全量 manifest 仅在以后要求复现实验表时实现 |
 
 #### 18.3.1 论文逐页复审后的真实剩余实现队列
 
@@ -3108,11 +3110,11 @@ branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
 | 已关闭 P1 | 主论文期刊526 Computational setup：heuristic pricer 使用 arc-reduced networks，最终仍需 exact pricing 收口 | `27f987e` 在现有 pricer 内加入 dual-dependent forward/backward arc masks、`HEURISTIC_ARC_REDUCED` 和 model-version context；`e32bc07` 接入 paper profile、node/tree workload 与独立输出 | 已关闭 arc-reduced 主体：heuristic 无新列或只有重复列时必须立刻 unrestricted exact；heuristic 永远 non-exhaustive，不能给 lower bound/infeasibility/optimality | `BidirectionalLabelingSolver`, `ColumnGenerationSolver`, `SolverConfig`, `Solution`, `Verify` | K=0 故意漏唯一负 pair，exact 同 version 找回；双 backend 420-run oracle 与 tiny B&P 通过；n=12 objective/globalLB=`421.699417814`，heuristic=12 calls、exact=7 exhaustive calls |
 | 已关闭 P1 | 主论文期刊527：完整 BCP 实验的 heuristic pricing 额外使用忽略 open requests 的 heuristic dominance | `631b8b7` 在原 `Label`/pricer 中加入独立 `HEURISTIC_IGNORE_OPEN` 和配置开关；只跳过 dominance 的 open equality/subset 条件 | 已关闭：只在 `HEURISTIC_ARC_REDUCED && ignoreOpen=true` 生效；exact pass 恢复 `STRONG/WEAK`，其 completed/time/load/duration/SR/NG guards 均保留 | `Label.DominanceMode`, `BidirectionalLabelingSolver`, `ColumnGenerationSolver`, `SolverConfig`, `Solution`, `Verify` | direct open-set 反例；同一全弧/context A/B 的 labels created `208->157`、ignore-open dominated=70；exact min RC=-3 与 oracle 相同；双 backend 420-run/tiny B&P；n=12 paper profile objective/LB=`421.699417814` |
 | 已关闭 P1 | 主论文期刊525：SR 仅取 `l=2, |U|=3` 并直接枚举分离 | `35ca554` 已移除 `avail.size()>40` 断点，用 pair/triple activity 精确计算 `pair(a,b)+pair(a,c)+pair(b,c)-2*triple(a,b,c)`，并只保留剩余 cap 所需的最佳候选 | 已支持全部请求规模；后续只需在真实大列池上继续观察分离耗时 | `CutManager`, `Verify` | 41-request synthetic RMP 唯一分离已知 violated triple；重复、排序、cap=60、CPLEX/fallback tiny oracle 均通过 |
-| P1 | 主论文期刊525-526、Ropke 2009 §6.2.2：RCI 后 2-path；2-path 使用 randomized greedy growth、flow>3 停止和 exact feasibility test | RCI/2-path 行、DTI/PTI repair 和 ordered feasibility 已接通；candidate growth 固定 noise=0、每个 customer seed 只跑一次，状态上限500000 | 对每次候选扩展的 `x_ij` 加独立 `U[0,0.3]` 扰动；每个 customer seed 重复多次；seed/trials 显式配置；complete feasibility 结果共享缓存，incomplete search 继续 fail-closed | `CutManager`, `SolverConfig`, `Verify` | 同 seed 可复跑且不同 seed 可产生不同候选顺序；同候选的 validity/arc coefficient/dual repair 不变；状态限额不能产生 cut；日志保存 seed/trials/noiseMax |
-| 已关闭 P1（通用 paper exact profile） | 主论文期刊526 §2.4：先 vehicle-count，再 set-outflow；实验中 cuts 在所有节点分离，RC 系列先 vehicle branch 再 cuts | `dfa6330` 提供 elementary BCP、SR+robust、Bi-Dy-SS、NG off、depth-first；`e32bc07`/`631b8b7` 将 profile 升级为 arc-reduced + ignore-open + exact、K=8，并把最终配置写入 solution 文件 | 通用 profile 与两级定价已闭合；RC/RC+ 特有的“先 vehicle branch、再 cuts”仍未实现 | `Main`, `PDPTWSolver`, `BranchAndPrice`, `SolverConfig`, `Solution`, `Verify` | 双 backend tiny oracle/B&P；profile/config/schema contract；n=12 solution 首行保存完整 `SOLVER_CONFIG`，heuristic/exact actual dominance 可审计 |
+| 已关闭 P1 | 主论文期刊525-526、Ropke 2009 §6.2.2：RCI 后 2-path；2-path 使用 randomized greedy growth、flow>3 停止和 exact feasibility test | `71f9c32` 从当前 columns/solution 构造 directed fractional arc-flow；paper profile 每个 customer start 运行5次，逐 trial/逐真实路线弧使用可复现 iid `U[0,0.3]`；真实 `<2`/`>3` 边界不受噪声影响；complete/incomplete feasibility 均按 set 缓存 | 已关闭；seed、trials、noise、state cap 和实现选择写入 `SOLVER_CONFIG`，engineering/Verify 默认仍为 noise=0、单 trial | `CutManager`, `SolverConfig`, `Verify` | 同 seed 固定 trace/row signature、不同 seed trace、deterministic fallback、严格 flow stop、complete/incomplete cache、状态限额 fail-closed；双 backend 420-run/tiny B&P；RC n=12 OPTIMAL=`10440.742756498` |
+| 已关闭 P1 | 主论文期刊526 §2.4 与 Ropke 2009 §6.3：先 vehicle-count，再 set-outflow；RC 系列车辆数分数时先 branch，车辆数整数后才分离 cuts；同层优先 `>=` child | `b2e9e79` 已实现 RC/RC+ Stage A/Stage B；`a39046e` 增加独立 DFS priority，右侧 `>=` child 不再依赖 node id 偶然顺序 | 已关闭代表性程序合同；Stage A/Stage B workload 合并为一个 node snapshot，limited/artificial node 不分支不剪枝 | `BranchAndPrice`, `BranchNode`, `SolverConfig`, `Verify` | CPLEX/fallback tiny B&P；Stage A/Stage B 调用与 row inheritance；depth-first 第二个处理节点明确为 up branch；RC n=12 root certified |
 | 已关闭 P1（代表性证书） | exact BCP 的每个 prune/global LB 节点都必须有 exhaustive pricing | tiny 四类树、root-integral n=12/14/16，以及 depth=2、2 active SR rows 的 5-node tree 已有证书 | 代表性验收已关闭；仍需把相同不变量扩展到默认 separation 动态产生多 cut 的更大非整数树，limited child 必须继续保留 open | `BranchAndPrice`, `Verify` | objective/globalLB=`84.199502484`；每个 NodeRun `activeSrRows=2`，depth-2 `activeBranchRows=2`，PROVEN/INFEASIBLE 节点 final pricing 均 `COMPLETE/exhaustive` |
 | P2 | Righini-Salani 2006 HalfWay 规则用 critical-resource 距离避免同一路线多次 join | 当前按 merge candidate 条件生成，再按完整路径字符串去重 | 结果正确性已有 oracle，但生成唯一性机制与来源论文不同；只在 profiling 表明重复 join 成为瓶颈后实现 | `BidirectionalLabelingSolver.finishPricing` | exact 最小 RC、FULL negative route set 不变；merge pairs 和 duplicate join 明确下降 |
-| P2 | 主论文六组 RC/RC+/LL 与反向实例、220-instance Table 2/3 | 默认目录入口不收集 `*_reverse`，没有固定论文分组过滤，也没有 same-dual replay；目录全扫会混入 `t_`/probe 文件 | 算法验收仍只跑 1-2 个代表算例；正式表必须在现有 `Main`/`Verify` 入口增加显式 experiment mode：Table 2 同 dual 回放六策略、共同 `>0.1s` 筛选、每实例2h；Table 3 六套独立 BCP、每实例1h、220实例分组和失败计时规则 | `Main.collectInstanceFiles`, `Main`, `Verify`, `Solution`；优先扩展既有类，不新建平行 runner | dry-run 精确列出 `40+40+30+40+40+30=220`；Table 2 每个 dual snapshot 六策略完全相同；Table 3 未完成算法按1h计入平均，commit/config/schema 全记录 |
+| 非完成目标 | 主论文六组实例与 Table 2/3 benchmark | 程序已具备结构化 node/tree statistics 和显式 paper instance group；用户明确不把全量 benchmark 数值作为复现完成目标 | 不要求实现或运行 220-instance 全量结果；只保留 1-2 个代表算例验证程序机制。same-dual runner 仅在以后确有实验需求时再做 | 现有 `Main`, `Verify`, `Solution` | 不参与当前程序复现百分比；不得用未跑 benchmark 否定已经实现的算法机制 |
 | 非目标 | 主论文结论把 ng-path 列为未来研究，且警告 PDP 非 elementary dominance 异常 | 当前 `NGRouteManager` 仍由 `completed` 永久禁止重访，不是标准 ng-route relaxation | 不得把它计入主论文已复现比例；paper exact profile 必须 `--nong` | `Main`, `ColumnGenerationSolver`, README | n>12 paper profile 的 exact gate 不再被 `ngEffective` 阻断 |
 
 下一轮按以下顺序快速推进，每项仍独立提交：
@@ -3126,13 +3128,14 @@ branching 的细节再以 `paper_required/ropke2009.pdf` 为准。
    独立配置和 actual dominance workload。
 4. **已关闭：代表性树级扩大证书**：现有 6-request fixture 已在 2 active SR rows 下关闭
    depth=2、5-node 树；后续只扩大默认 separation/真实大实例覆盖，不再重复同构 fixture。
-5. **下一实现：RC-family 两阶段节点调度**：先在继承 rows 下做 exact CG 并检查车辆数；
-   车辆数分数时立即 vehicle branch，不新增 cuts；车辆数整数时再进入 `RCI -> 2-path -> SR`
-   separation 并重解。
-6. **随后实现：随机化 2-path 协议**：`U[0,0.3]`、per-customer 多 trial、固定 seed、共享
-   complete-feasibility cache 和状态限额 fail-closed。
-7. **实验对照**：算法提交只跑 n=12 和一个稍大实例；完整 Table 2/3 runner 按下一实施卡
-   单独实现，FULL 继续仅作为诊断基线。
+5. **已关闭：RC-family 两阶段节点调度**：`b2e9e79` 已在继承 rows 下执行 Stage A；车辆数
+   分数时立即 vehicle branch，车辆数整数时才进入 `RCI -> 2-path -> SR` Stage B 并重解。
+6. **已关闭：随机化 2-path 协议**：`71f9c32` 已实现 `[0,0.3]`、per-customer 多 trial、固定
+   seed、feasibility cache、严格 flow 边界和状态限额 fail-closed。
+7. **下一实现：RC+ 输入派生**：只扩展现有 `PDPTWInstance/Main/Verify`，不新建平行 loader；
+   验证容量、时间窗、depot、precedence、固定车辆成本和重复变换保护。reverse 只读取明确提供
+   的文件；不实现论文未公开 demand permutation/seed 的 reverse generator。
+8. **验证口径**：后续算法提交只跑 tiny 双后端和 1-2 个代表算例；Table 2/3 不计入当前完成度。
 
 每个 Agent 开始前必须先回答：本轮修改关闭上表哪一行、exact/heuristic 边界在哪里、
 哪个命令能证伪错误实现、会修改哪些已有文件。若回答不清楚，不得先写代码。
@@ -3218,9 +3221,10 @@ deterministic engineering variant。
 的 row coefficient、DTI/PTI repair、exact min RC 和最终 objective 不变。真实算例仍只跑一个
 n=12 和一个 n=14，不在该提交中启动 220-instance 全量实验。
 
-##### 18.3.1.C 最终实验卡：Table 2 same-dual 与 Table 3 BCP
+##### 18.3.1.C 可选归档实验卡：Table 2 same-dual 与 Table 3 BCP
 
-算法实现完成不等于论文实验表已复现。主论文有两套不同协议，不能混成“六次独立运行”：
+本卡不参与当前程序复现完成度，仅在以后明确要求复现论文实验表时启用。主论文有两套不同
+协议，不能混成“六次独立运行”：
 
 1. Table 2 pricing comparison：在同一 master 运行的每个 pricing iteration，冻结相同 request/
    fleet/SR/robust/branch dual 和 active rows，用 Fw-S、Bw-S、Bi-St-SW、Bi-St-SS、Bi-Dy-SW、
@@ -3291,9 +3295,9 @@ pricingContextVersion==solvedVersion` 能给 lower bound、Phase-I infeasibility
 `paperArcReduced=true` 表示论文第 526 页的 arc-reduced 主体已实现；
 `heuristicIgnoreOpen=true,paperIgnoreOpen=true,paperHeuristic=true` 表示第 527 页忽略 open
 requests 的 heuristic dominance 已接通并实际记录，但它只属于 non-exhaustive heuristic pass。
-另一个独立缺口是 RC/RC+ 系列先做
-vehicle-count branching、再分离 cuts 的特殊控制流；当前通用节点顺序仍是
-`RCI -> 2-path -> SR -> branching`，不能把该 profile 写成论文全部实例组调度的逐项复刻。
+RC/RC+ 系列的特殊控制流已由 `b2e9e79` 接通：Stage A 先在继承 rows 下完成 exact CG，
+车辆数分数时立即 vehicle branch；车辆数整数时才执行 `RCI -> 2-path -> SR` Stage B。
+`a39046e` 进一步用独立 DFS priority 保证同层 `>=` child 先处理，不依赖 node id 副作用。
 
 `Verify.checkPaperExactProfileContract` 已检查 profile 默认值、Bi-Dy-SS、TAILORED、depth-first、
 K=8、unrestricted exact fallback limits、raw/derived ignore-open 配置和 `SOLVER_CONFIG` 字段。
@@ -3899,20 +3903,174 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
    workload 表已复现；
 7. README 的差距、证据和限制与当前 HEAD 同步。
 
-当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance 和 backward suffix
-arrival-function dominance 已在 elementary 模式闭合。第 3 项已在四类 tiny tree（含真实 SR separation/child inheritance 与
-`SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14/n=16 上成立，但尚未覆盖
-默认 cut cap 下的任意规模非整数树；第 6 项的实例稳定性已具备，论文策略
-统计基础设施、代表性输出、n>40 SR separation、arc-reduced/ignore-open/exact 两级定价和可审计
-paper exact profile 已完成，但 RC/RC+ 特殊 branch-before-cuts 调度、随机化 2-path 参数、
-显式 `>=` child priority 和全量 strategy/workload 矩阵仍未完成。因此现阶段
-应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
-root-level cut-aware B&P、一个 active-row fractional child tree、一个无 cuts 两层
-SET_OUTFLOW tree、一个 default-cap K3+C5 真实 SR lifecycle、dynamic final-boundary 路线证书、
-backward duration arrival-function、elementary SR tailored dominance、arc-reduced +
-ignore-open -> exact model-version gate、2-SR depth-2 tree，以及 node/tree 配对的
-`PAPER_STATS v1` / `PAPER_HEURISTIC_STATS v2` 管线已闭合；默认 separation 下更广树级证书、
-RC-family 调度、随机 2-path、新 row family validity 证明和论文实验配置仍未完成。
+当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance、backward suffix
+arrival-function、RC-family Stage A/Stage B、显式 `>=` DFS priority 和随机化 2-path 已在
+elementary paper profile 中闭合。第 3 项已在四类 tiny tree（含真实 SR separation/child
+inheritance 与 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14/n=16 上成立，
+但不外推为任意规模树证明。现阶段程序级剩余项是 RC+ 内存派生（含显式
+`RC_PLUS_REVERSE` 文件上的同一放宽）及其回归，以及 README 与 HEAD 的最终逐项审计。
+reverse generator 因未公开 demand permutation/seed 不属于目标。全量 strategy/workload matrix
+和 benchmark 数值不是当前完成目标；未来新增 row family 仍必须单独证明 validity 与
+pricing-dual capability。
+
+### 18.12 当前权威交接：程序级复现（2026-07-24）
+
+本节是下一位 Agent 的**当前权威入口**。前面的章节保留了项目演进、反例和历史实现卡，
+其中出现的旧 commit 状态只能作为背景；若与本节冲突，以本节、当前源码和实时回归为准。
+
+#### 18.12.1 当前完成目标与非目标
+
+当前目标是复现论文算法对应的程序行为，不要求复现论文 Table 2/Table 3 的全量 benchmark
+数值。验收只使用 tiny 内存合同和 1-2 个代表算例。以下内容不计入当前完成百分比：
+
+1. 220 个实例的全量批跑结果；
+2. 原机器上的绝对运行时间和论文表格中的平均时间；
+3. same-dual 六策略回放 runner；
+4. reverse 数据集中未公开的随机 demand permutation；
+5. 未经论文或本地实例文件给出的实例名单推断。
+
+程序仍必须满足 exact correctness：任何用于 lower bound、prune、infeasibility 或 integer
+optimality 的节点都必须有当前 model version 下的 exhaustive exact pricing 证书。heuristic
+pricing、随机 cut separation 和状态限额可以少找到列或 cut，但不能生成无效证明。
+
+#### 18.12.2 仓库与协作边界
+
+- 工作目录：`G:\optbp\PDPTW20260528\PDPTW20260528`。
+- 当前分支：`codex/pdptw-paper-reproduction`。
+- 只能使用 PowerShell 工作流。
+- 不读取或修改 `Pattern`、`reference`。
+- 不批量删除文件；若确有需要，必须先取得用户审批。
+- 不新增平行 source tree、runner tree 或测试目录；优先扩展现有 Java 类和 `Verify.java`。
+- 不暂存 `.agent/`、PDF、`paper_required/`、`reference/`、`lib/`、`milp/`。
+- 每个提交只关闭一个可证伪合同，显式列出 `git add -- <files>`，禁止 `git add .`。
+
+最近的关键提交：
+
+```text
+71f9c32 feat: reproduce randomized two-path separation
+a39046e feat: prioritize up branches in depth-first search
+b2e9e79 feat: schedule RC cuts after vehicle branching
+079daa4 feat: model RC vehicle fixed cost
+6444514 feat: add explicit paper instance groups
+2c81c19 refactor: separate cut rows from separation control
+631b8b7 feat: add paper ignore-open pricing heuristic
+```
+
+#### 18.12.3 现有目录内的职责划分
+
+| 位置 | 唯一职责 | 后续修改约束 |
+|---|---|---|
+| `pdp/Main.java` | CLI、文件入口、paper group 选择、solution 写出 | 不创建第二个 experiment runner；实例变换只调用数据/配置层的已有方法 |
+| `pdp/SolverConfig.java` | profile 默认值、paper group、结构化配置行 | 所有随机/限额/派生选择必须进入 `SOLVER_CONFIG` |
+| `pdp/data/PDPTWInstance.java` | 不可变实例、节点编号、travel/arc 预计算 | RC+ 等派生返回新实例；禁止原地改 Node/Request |
+| `pdp/solver/PDPTWSolver.java` | 顶层 LP/B&P 流程和 Solution 汇总 | 不复制 pricing/master/branch 实现 |
+| `pdp/colgen/ColumnGenerationSolver.java` | Phase-I/II、RMP/定价循环、cut separation gate | heuristic 永远不能签发 exact 证书 |
+| `pdp/colgen/MasterProblem.java` | request/fleet/SR/robust/branch rows 和 dual | row 顺序、sense、人工变量类型必须与 pricing 快照一致 |
+| `pdp/labeling/BidirectionalLabelingSolver.java` | 七种 pricing strategy、half-way、merge | exact route set/min RC 是首要不变量 |
+| `pdp/labeling/ResourceExtensionFunction.java` | forward/backward REF、DTI/PTI repair | 新 row dual 必须先证明 additive pricing 表示 |
+| `pdp/cuts/CutManager.java` | SR、RCI、2-path separation 与 row 生命周期 | 随机噪声只改变 candidate growth，不改变真实 flow/row 数学定义 |
+| `pdp/branching/BranchAndPrice.java` | node 调度、两阶段 RC 流程、分支、树证书 | limited/artificial node 保持 open；禁止伪 prune |
+| `pdp/Verify.java` | 所有内存 oracle、合同和代表性 probe | 不新建碎片化测试文件；失败必须能定位到论文不变量 |
+
+#### 18.12.4 当前与目标 paper exact 执行路径
+
+当前 HEAD 已闭合固定成本以后的控制流；最前端 RC+ 派生仍是下一实现项。完成该项后的完整
+单节点流程如下：
+
+```text
+load instance
+  -> apply paper group: RC+ due/capacity derivation (pending) + vehicle fixed cost (current)
+  -> build initial real + artificial columns
+  -> heuristic arc-reduced pricing (ignore-open dominance)
+  -> unrestricted exact pricing on the same solved model version
+  -> RC-family Stage A: inherited rows only, no new separation
+       -> fractional fleet: vehicle branch immediately
+       -> integer fleet: Stage B, RCI -> randomized 2-path -> SR
+  -> non-RC-family: RCI -> randomized 2-path -> SR in normal CG
+  -> branch priority: vehicle count, then SET_OUTFLOW
+  -> depth-first queue: >= child has explicit higher priority
+  -> incumbent validator + exact tree-status/global-LB audit
+```
+
+heuristic pass 找不到列、只找到重复列或达到任意 heuristic 限额时，必须在相同 model version
+立即运行 unrestricted exact pass。只有 exact pass 的 `COMPLETE`、`exhaustive=true`、
+`pricingContextVersion==solvedVersion` 才能关闭当前 RMP。
+
+#### 18.12.5 已关闭的论文程序机制
+
+1. forward/backward/full/static/dynamic 七种定价策略和 SS/SW dominance；
+2. static/dynamic half-way boundary、非仓库最终 merge 和 exact route replay；
+3. backward suffix arrival function 与最大路线时长 dominance；
+4. elementary SR(l=2, |U|=3)、tailored SR dominance 和 n>40 separation；
+5. RCI/2-path directed robust rows、GE/LE dual sign、DTI/PTI repair；
+6. randomized 2-path：all customer starts、5 trials、paper noiseMax=0.3、严格 `<2`/`>3`、
+   ordered exact feasibility、complete/incomplete cache 和 fail-closed state cap；
+7. 词典序 Phase-I/II、base/robust/branch 三类人工变量；
+8. vehicle-count 与 SET_OUTFLOW branching、RC Stage A/Stage B、显式 `>=` DFS priority；
+9. integer incumbent 对 binary theta、路线、覆盖、fleet、branch rows 和 objective 的复核；
+10. node/tree `PAPER_STATS v1` 和 heuristic `PAPER_HEURISTIC_STATS v2` 聚合合同；
+11. RC/RC+ 每条非空路线固定车辆成本 10000；
+12. paper profile 的 elementary、NG off、Bi-Dy-SS、arc-reduced/ignore-open/exact 配置。
+
+#### 18.12.6 当前真实剩余程序项
+
+当前唯一明确的输入派生缺口是 RC+：论文把原 RC 实例所有时间窗右端增加25，并把车辆容量
+增加10。实现必须在现有不可变实例结构中返回派生副本，保留 id、request mapping、坐标、
+ready time、service、load、车辆数和固定车辆成本，并重新计算 travel/feasible-arc 数据。
+
+reverse 不是一个可凭空完整重建的确定性程序步骤。论文除交换 pickup/delivery、使用
+`[b_end-b_i, b_end-a_i]` 时间窗外，还随机置换 request demands，但未公布 permutation/seed。
+因此当前程序只应读取明确给出的 reverse 实例文件；不得自行选择随机 seed 后宣称生成了论文
+原 reverse 数据集。`RC_PLUS_REVERSE` 可在一个明确的 RC reverse 文件上应用 RC+ 的 due/capacity
+放宽，因为该放宽与论文 reverse 时间窗公式的右端变化一致。
+
+完成 RC+ 后仍需做一次最终审计：搜索 README 和源码中的旧“未实现”描述；确认所有 paper
+group 配置、派生标记、固定成本和 solver 输出一致；只保留无法由现有论文/文件证明的限制项。
+
+#### 18.12.7 RC+ 最小实施卡
+
+1. 在 `SolverConfig.PaperInstanceGroup` 增加 `usesRcPlusRelaxation()`；
+2. 在 `PDPTWInstance` 增加幂等的不可变派生方法，不修改 `Node`/`Request` 类结构；
+3. 对每个 depot/pickup/delivery 创建同属性新 Node，仅 due time `+25`；
+4. capacity `+10`；若现有 `maxRouteDuration` 明确等于 depot planning horizon，则同步 `+25`，
+   否则保留独立 route-duration constraint；
+5. `withVehicleFixedCost()` 必须保留派生标记，且“先 fixed cost 后 RC+”与相反顺序等价；
+6. `Main` 通过一个集中方法应用 group，禁止分散写两次 if；
+7. `SOLVER_CONFIG` 输出 `rcPlusDerived=true|false`；
+8. `Verify` 检查原实例不变、派生幂等、所有节点属性、capacity/horizon、fixed-cost 交换律、
+   RC/RC_PLUS/RC_PLUS_REVERSE group mapping 和非 RC+ 不变性。
+
+#### 18.12.8 每次提交的最小验证矩阵
+
+```powershell
+Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
+$cplexJar = 'D:\Application_install\Cplex\cplex\lib\cplex.jar'
+$env:Path = 'D:\Application_install\Cplex\cplex\bin\x64_win64;' + $env:Path
+$sources = @(Get-ChildItem src\main\java -Recurse -Filter '*.java' |
+    ForEach-Object { $_.FullName })
+& javac -encoding UTF-8 -cp $cplexJar -d target\classes $sources
+java -cp "target\classes;$cplexJar" pdp.Verify --tiny-oracle
+java -cp "target\classes;$cplexJar" pdp.Verify --tiny-bp
+java -cp 'target\classes' pdp.Verify --tiny-oracle
+java -cp 'target\classes' pdp.Verify --tiny-bp
+```
+
+实例派生或 objective 改动再补一个 n=12。验证 RC+ 时必须显式使用
+`--paper-exact --paper-group=RC_PLUS`，不能依赖 AA 文件名推断（AA 默认只推断为 `RC`），并检查
+solution 首行的 `rcPlusDerived=true`。只有当改动会影响规模行为时才补一个 n=14。
+不得以目标值相等替代 modelVersion、artificial mass、exhaustive pricing、tree status 和 route
+feasibility 证书。
+
+#### 18.12.9 下一位 Agent 开工前检查单
+
+1. `git status --short --branch`，确认只处理本轮 tracked 文件；
+2. 阅读本节和目标方法附近源码，不从历史 TODO 直接推断当前缺口；
+3. 写明本轮关闭的论文条款、exact/heuristic 边界和反例；
+4. 修改前确认不需要新文件；若现有类可承载，禁止新增；
+5. 先加/扩展 `Verify` 合同，再做生产路径接线；
+6. 运行双 backend tiny suite；高风险时只加一个代表算例；
+7. `git diff --check` 后显式暂存并做单一主题提交；
+8. 更新本节的完成状态和最后的 Codenote 优化项。
 
 ## 19. Codenote/优化空间（文档最终章节）
 
