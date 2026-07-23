@@ -164,7 +164,7 @@ public class BranchAndPrice {
                     (System.currentTimeMillis() - startTime) / 1000.0,
                     rootOptimal ? TreeStatus.OPTIMAL : TreeStatus.INCUMBENT_HEURISTIC,
                     openNodes.size(), prunedByBound, prunedByInfeasibility,
-                    rootNode.getLpObjective(), rootOptimal
+                    rootOptimal ? rootNode.getLpObjective() : Double.NaN, rootOptimal
                             ? "root LP integer and bound-certified"
                             : "root LP integer but bound tolerance was insufficient",
                     totalCgIterations, totalColumns, lastRmpObjective);
@@ -181,7 +181,7 @@ public class BranchAndPrice {
             return new BranchAndPriceResult(
                     Double.NaN, false, exploredNodes, bestIntegerColumns,
                     elapsedSeconds, TreeStatus.PRICING_LIMITED, openNodes.size(),
-                    prunedByBound, prunedByInfeasibility, rootNode.getLpObjective(),
+                    prunedByBound, prunedByInfeasibility, Double.NaN,
                     "fractional root had no valid paper-compatible branch candidate",
                     totalCgIterations, totalColumns, lastRmpObjective);
         }
@@ -262,6 +262,11 @@ public class BranchAndPrice {
         if (incompleteRelaxation) {
             treeStatus = TreeStatus.PRICING_LIMITED;
             terminationReason = "a node relaxation or branching decision was incomplete";
+        } else if (openNodes.isEmpty() && bestIntegerObjective == Double.MAX_VALUE
+                && prunedByInfeasibility == exploredNodes - 1
+                && prunedByInfeasibility > 0) {
+            treeStatus = TreeStatus.INFEASIBLE;
+            terminationReason = "all branch-and-bound nodes proven infeasible; no incumbent";
         } else if (openNodes.isEmpty() && bestIntegerObjective < Double.MAX_VALUE) {
             treeStatus = TreeStatus.OPTIMAL;
             terminationReason = "all branch-and-bound nodes processed or pruned";
@@ -281,7 +286,11 @@ public class BranchAndPrice {
         boolean treeClosed = treeStatus == TreeStatus.OPTIMAL;
         double reportedObjective = bestIntegerObjective < Double.MAX_VALUE
                 ? bestIntegerObjective : Double.NaN;
-        double globalLowerBound = globalLowerBound();
+        // A lower bound is exported only with a fully certified optimal tree.
+        // Limited, time-limited, node-limited and infeasible outcomes must not
+        // expose a stale or partial queue bound as a proof certificate.
+        double globalLowerBound = treeStatus == TreeStatus.OPTIMAL
+                ? globalLowerBound() : Double.NaN;
         System.out.printf("Tree status: %s, open=%d, prunedByBound=%d, "
                         + "prunedByInfeasibility=%d, globalLB=%s%n",
                 treeStatus, openNodes.size(), prunedByBound,
