@@ -99,6 +99,7 @@ public class Verify {
         try {
             failures += checkSubsetRowCutContract();
             failures += checkRobustRowContract();
+            failures += checkRobustSeparationContract();
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkDynamicHalfwayCases();
@@ -419,6 +420,76 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] robust row contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkRobustSeparationContract() {
+        PDPTWInstance instance = buildTightFourRequestInstance();
+        List<String> violations = new ArrayList<>();
+
+        BitSet roundedSet = bitSet(instance.getDeliveryIndex(0),
+                instance.getDeliveryIndex(1));
+        CutManager rciManager = new CutManager(instance);
+        if (rciManager.getRoundedCapacityRhs(roundedSet) != 2
+                || Math.abs(rciManager.getCutSetArcCoefficients(roundedSet)
+                    .getOrDefault(CutManager.RobustRow.arcKey(
+                            instance.getDeliveryIndex(0), instance.getEndDepotIndex()), 0.0)
+                    - 1.0) > TINY_TOL
+                || Math.abs(rciManager.getCutSetArcCoefficients(roundedSet)
+                    .getOrDefault(CutManager.RobustRow.arcKey(
+                            instance.getPickupIndex(0), instance.getDeliveryIndex(0)), 0.0))
+                    > TINY_TOL) {
+            violations.add("RCI kappa or directed delta+(S) coefficient");
+        }
+
+        PDPTWInstance twoPathInstance = buildTwoPathInfeasibleInstance();
+        List<Column> columns = Arrays.asList(
+                new Column(0, routeForRequests(twoPathInstance, 0), 0.0, 0.0,
+                        twoPathInstance),
+                new Column(1, routeForRequests(twoPathInstance, 1), 0.0, 0.0,
+                        twoPathInstance));
+        double[] solution = {0.5, 0.5};
+        BitSet twoPathSet = bitSet(twoPathInstance.getPickupIndex(0),
+                twoPathInstance.getDeliveryIndex(0), twoPathInstance.getPickupIndex(1),
+                twoPathInstance.getDeliveryIndex(1));
+        CutManager manager = new CutManager(twoPathInstance);
+        CutManager.TwoPathFeasibility ordered =
+                manager.checkTwoPathOrderedFeasibility(twoPathSet);
+        List<CutManager.RobustRow> first = manager.separateTwoPathCuts(columns, solution);
+        List<CutManager.RobustRow> duplicate = manager.separateTwoPathCuts(columns, solution);
+
+        boolean exactTwoPathRow = false;
+        Map<Long, Double> expectedArcs = manager.getCutSetArcCoefficients(twoPathSet);
+        for (CutManager.RobustRow row : first) {
+            if ("2PATH".equals(row.getFamily())
+                    && row.getSense() == CutManager.RobustRow.Sense.GE
+                    && Math.abs(row.getRhs() - 2.0) <= TINY_TOL
+                    && row.getArcCoefficients().equals(expectedArcs)
+                    && row.getRouteCoefficient(columns.get(0).getNodeSequence())
+                        + row.getRouteCoefficient(columns.get(1).getNodeSequence())
+                        < 4.0 - TINY_TOL) {
+                exactTwoPathRow = true;
+                break;
+            }
+        }
+        if (!ordered.complete() || ordered.feasible()) {
+            violations.add("ordered pred(S)->S->succ(S) infeasibility oracle");
+        }
+        if (!exactTwoPathRow || first.isEmpty()) {
+            violations.add("violated two-path row separation");
+        }
+        if (!duplicate.isEmpty() || manager.getNumRobustRows() != first.size()) {
+            violations.add("two-path duplicate filtering");
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] robust separation contract: RCI kappa/delta+, "
+                    + "ordered two-path feasibility, row sense/rhs, violation and duplicate");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] robust separation contract: " + violation);
         }
         return violations.size();
     }
@@ -1079,6 +1150,18 @@ public class Verify {
                 tinyRequest(3, 7, 8, 0, 5, 0, 6, 6, 15, 9, 22, 2));
         return new PDPTWInstance("tiny-tight-4", start, end, requests,
                 4.0, 40.0, 4);
+    }
+
+    private static PDPTWInstance buildTwoPathInfeasibleInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        Node end = new Node(5, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 100, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 1, 0, 1, 1, 0, 1, 0, 50, 1),
+                tinyRequest(1, 3, 4, -1, 0, -1, 1, 0, 1, 0, 50, 1));
+        return new PDPTWInstance("tiny-two-path-infeasible", start, end,
+                requests, 10.0, 100.0, 2);
     }
 
     private static PDPTWInstance buildDurationTwoRequestInstance() {

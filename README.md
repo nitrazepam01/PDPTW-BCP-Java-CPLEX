@@ -577,8 +577,8 @@ pricing 前向在 pickup 计数，后向在 delivery 计数，并在 merge 时�
 - 当前支配要求每个 cut 的 visit count 完全相等，正确时会更保守，但标签数更大。
 - 当前 60-cut 选择采用 violation 降序、request id 字典序稳定 tie-break；这是确定性工程
   规则，不声称是 Jepsen 原文规定的排序。
-- robust arc row 的逐弧 coefficient、sense、master/pricing dual 和 DTI/PTI repair 已接入；当前仍
-  缺少 rounded-capacity 和 2-path 的实际 separation。
+- robust arc row 的逐弧 coefficient、sense、master/pricing dual 和 DTI/PTI repair 已接入；
+  rounded-capacity 与 2-path 已有确定性工程化 separation，论文随机 heuristic 参数仍未声称复现。
 
 ### 5.10 Branch-and-Price
 
@@ -650,8 +650,8 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
 | SR tailored dominance | visit count 必须相等 | 保守 correctness 版本 | `Label.dominates` | 与保守版本结果一致；tailored 仍待性能实现 |
 | robust arc row plumbing | 逐弧 coefficient、GE/LE sense、Phase-I、master dual、pricing arc cost | 已实现 | `CutManager`, `MasterProblem`, pricing | row order、dual sign、Phase-I、direct RC audit |
-| rounded-capacity robust cuts | 确定性候选扩展、kappa(S)、delta+(S) row separation 已实现 | 已实现工程化版本 | `CutManager`, `MasterProblem`, pricing | 2-path separation 和更完整的 cut regression |
-| 2-path robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | 同上 | ordered feasibility + separation test |
+| rounded-capacity robust cuts | 确定性候选扩展、kappa(S)、delta+(S) row separation 已实现 | 已实现工程化版本 | `CutManager`, `MasterProblem`, pricing | robust separation contract 和跨实例回归 |
+| 2-path robust cuts | 有序 `pred(S)\\S -> S -> succ(S)\\S` label-setting 与 deterministic separation 已实现 | 已实现工程化版本 | 同上 | 更完整的跨实例 separation 回归 |
 | robust dual 后修复 DTI/PTI | forward DTI、backward PTI 和 merge repair 已实现 | 已实现基础闭环 | pricing cost preparation | 7 策略 exhaustive oracle、路线 RC 不变性 |
 | 车辆数优先分支 | 有初步实现 | 不闭环 | `BranchAndPrice`, `MasterProblem` | branch dual 进入 pricing |
 | 顶点集合出流分支 | 未实现 | 未实现 | `BranchingRule`, `BranchAndPrice` | 两子节点覆盖父节点可行域 |
@@ -1243,7 +1243,7 @@ SR 测试：
 
 #### Phase 4B：robust cuts
 
-状态：`ROBUST ARC ROW + PHASE-I + DTI/PTI PRICING DONE`，`RCI/2-PATH SEPARATION PENDING`
+状态：`ROBUST ARC ROW + PHASE-I + DTI/PTI PRICING DONE`，`RCI/2-PATH SEPARATION DONE`
 （2026-07-23）。
 
 论文使用：
@@ -1269,10 +1269,15 @@ robust row dual 形成弧成本贡献。当前已完成：
 4. 证明任意完整可行路线的总 reduced cost 在修复前后不变。
 5. merge correction 同时纳入修复量。
 
-当前未完成：
+当前已完成的 separation：
 
 - rounded-capacity 的 `kappa(S)`、候选集合生成和确定性 separation。
-- 2-path 的 ordered PDPTW feasibility test 和 separation。
+- 2-path 的 ordered PDPTW feasibility test 和 deterministic separation。
+
+当前 separation 的边界：候选构造固定为零随机扰动、最小 fractional outflow 扩展、flow>3 停止、
+active robust row cap=60、ordered label-setting 状态上限=500000。它是可重复的工程化实现，
+不是论文没有唯一给出的随机参数的声称复现；达到状态上限时保守跳过该候选，不把有限搜索当作
+不可行性证明。
 
 验收：
 
@@ -2084,13 +2089,13 @@ boundary label 的更新语义以及 tie 选择完全不变。
 
 ## 16. 当前最优先的下一项工作
 
-Phase 0、Phase 1、Phase 2、Phase 3、Phase 4A，以及 Phase 4B 的 robust arc row/DTI-PTI
-基础闭环已完成。rounded-capacity separation 已完成一个确定性、可回归的工程化版本；当前
-优先任务是完成 2-path separation，branching 仍应等 robust cut separation 回归充分后再推进：
+Phase 0、Phase 1、Phase 2、Phase 3、Phase 4A，以及 Phase 4B 的 robust row、DTI/PTI、
+rounded-capacity 和 2-path 基础闭环已完成。当前优先任务转为按论文替换 branching，并建立
+节点级 exact CG/BCP 最优性状态：
 
 ```text
-rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation（已完成）
-实现 2-path 的 pred(S)\S -> S -> succ(S)\S ordered feasibility test
+rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation（已完成工程化版本）
+2-path 的 pred(S)\S -> S -> succ(S)\S ordered feasibility test（已完成工程化版本）
 固定并打印 separation seed、重复次数和阈值，不猜测论文未给出的随机参数
 保持 robust cuts 先于 SR cuts 的分离顺序
 ```
@@ -2098,8 +2103,9 @@ rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation（已�
 本次 n=14 实测（`PDPTW_instances/RC/t_AA40_14.ll`，命令
 `run.bat ... --robust --nong --pricing=dynamic`）：6 次 CG，1167 列，1168 行模型，
 RMP=498.4906，SR cuts=60，robust Phase-I mass=0，artificial mass=0，3 辆车的可行启发式解，
-耗时约 1.75 s（无 robust 对照约 1.22 s）。该实例本轮没有触发新增 rounded-capacity row；这不代表 separation 对所有实例
-都为空。当前结果是 `PRICING_COMPLETE` 的 LP/启发式状态，不是完整 BCP 最优性证明。
+耗时约 2.10 s（无 robust 对照约 1.18 s）。该实例在 2-path 接入后的回归中没有触发新增
+rounded-capacity 或 2-path row；这不代表 separation 对所有实例都为空。当前结果是
+`PRICING_COMPLETE` 的 LP/启发式状态，不是完整 BCP 最优性证明。
 
 rounded-capacity 工程化规则固定为：从单客户节点和 pickup-delivery 对生成候选，按 fractional
 outflow 最小节点扩展，按 violation 降序和节点字典序稳定排序，使用
@@ -2110,3 +2116,400 @@ outflow 最小节点扩展，按 violation 降序和节点字典序稳定排序�
 所需原文。后续来源边界必须保持：Ropke 2009 支持 robust row、RCI/2-path、forward DTI
 和 branching 描述，但 backward PTI 与双向 merge repair 应依据目标 Gschwind 2018，不能
 错误归因。默认 `AA30_12` 带 cuts/NG 仍没有 proven LP bound。
+
+## 17. 深度复现交接手册（2026-07-23）
+
+本节是后续 Agent 的唯一执行入口。目标不是重新解释 PDPTW，而是把论文算法合同、
+当前 Java 类的责任边界、已经有的证据、下一处应修改的位置和不能声称的结果连成
+一条可执行路径。老师要求在当前项目结构内继续实现，因此本节明确禁止新建平行
+solver、平行 master 或第二套测试框架。
+
+### 17.1 当前范围与硬约束
+
+当前本地目标论文是 Gschwind, Irnich, Rothenbächer and Tilk (2018)：
+
+    G:\optbp\PDPTW20260528\PDPTW20260528\Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
+
+允许使用的辅助原文已经放入 paper_required：
+
+| 来源 | 只用于什么 |
+|---|---|
+| Gschwind et al. (2018) | 双向 labeling、DTI/PTI、dynamic half-way、SR、robust row、论文 branching 和实验口径 |
+| Ropke and Cordeau (2009) | RCI/2-path 定义、分离 heuristic、DTI 变换和 set-outflow/vehicle branching |
+| Kohl et al. (1999) | 2-path 的 TSPTW/有序可行性思想 |
+| Jepsen et al. (2008) | SR 公式、l=2、三请求枚举和 tailored dominance 背景 |
+| Righini and Salani (2006) | bidirectional half-way 和兼容 merge 背景 |
+
+不要读取、不要修改、不要加入提交：
+
+    Pattern/
+    reference/
+    paper_required/
+    milp/
+    lib/
+    .agent/
+    论文 PDF 文件
+
+这些目录可以存在于工作区，但不属于当前 Java 项目的 Git 交付内容。不要使用批量
+删除命令；不要使用 git add .；每次只暂存明确的 tracked 文件。
+
+当前分支和基线提交：
+
+    branch: codex/pdptw-paper-reproduction
+    baseline: 646613a feat: add deterministic rounded-capacity separation
+
+本节末尾的优化空间只讨论正确性闭环之后的性能工作，不能用优化替代论文合同或
+测试证据。
+
+### 17.2 论文合同与源码映射
+
+项目真实数据流：
+
+~~~mermaid
+flowchart TD
+    A["Main CLI / SolverConfig"] --> B["PDPTWSolver"]
+    B --> C["ColumnGenerationSolver"]
+    B --> D["BranchAndPrice"]
+    C --> E["MasterProblem / RMP"]
+    C --> F["CutManager"]
+    C --> G["BidirectionalLabelingSolver"]
+    F --> E
+    E -->|request, fleet, robust, SR duals| G
+    G --> H["ResourceExtensionFunction"]
+    H --> I["forward/backward labels"]
+    I --> J["merge and complete routes"]
+    J --> C
+    D --> C
+    D --> E
+    K["Verify.java"] --> F
+    K --> G
+    K --> E
+~~~
+
+#### A. 输入和节点编号
+
+PDPTWInstance 将节点固定为：
+
+    0, pickup(0), delivery(0), pickup(1), delivery(1), ..., endDepot
+
+不能假设 benchmark 文件中的原始客户编号等于内部数组下标。后续实现必须调用
+getPickupIndex(requestId)、getDeliveryIndex(requestId)、getRequestId(node)。
+Node.getLoad() 在 pickup 上为正、delivery 上为负；容量资源始终检查
+0 <= load <= Q。PDPTWInstance.isFeasibleArc 只提供基础弧过滤，真正的当前时间、
+等待、due time 和 route duration 仍需在资源扩展中检查。
+
+#### B. Master / Column Generation
+
+MasterProblem 的行顺序必须保持：
+
+    request partitioning rows
+    fleet row
+    robust arc rows
+    SR rows
+    branch rows
+
+增加任意新行后，必须同步人工列和真实列系数、row offsets、解后 dual 数组、
+ColumnGenerationSolver 的 pricing 输入、ResourceExtensionFunction 的 route audit、
+以及 artificial/Phase-I 统计和最优性门控。
+
+每轮列生成的顺序是：
+
+    solve current RMP
+    if no positive robust Phase-I mass:
+        RCI separation
+        2-path separation
+        add pending robust rows
+        SR separation
+        add allowed branch rows
+    solve pricing with current duals
+    audit and insert negative columns
+    repeat until pricing is exhaustive and no negative route remains
+
+当前代码已经把 RCI -> 2-path -> SR 接入同一循环。任何后续 cut family 不得绕过这个
+顺序，也不得在 RMP 仍有正 Phase-I mass 时把状态标成 exact。
+
+#### C. 约化成本和 DTI/PTI
+
+基础完整路线 reduced cost：
+
+    c(route) - fleetDual - sum(requestDual[r] for served r)
+
+robust row 的每条有向弧系数必须沿完整 node sequence 逐弧累加，不能按 served request
+集合近似。GE/LE row 的 signed dual 进入 pricing arc cost；完整路线的 direct RC 必须
+与 label/merge 结果相等。
+
+robust dual 会破坏原始 reduced-cost matrix 的 DTI 或 PTI。当前实现的合同是：
+
+    forward: repair DTI
+    backward: repair PTI
+    merge: repair delta must cancel on every complete route
+
+Ropke 2009 的 theta 是每个 request 对所有 i,k 的最大违反量；目标论文把这个思想用于
+robust cuts 后的双向强 dominance。后续改变 row 或 dual 符号时，必须重新运行
+ResourceExtensionFunction 的 forward DTI、backward PTI 和 Verify 的 complete-route
+repair invariance。
+
+#### D. SR cuts
+
+论文只使用：
+
+    SR(U, l): sum_r floor(a_r(U) / l) * lambda_r <= floor(|U| / l)
+    l = 2
+    |U| = 3
+
+当前 separation 是三请求组合枚举、violation 降序、字典序稳定 tie-break、active cap=60。
+forward 在 pickup visit parity 上累计，backward 在 delivery visit parity 上累计，merge 要修正
+前后标签对同一请求的 double count。SR 是 non-robust cut，必须通过 parity resource，
+不能只作为一条简单 arc row。
+#### E. Rounded-capacity RCI
+
+对 S subset of pickup/delivery nodes：
+
+    x(delta+(S)) >= kappa(S)
+    kappa(S) = max(1,
+        ceil(q(pred(S) \ S) / Q),
+        ceil(-q(succ(S) \ S) / Q))
+
+当前 CutManager 的候选扩展：从每个 customer node，以及每个 pickup-delivery pair 开始；
+每次选择加入后 fractional outflow 最小的节点；收集 rhs-flow 超过阈值的候选；按
+violation 降序与 bitset key 字典序稳定排序；只保留 active robust row cap 内的行。
+行系数是 feasible directed arcs 从 S 离开的数量。
+
+这是 deterministic engineering variant。Ropke 2009 的原始 heuristic 用 f(S) 和随机
+alpha 参数多次调用；当前实现没有声称恢复这些未唯一公开的工程参数。若未来做论文
+口径实验，必须增加显式 SolverConfig 参数、固定 seed、调用次数、权重和日志字段，
+不能暗中改变当前 deterministic 版本。
+
+#### F. 2-path cuts
+
+论文不接受“只检查 S 内部是否存在一条 TSP route”作为充分检查。有效条件是：
+
+    x(delta+(S)) >= 2
+
+当且仅当不存在一条满足容量、time window、pairing/precedence 的单车路径，且该路径
+按三个阶段访问：
+
+    pred(S) \ S -> S -> succ(S) \ S
+
+当前 CutManager 的实现合同：
+
+1. 从每个 customer node 作为 seed；
+2. 逐步加入使 x(delta+(S)) 最小的未加入节点；
+3. 当 flow > 3 时停止该 seed；
+4. 对 flow < 2 的集合调用 exact ordered label-setting；
+5. 前一阶段全部访问完才进入下一阶段；
+6. delivery 只有在对应 pickup 已访问后才可扩展；
+7. 每个状态检查基础弧、等待、due time、capacity 和 route duration；
+8. 对相同 (lastNode, visitedRequiredNodes) 保留最早时间；
+9. 状态超过 500000 时返回 limited，不加入 cut；
+10. 有效行是 family=2PATH、sense=GE、rhs=2、有向 delta+(S) 系数；
+11. 重复行由 RobustRow 的数学等价判断消除。
+
+论文使用随机 U[0, 0.1] 噪声；当前实现固定 noise=0.0 并在第一次 separation 时打印
+noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能称为工程化实现。
+
+### 17.3 已实现、已验证、只能有限声称
+
+| 模块 | 当前状态 | 证据 | 不能声称 |
+|---|---|---|---|
+| 基础 RMP/CG | 有显式 status、modelVersion、artificial 门控 | build、tiny CG certificate | 所有大实例都 exact |
+| 七种 pricing | FULL、STATIC-SS/SW、DYNAMIC-SS/SW、FORWARD、BACKWARD | 48 dual x 7 strategies = 336 runs, 0 failures | 论文完整 workload 统计 |
+| DTI/PTI | forward/backward repair 和 merge correction | tiny direct RC audit | 未覆盖所有未知 row family |
+| SR | l=2、三请求、cap=60、parity/merge | SR contract | tailored dominance 已完成 |
+| robust row | directed coefficient、GE/LE、Phase-I、dual propagation | robust row contract | branching row 已完成 |
+| RCI | deterministic candidate heuristic | RCI kappa/delta+ contract | 论文随机 separation 参数 |
+| 2-path | deterministic seed expansion + ordered feasibility | 2-path time-window contract | 大规模 separation 完整实验 |
+| n=12 | AA30_12 exact elementary no cuts/NG baseline 421.69942981 | existing README run record | 带 cuts/NG 的 proven bound |
+| n=14 | t_AA40_14 dynamic, robust/no-robust 在 2-path 接入后均为 498.4906 | run output and route audit | 完整 BCP integer optimum |
+| branching | experimental vehicle/arc/precedence paths | source inspection only | 论文 set-outflow branching |
+| BCP tree | root/limited states propagated | source status guards | full-tree optimality |
+| experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
+
+按功能覆盖估计，核心程序约 60%-65% 已有可运行实现；按严格的完整论文
+Branch-Cut-and-Price 复现估计约 35%-40%。这个数字不应替代逐项验收表，尤其不能
+把一个 n=14 可行解当作整数最优证明。
+
+### 17.4 当前未实现项和推荐顺序
+
+#### 1. 论文 branching
+
+Gschwind 2018 和 Ropke 2009 的 exact branching 不是单弧 forbid/force。顺序应是：
+
+1. 先对车辆数 z = x(delta+(0)) 做 floor/ceil 分支；
+2. 如果车辆数已经整数，再用 greedy 找 fractional vertex subset S；
+3. 生成 x(delta+(S)) <= floor(value) 与 x(delta+(S)) >= ceil(value)；
+4. 两条 row 都进入 MasterProblem 的 branch-row 区域；
+5. branch dual 沿同一 RobustRow/DTI/PTI 管线进入 pricing；
+6. 证明两个 child 覆盖父节点整数可行解且不重叠。
+
+当前 BranchingRule/BranchAndPrice 仍含 ARC_FORBID、ARC_FORCE、PRECEDENCE 路径，
+MasterProblem 也没有通用 set-outflow branch row。下一提交不应继续扩展旧 arc branch；
+应在已有 BranchingRule、MasterProblem、BranchAndPrice 中添加最小 SET_OUTFLOW 类型，
+先完成 vehicle-count 单元合同，再完成 subset row 合同。
+
+#### 2. 节点级 exact CG 和 BCP 状态
+
+必须区分：
+
+    RMP_INFEASIBLE
+    PRICING_LIMITED
+    PRICING_COMPLETE
+    LP_OPTIMAL
+    INCUMBENT_HEURISTIC
+    BCP_OPTIMAL
+
+只有节点 pricing exhaustive、模型版本已求解、人工变量为零、所有 active rows 都已
+计入、branch dual 已生效时，节点 lower bound 才能用于 prune。全树只有 open node 为空、
+incumbent 已独立 RouteChecker 复核、所有被剪枝节点都有合法 bound 时才可报告 BCP_OPTIMAL。
+
+需要补的字段和输出仍应放在 BranchAndPriceResult / CGResult，不新建日志框架：
+
+    openNodes
+    processedNodes
+    prunedByBound
+    prunedInfeasible
+    nodeExactCount
+    nodeLimitedCount
+    globalLowerBound
+    incumbentCost
+    terminationReason
+
+#### 3. dynamic half-way 语义审计
+
+当前 dynamic solver 已有 H_F/H_B 边界统计和 tiny boundary contract，但 finishPricing
+仍需审计：不能只用最终 (H_F + H_B) / 2 过滤所有 merge candidates。论文语义要求
+forward label 在自己的 H_F 之前、backward label 在自己的 H_B 之后结束，并保证兼容
+pair 不被错误丢弃。下一步先写一个保存每个 label crossing boundary 的 tiny case，再修改
+BidirectionalLabelingSolver，不要先做性能优化。
+
+#### 4. SR tailored dominance
+
+当前 equality dominance 是保守 correctness 版本。Jepsen tailored dominance 需要把
+parity/visit-count 变化和 sigma penalty 纳入 dominance，且必须证明不会删去最优 route。
+只有 fixed-dual exhaustive oracle 和 tailored-vs-conservative route set 对照都通过后才
+启用默认配置。
+
+#### 5. NG 与论文边界
+
+目标论文 pp.529 将 ng/state-space relaxation 作为未来方向，不是论文六策略的已实现
+组件。因此：
+
+    --nong + elementary exact = 论文核心 correctness 口径
+    default NG = 项目扩展/性能模式
+
+任何 NG 运行都不能生成 LP_OPTIMAL 论文 exact 证明；README 和日志必须把 NG 标为扩展。
+
+#### 6. 论文实验统计
+
+论文比较的是同一个 dual/run 上的六种策略，而不是各自独立随机起点。至少应在既有
+result classes 中增加结构化字段：
+
+    labelsCreated / labelsProcessed / labelsDominated
+    dominanceComparisons
+    forwardQueuePeak / backwardQueuePeak
+    mergeCandidates / mergeCompatible / mergeAccepted
+    pricingTimeByStrategy
+    RMP solve time
+    RCI rows / 2-path rows / SR rows
+    branch nodes / exact nodes / limited nodes
+
+只做 1-2 个实例验证即可满足当前复现节奏，不需要马上跑论文全量 40/30 个实例。
+### 17.5 继续复现的固定操作顺序
+
+所有命令在项目目录执行，并且只使用 PowerShell：
+
+~~~powershell
+Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
+& .\build.bat
+& .\verify.bat --tiny-oracle
+& .\run.bat .\PDPTW_instances\RC\AA30_12.ll --nong --pricing=dynamic
+& .\run.bat .\PDPTW_instances\RC\t_AA40_14.ll --robust --nong --pricing=dynamic
+~~~
+
+检查结果时必须记录：
+
+    CG Status
+    termination detail
+    modelVersion / solvedVersion
+    positive artificial mass
+    positive robust Phase-I mass
+    pricing exhaustive flag
+    columns and cuts by family
+    current RMP objective
+    proven lower bound (if and only if gated)
+    feasible incumbent and route audit
+    elapsed time
+
+建议每个功能使用一个小提交，提交前：
+
+~~~powershell
+git diff --check
+git status --short
+git diff --stat
+git add README.md src/main/java/pdp/Verify.java
+git commit -m "test: add ..."
+~~~
+
+实际暂存文件必须根据本次修改调整；禁止 git add .。如果工作区出现论文、
+reference 或其他 untracked 目录，只保留在工作区，不要清理或提交。
+
+### 17.6 现有源码职责速查
+
+| 文件 | 继续修改时负责什么 | 不要把什么塞进来 |
+|---|---|---|
+| Main.java | CLI 解析、solver 配置透传 | 算法状态和 cut 数学 |
+| SolverConfig.java | 默认参数和论文/扩展开关 | 临时实验分支 |
+| PDPTWSolver.java | LP/B&P 总入口、状态展示、heuristic incumbent | 第二套 CG |
+| ColumnGenerationSolver.java | RMP -> separation -> pricing 循环和 CGResult | 具体 label dominance |
+| MasterProblem.java | 行、列、dual、Phase-I、branch offsets | candidate separation heuristic |
+| CutManager.java | SR、robust row、RCI、2-path separation | CPLEX 细节和 route solver |
+| ResourceExtensionFunction.java | arc cost、dual、DTI/PTI、SR/robust transition | master row 生命周期 |
+| BidirectionalLabelingSolver.java | forward/backward labels、half-way、merge、pricing status | 直接创建 master rows |
+| BranchingRule.java | branch decision 数据和 route feasibility | 求解整个节点树 |
+| BranchAndPrice.java | open nodes、child、bound、incumbent、tree status | 重新实现 labeling |
+| Verify.java | tiny contracts、fixed-dual oracle、直接 RC/route audit | 生产求解路径 |
+| Diag.java | 只读诊断和性能观察 | 默认算法行为 |
+
+### 17.7 交接前检查清单
+
+下一位 Agent 开始前必须：
+
+- 读本节 17.1-17.6；
+- 检查 git log，确认没有把 untracked 论文目录误加入；
+- 跑 build 和 tiny oracle；
+- 阅读将要修改类的现有实现，而不是先创建新类；
+- 给每个新 row 写出 sense、rhs、coefficient、dual sign、pricing arc effect；
+- 给每个 heuristic 写出固定参数和 limited 时的保守处理；
+- 至少添加一个可失败的 tiny contract；
+- 用一个 n=12 或 n=14 实例验证行为；
+- 只提交明确文件；
+- 在 README 的差距矩阵和本节状态中同步更新。
+
+### 17.8 Codenote/优化空间（必须在 correctness 之后）
+
+当前工作区没有发现独立命名为 Codenote 的 tracked 文件，因此这里把源码注释、
+Diag.java、Verify.java 和论文实验口径中的优化线索集中记录。优化优先级如下：
+
+1. RMP 持久化：保留现有 MasterProblem 模型，减少重复建模和 row offset 重算；但必须
+   保持 modelVersion/solvedVersion 和 dual propagation 不变。
+2. 有向 row coefficient cache：RobustRow 已按 arc map 保存系数，后续可给 Column 缓存
+   route coefficient；缓存 key 必须包含完整 node sequence 和 row version。
+3. 2-path state key：当前 BitSet/string key 用于 correctness；大实例可换成紧凑 long mask
+   或不可变 BitSet key，但必须先对比 ordered feasibility 结果。
+4. 候选集合筛选：RCI/2-path 可把不可能违反的 flow>=rhs 集合提前过滤，但不能用
+   served-request set 替代 directed route arcs。
+5. label queue：dynamic 当前的 inactive cleanup 会扫描 queue；可使用 tombstone、
+   active counter 和惰性删除，前提是 boundary label 语义和 tie 结果完全不变。
+6. merge 索引：按 current node、completed/open masks、time/load 窗口建立兼容索引，只能
+   减少候选枚举，不能把必要的 feasible pair 当作 heuristic 丢弃。
+7. 安全预处理：可以逐条证明 time-window、depot、同请求非法弧；NG/non-elementary
+   模式必须单独证明，不能直接复用 elementary exact 的删弧。
+8. tailored dominance：先做统计和 oracle 对照，再考虑启用；不能为了标签数下降牺牲
+   exact route set。
+9. 结构化实验统计：复用现有 result classes 输出 CSV-like 单行，避免新建日志树；统计
+   应按 strategy、node、cut family 和 termination status 分组。
+10. 性能 profiling：使用 Diag.java 和既有输出定位热点，优化提交必须附带前后同实例、
+    同 dual、同 route audit 的结果。
+
+优化总原则是：先闭合论文数学合同，再优化内存、队列和 merge；任何“更快但可能少列、
+少路径或少分支”的修改都只能标记为 heuristic，不能进入 exact 门控。

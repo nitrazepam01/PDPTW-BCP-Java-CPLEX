@@ -236,6 +236,15 @@ public class ColumnGenerationSolver {
                         pricingSolver.setRobustRows(master.getActiveRobustRows());
                         continue;
                     }
+                    int twoPathRowsAdded = separateAndAddTwoPathCuts();
+                    if (twoPathRowsAdded > 0) {
+                        System.out.printf("  CG Iter %d: RMP=%.4f, added %d two-path "
+                                        + "rows; re-solving model v%d%n",
+                                iterationCount, rmpValue, twoPathRowsAdded,
+                                master.getModelVersion());
+                        pricingSolver.setRobustRows(master.getActiveRobustRows());
+                        continue;
+                    }
                 }
                 int robustRowsAdded = master.addRobustRows(cutManager.getRobustRows());
                 if (robustRowsAdded > 0) {
@@ -436,6 +445,15 @@ public class ColumnGenerationSolver {
         double[] sol = master.getSolution();
         List<CutManager.RobustRow> newRows =
                 cutManager.separateRoundedCapacityCuts(columns, sol);
+        if (newRows.isEmpty()) return 0;
+        return master.addRobustRows(newRows);
+    }
+
+    private int separateAndAddTwoPathCuts() {
+        if (cutManager == null) return 0;
+        double[] sol = master.getSolution();
+        List<CutManager.RobustRow> newRows =
+                cutManager.separateTwoPathCuts(columns, sol);
         if (newRows.isEmpty()) return 0;
         return master.addRobustRows(newRows);
     }

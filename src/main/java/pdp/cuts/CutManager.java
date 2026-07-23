@@ -18,6 +18,8 @@ public class CutManager {
 
     public static final int DEFAULT_MAX_CUTS = 60;
     public static final int DEFAULT_MAX_ROBUST_ROWS = 60;
+    private static final double TWO_PATH_FLOW_STOP = 3.0;
+    private static final int TWO_PATH_MAX_STATES = 500_000;
 
     private final PDPTWInstance instance;
     private final int numRequests;
@@ -32,6 +34,7 @@ public class CutManager {
     private final double violationThreshold;
     private int separationRounds;
     private int robustSeparationRounds;
+    private int twoPathSeparationRounds;
     private int nextRobustRowId;
 
     public CutManager(PDPTWInstance instance) {
@@ -55,6 +58,7 @@ public class CutManager {
         this.nextCutId = 0;
         this.separationRounds = 0;
         this.robustSeparationRounds = 0;
+        this.twoPathSeparationRounds = 0;
         this.nextRobustRowId = 0;
     }
 
@@ -132,6 +136,214 @@ public class CutManager {
         return newRows;
     }
 
+    /**
+     * Deterministic two-path separation.  A candidate S is accepted only when
+     * its fractional outflow is below two and no feasible ordered path exists
+     * for pred(S)\\S -> S -> succ(S)\\S.  The paper uses randomized noise in
+     * this constructive heuristic; this implementation fixes that noise to
+     * zero so a run is reproducible and never claims a paper-specific seed.
+     */
+    public List<RobustRow> separateTwoPathCuts(List<Column> columns,
+                                               double[] solution) {
+        List<RobustRow> newRows = new ArrayList<>();
+        if (columns == null || solution == null || solution.length == 0
+                || robustRows.size() >= maxRobustRows) return newRows;
+        twoPathSeparationRounds++;
+
+        int lastCustomer = instance.getNumNodes() - 1;
+        List<TwoPathCandidate> candidates = new ArrayList<>();
+        Set<String> checkedSets = new HashSet<>();
+        for (int seed = 1; seed < lastCustomer; seed++) {
+            BitSet set = new BitSet(instance.getNumNodes());
+            set.set(seed);
+            growTwoPathCandidate(set, columns, solution, candidates, checkedSets);
+        }
+
+        candidates.sort(Comparator
+                .comparingDouble(TwoPathCandidate::violation).reversed()
+                .thenComparing(TwoPathCandidate::key));
+        int remaining = maxRobustRows - robustRows.size();
+        for (int i = 0; i < candidates.size() && newRows.size() < remaining; i++) {
+            TwoPathCandidate candidate = candidates.get(i);
+            RobustRow row = new RobustRow(nextRobustRowId++, "2PATH",
+                    RobustRow.Sense.GE, candidate.arcCoefficients(), 2.0);
+            if (!robustRows.contains(row)) {
+                robustRows.add(row);
+                newRows.add(row);
+            }
+        }
+
+        if (twoPathSeparationRounds == 1) {
+            System.out.printf("  [RobustCuts] 2-path separation: deterministic noise=0.0, "
+                    + "flowStop=%.1f, maxStates=%d%n",
+                    TWO_PATH_FLOW_STOP, TWO_PATH_MAX_STATES);
+        }
+        if (!newRows.isEmpty()) {
+            System.out.printf("  [RobustCuts] Round %d: added %d two-path rows "
+                            + "(total %d)%n",
+                    twoPathSeparationRounds, newRows.size(), robustRows.size());
+        }
+        return newRows;
+    }
+
+    private void growTwoPathCandidate(BitSet seed,
+                                      List<Column> columns,
+                                      double[] solution,
+                                      List<TwoPathCandidate> candidates,
+                                      Set<String> checkedSets) {
+        BitSet current = (BitSet) seed.clone();
+        int customerCount = instance.getNumNodes() - 2;
+        for (int step = 0; step <= customerCount; step++) {
+            double flow = cutSetFlow(current, columns, solution);
+            String key = bitSetKey(current);
+            if (checkedSets.add(key) && flow < 2.0 - violationThreshold) {
+                TwoPathFeasibility check = checkTwoPathOrderedFeasibility(current);
+                if (check.complete() && !check.feasible()) {
+                    candidates.add(new TwoPathCandidate(key, 2.0 - flow,
+                            cutSetArcCoefficients(current)));
+                }
+            }
+            if (flow > TWO_PATH_FLOW_STOP + 1e-9) break;
+
+            int bestNode = -1;
+            double bestFlow = Double.POSITIVE_INFINITY;
+            for (int node = 1; node < instance.getNumNodes() - 1; node++) {
+                if (current.get(node)) continue;
+                BitSet expanded = (BitSet) current.clone();
+                expanded.set(node);
+                double expandedFlow = cutSetFlow(expanded, columns, solution);
+                if (expandedFlow < bestFlow - 1e-9
+                        || (Math.abs(expandedFlow - bestFlow) <= 1e-9
+                            && (bestNode < 0 || node < bestNode))) {
+                    bestFlow = expandedFlow;
+                    bestNode = node;
+                }
+            }
+            if (bestNode < 0) break;
+            current.set(bestNode);
+        }
+    }
+
+    /**
+     * Determines whether one route can serve the required nodes in the paper's
+     * predecessor -> S -> successor order. A non-complete result is not a
+     * certificate of infeasibility and is therefore never separated as a cut.
+     */
+    public TwoPathFeasibility checkTwoPathOrderedFeasibility(BitSet set) {
+        Objects.requireNonNull(set, "set");
+        List<Integer> predecessors = new ArrayList<>();
+        List<Integer> middle = new ArrayList<>();
+        List<Integer> successors = new ArrayList<>();
+        for (int node = 1; node < instance.getNumNodes() - 1; node++) {
+            if (set.get(node)) {
+                middle.add(node);
+            } else if (instance.isPickup(node)
+                    && set.get(instance.getDeliveryIndex(instance.getRequestId(node)))) {
+                predecessors.add(node);
+            } else if (instance.isDelivery(node)
+                    && set.get(instance.getPickupIndex(instance.getRequestId(node)))) {
+                successors.add(node);
+            }
+        }
+
+        List<Integer> required = new ArrayList<>(predecessors.size()
+                + middle.size() + successors.size());
+        required.addAll(predecessors);
+        required.addAll(middle);
+        required.addAll(successors);
+        if (required.isEmpty()) return new TwoPathFeasibility(true, true, 0);
+
+        int[] nodeByLocal = new int[required.size()];
+        int[] localByNode = new int[instance.getNumNodes()];
+        Arrays.fill(localByNode, -1);
+        for (int i = 0; i < required.size(); i++) {
+            nodeByLocal[i] = required.get(i);
+            localByNode[required.get(i)] = i;
+        }
+        BitSet[] groupMasks = {new BitSet(required.size()),
+                new BitSet(required.size()), new BitSet(required.size())};
+        for (int i = 0; i < predecessors.size(); i++) groupMasks[0].set(i);
+        for (int i = 0; i < middle.size(); i++) groupMasks[1].set(predecessors.size() + i);
+        for (int i = 0; i < successors.size(); i++) {
+            groupMasks[2].set(predecessors.size() + middle.size() + i);
+        }
+
+        TwoPathSearchContext context = new TwoPathSearchContext(TWO_PATH_MAX_STATES);
+        Map<TwoPathStateKey, Double> bestTimes = new HashMap<>();
+        boolean feasible = searchOrderedPath(instance.getStartDepotIndex(),
+                instance.getStartDepot().getReadyTime(), 0.0, new BitSet(required.size()),
+                nodeByLocal, localByNode, groupMasks, bestTimes, context);
+        return new TwoPathFeasibility(feasible, !context.limitExceeded, context.states);
+    }
+
+    private boolean searchOrderedPath(int lastNode, double currentTime, double load,
+                                      BitSet visited, int[] nodeByLocal,
+                                      int[] localByNode, BitSet[] groupMasks,
+                                      Map<TwoPathStateKey, Double> bestTimes,
+                                      TwoPathSearchContext context) {
+        if (context.limitExceeded) return false;
+        int stage = 0;
+        while (stage < groupMasks.length && containsAll(visited, groupMasks[stage])) stage++;
+        String visitedKey = bitSetKey(visited);
+        TwoPathStateKey stateKey = new TwoPathStateKey(lastNode, visitedKey);
+        Double previous = bestTimes.get(stateKey);
+        if (previous != null && currentTime >= previous - 1e-9) return false;
+        bestTimes.put(stateKey, currentTime);
+        if (++context.states > context.maxStates) {
+            context.limitExceeded = true;
+            return false;
+        }
+
+        if (stage == groupMasks.length) {
+            int end = instance.getEndDepotIndex();
+            double endTime = extendTime(lastNode, end, currentTime);
+            if (!Double.isFinite(endTime)) return false;
+            double duration = endTime - instance.getStartDepot().getReadyTime();
+            return instance.getMaxRouteDuration() <= 0.0
+                    || duration <= instance.getMaxRouteDuration() + 1e-7;
+        }
+
+        for (int local = groupMasks[stage].nextSetBit(0); local >= 0;
+             local = groupMasks[stage].nextSetBit(local + 1)) {
+            if (visited.get(local)) continue;
+            int node = nodeByLocal[local];
+            if (instance.isDelivery(node)) {
+                int pickup = instance.getPickupIndex(instance.getRequestId(node));
+                int pickupLocal = pickup < localByNode.length ? localByNode[pickup] : -1;
+                if (pickupLocal < 0 || !visited.get(pickupLocal)) continue;
+            }
+            double nextLoad = load + instance.getNode(node).getLoad();
+            if (nextLoad < -1e-7 || nextLoad > instance.getVehicleCapacity() + 1e-7) {
+                continue;
+            }
+            double nextTime = extendTime(lastNode, node, currentTime);
+            if (!Double.isFinite(nextTime)) continue;
+            BitSet nextVisited = (BitSet) visited.clone();
+            nextVisited.set(local);
+            if (searchOrderedPath(node, nextTime, nextLoad, nextVisited,
+                    nodeByLocal, localByNode, groupMasks, bestTimes, context)) {
+                return true;
+            }
+            if (context.limitExceeded) return false;
+        }
+        return false;
+    }
+
+    private double extendTime(int from, int to, double currentTime) {
+        if (!instance.isFeasibleArc(from, to)) return Double.POSITIVE_INFINITY;
+        double arrival = currentTime + instance.getNode(from).getServiceTime()
+                + instance.getTravelTime(from, to);
+        double serviceStart = Math.max(arrival, instance.getNode(to).getReadyTime());
+        return serviceStart <= instance.getNode(to).getDueTime() + 1e-7
+                ? serviceStart : Double.POSITIVE_INFINITY;
+    }
+
+    private static boolean containsAll(BitSet value, BitSet required) {
+        BitSet missing = (BitSet) required.clone();
+        missing.andNot(value);
+        return missing.isEmpty();
+    }
+
     private void growRoundedCapacityCandidate(BitSet seed,
                                               List<Column> columns,
                                               double[] solution,
@@ -203,6 +415,12 @@ public class CutManager {
         return Math.max(1, Math.max(a, b));
     }
 
+    /** Rounded-capacity lower bound kappa(S), exposed for verification. */
+    public int getRoundedCapacityRhs(BitSet set) {
+        Objects.requireNonNull(set, "set");
+        return roundedCapacityRhs(set);
+    }
+
     private Map<Long, Double> cutSetArcCoefficients(BitSet set) {
         Map<Long, Double> arcs = new LinkedHashMap<>();
         for (int from = 0; from < instance.getNumNodes(); from++) {
@@ -213,6 +431,12 @@ public class CutManager {
             }
         }
         return arcs;
+    }
+
+    /** Directed delta+(S) coefficients, exposed as an immutable verification view. */
+    public Map<Long, Double> getCutSetArcCoefficients(BitSet set) {
+        Objects.requireNonNull(set, "set");
+        return Collections.unmodifiableMap(new LinkedHashMap<>(cutSetArcCoefficients(set)));
     }
 
     private static double routeCoefficient(Map<Long, Double> arcs, int[] route) {
@@ -406,9 +630,28 @@ public class CutManager {
     public int getMaxCuts() { return maxCuts; }
     public int getSeparationRounds() { return separationRounds; }
     public int getRobustSeparationRounds() { return robustSeparationRounds; }
+    public int getTwoPathSeparationRounds() { return twoPathSeparationRounds; }
 
     private record RobustCandidate(String key, double violation, int rhs,
                                    Map<Long, Double> arcCoefficients) {}
+
+    private record TwoPathCandidate(String key, double violation,
+                                    Map<Long, Double> arcCoefficients) {}
+
+
+    public record TwoPathFeasibility(boolean feasible, boolean complete, int states) {}
+
+    private record TwoPathStateKey(int lastNode, String visitedKey) {}
+
+    private static final class TwoPathSearchContext {
+        final int maxStates;
+        int states;
+        boolean limitExceeded;
+
+        TwoPathSearchContext(int maxStates) {
+            this.maxStates = maxStates;
+        }
+    }
 
     /**
      * Robust master row. Coefficients are stored per directed arc and
