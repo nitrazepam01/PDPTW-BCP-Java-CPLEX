@@ -90,9 +90,14 @@ public class ColumnGenerationSolver {
     public void setCutManager(CutManager cm) {
         this.cutManager = cm;
         this.enableCuts = (cm != null);
-        if (cm != null && !cm.getCuts().isEmpty()) {
+        if (cm != null) {
+            master.addRobustRows(cm.getRobustRows());
             master.addCuts(cm.getCuts());
+            pricingSolver.setRobustRows(master.getActiveRobustRows());
             pricingSolver.setCuts(master.getActiveCuts());
+        } else {
+            pricingSolver.setRobustRows(Collections.emptyList());
+            pricingSolver.setCuts(Collections.emptyList());
         }
     }
 
@@ -194,6 +199,8 @@ public class ColumnGenerationSolver {
 
         // Configure cut manager on the pricing solver
         pricingSolver.setCuts(cutManager != null ? cutManager.getCuts() : new ArrayList<>());
+        pricingSolver.setRobustRows(cutManager != null
+                ? cutManager.getRobustRows() : new ArrayList<>());
 
         while (iterationCount < maxIterations) {
             iterationCount++;
@@ -214,6 +221,14 @@ public class ColumnGenerationSolver {
 
             // === Step 2: Separate cuts from this exact RMP version ===
             if (enableCuts && cutManager != null) {
+                int robustRowsAdded = master.addRobustRows(cutManager.getRobustRows());
+                if (robustRowsAdded > 0) {
+                    pricingSolver.setRobustRows(master.getActiveRobustRows());
+                    System.out.printf("  CG Iter %d: RMP=%.4f, added %d robust rows; "
+                                    + "re-solving model v%d%n",
+                            iterationCount, rmpValue, robustRowsAdded, master.getModelVersion());
+                    continue;
+                }
                 int cutsAdded = separateAndAddCuts();
                 if (cutsAdded > 0) {
                     System.out.printf("  CG Iter %d: RMP=%.4f, added %d cuts; re-solving model v%d%n",
@@ -333,6 +348,7 @@ public class ColumnGenerationSolver {
                 && positiveArtificialMass <= ARTIFICIAL_TOL
                 && branchingRules.isEmpty()
                 && ngManager == null
+                && master.getActiveRobustRows().isEmpty()
                 && master.getActiveCuts().isEmpty();
         double lowerBoundValue = Double.NaN;
         if (lowerBoundProven) {

@@ -577,7 +577,8 @@ pricing 前向在 pickup 计数，后向在 delivery 计数，并在 merge 时�
 - 当前支配要求每个 cut 的 visit count 完全相等，正确时会更保守，但标签数更大。
 - 当前 60-cut 选择采用 violation 降序、request id 字典序稳定 tie-break；这是确定性工程
   规则，不声称是 Jepsen 原文规定的排序。
-- 当前只实现 SR，缺少 rounded-capacity 和 2-path robust cut families。
+- robust arc row 的逐弧 coefficient、sense、master/pricing dual 和 DTI/PTI repair 已接入；当前仍
+  缺少 rounded-capacity 和 2-path 的实际 separation。
 
 ### 5.10 Branch-and-Price
 
@@ -639,18 +640,19 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | pricing 找负列或证明不存在 | elementary exact mode 已有显式证书 | 已完成基础闭环 | `BidirectionalLabelingSolver`, `ColumnGenerationSolver` | 48 组 fixed-dual tiny oracle |
 | 前向 `alpha=1` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
 | 后向 `alpha=0` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
-| 前向 DTI / 后向 PTI | 基础成本下隐含成立 | 部分实现 | pricing 成本构造 | 自动 DTI/PTI 全弧检查 |
+| 前向 DTI / 后向 PTI | robust dual 后分别构造修复矩阵 | 已实现基础闭环 | pricing 成本构造 | 自动 DTI/PTI 全弧检查 |
 | strong/weak dominance | strong 为 completed/open 子集；weak 为 completed 子集、open 相等 | 已实现 | `Label.dominates` | dominance 合同与 exhaustive pricing |
 | bounded bidirectional labeling | static/dynamic SS/SW 已实现，FULL/单向作为基线 | 基础实现完成 | `BidirectionalLabelingSolver` | 336 次 tiny pricing + n=12 对照 |
 | static half-way | `h=(a0+b_end)/2`，跨界标签保留不扩展 | 已实现 SS/SW | `BidirectionalLabelingSolver`, `Verify` | 两策略均通过等号、pickup/delivery merge、early end 测试 |
 | dynamic half-way | `BIDIRECTIONAL_DYNAMIC` / `_SW` 已实现 | 结果一致，统计口径仍待论文级复现 | `BidirectionalLabelingSolver`, `SolverConfig` | 336 次 tiny pricing、动态边界合同、AA30_12 对照 |
 | merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 48 组 dual x 7 策略 exhaustive test |
-| merge reduced cost (5) | 已实现请求对偶修正 | 基本一致 | `mergeCorrection` | 548 条返回路线 direct audit |
+| merge reduced cost (5) | 请求、SR 和 robust repair 修正已实现 | 基本一致 | `mergeCorrection` | 701 条基线路线 + robust contract direct audit |
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
 | SR tailored dominance | visit count 必须相等 | 保守 correctness 版本 | `Label.dominates` | 与保守版本结果一致；tailored 仍待性能实现 |
-| rounded-capacity robust cuts | 未实现 | 未实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
-| 2-path robust cuts | 未实现 | 未实现 | 同上 | separation 和 arc-dual test |
-| robust dual 后修复 DTI/PTI | 未实现 | 未实现 | pricing cost preparation | 修复前后不等式与路线 RC 不变性 |
+| robust arc row plumbing | 逐弧 coefficient、GE/LE sense、master dual、pricing arc cost | 已实现 | `CutManager`, `MasterProblem`, pricing | row order、dual sign、direct RC audit |
+| rounded-capacity robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
+| 2-path robust cuts | row plumbing 已有，separation 未实现 | 部分实现 | 同上 | ordered feasibility + separation test |
+| robust dual 后修复 DTI/PTI | forward DTI、backward PTI 和 merge repair 已实现 | 已实现基础闭环 | pricing cost preparation | 7 策略 exhaustive oracle、路线 RC 不变性 |
 | 车辆数优先分支 | 有初步实现 | 不闭环 | `BranchAndPrice`, `MasterProblem` | branch dual 进入 pricing |
 | 顶点集合出流分支 | 未实现 | 未实现 | `BranchingRule`, `BranchAndPrice` | 两子节点覆盖父节点可行域 |
 | 不对单弧直接分支 | 当前恰好使用弧分支 | 与论文冲突 | `BranchAndPrice` | exact path 不再产生 arc branch |
@@ -1241,18 +1243,23 @@ SR 测试：
 
 #### Phase 4B：robust cuts
 
+状态：`ROBUST ARC ROW + DTI/PTI PRICING DONE`，`RCI/2-PATH SEPARATION PENDING`
+（2026-07-23）。
+
 论文使用：
 
 - rounded-capacity cuts。
 - 2-path cuts。
 
-这些行的 route coefficient 是路线穿越某个 cut-set 的弧流。为了不随意新增文件，可以：
+这些行的 route coefficient 是路线穿越某个 cut-set 的弧流。当前已在原有类中实现：
 
-- 在 `CutManager.java` 内增加嵌套的 robust row 类型。
-- 在 `MasterProblem.java` 内增加统一的内部 row descriptor。
-- `Column` 继续通过节点序列动态计算系数，不复制路线对象。
+- `CutManager.RobustRow` 保存有向弧 coefficient、GE/LE sense、rhs 和 signed dual `omega`；
+  数学重复判定忽略 row id/family，只比较 sense、rhs 和弧 coefficient。
+- `MasterProblem` 将 robust rows 放在 SR rows 之前，并同步所有 SR/branch row offset。
+- `Column` 仍通过节点序列逐弧动态计算系数，不复制路线对象。
+- artificial feasibility column 的 robust coefficient 为 0。
 
-robust row dual 形成弧成本贡献。加入贡献后必须：
+robust row dual 形成弧成本贡献。当前已完成：
 
 1. 构造原始 forward/backward reduced-cost matrix。
 2. 检查 DTI/PTI 违反量。
@@ -1260,12 +1267,23 @@ robust row dual 形成弧成本贡献。加入贡献后必须：
 4. 证明任意完整可行路线的总 reduced cost 在修复前后不变。
 5. merge correction 同时纳入修复量。
 
+当前未完成：
+
+- rounded-capacity 的 `kappa(S)`、候选集合生成和确定性 separation。
+- 2-path 的 ordered PDPTW feasibility test 和 separation。
+- 新 robust row 使当前受限列池不可行时的 cut-specific Phase-I/Farkas pricing；该失败路径
+  完成前，不能把 robust BCP 标为完整证书实现。
+
 验收：
 
 - 自动遍历所有相关 `i,j,k`，forward DTI 和 backward PTI 违反数为 0。
 - tiny 所有完整路线修复前后 reduced cost 相等。
 - strong dominance 与 exhaustive oracle 结果一致。
 - robust cuts 先于 SR cuts 分离。
+
+现有测试已通过：directed arc coefficient、GE dual sign、robust-before-SR row offset、
+forward DTI、backward PTI、tiny 所有完整路线 repair 不变性、merge repair，以及 7 种
+pricing 对 exhaustive oracle 的最小 reduced cost。
 
 ### Phase 5：按论文重做 branching 闭环
 
@@ -2066,16 +2084,15 @@ boundary label 的更新语义以及 tie 选择完全不变。
 
 ## 16. 当前最优先的下一项工作
 
-Phase 0、Phase 1、Phase 2、Phase 3，以及 Phase 4A 的论文 SR 配置已完成。当前优先任务
-是 Phase 4B：在现有 cut/master/pricing 链路中建立 robust row 闭环；branching 必须等该
-闭环和 DTI/PTI 修复通过后再推进：
+Phase 0、Phase 1、Phase 2、Phase 3、Phase 4A，以及 Phase 4B 的 robust arc row/DTI-PTI
+基础闭环已完成。当前优先任务是完成 Phase 4B 的两类 separation；branching 必须等 robust
+cut separation 与不可行 RMP 恢复路径通过后再推进：
 
 ```text
-在 CutManager 内建立通用 robust row value/dual 视图
-在 MasterProblem 中按完整节点序列逐弧计算 row coefficient
-先实现 rounded-capacity 和 2-path 的可测试 separation，不猜测论文未给出的随机参数
-把 robust row dual 叠加到 pricing arc costs，并实现 forward DTI / backward PTI 修复
-用完整路线 RC 不变性、tiny exhaustive oracle 和全三元组 DTI/PTI 检查守住 correctness
+实现 rounded-capacity 的 kappa(S)、候选集合生成和可测试 separation
+实现 2-path 的 pred(S)\S -> S -> succ(S)\S ordered feasibility test
+固定并打印 separation seed、重复次数和阈值，不猜测论文未给出的随机参数
+处理新 robust row 导致当前 RMP 不可行时的 Phase-I/Farkas pricing
 保持 robust cuts 先于 SR cuts 的分离顺序
 ```
 

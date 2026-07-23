@@ -1,6 +1,7 @@
 package pdp.labeling;
 
 import pdp.data.*;
+import pdp.cuts.CutManager;
 import pdp.cuts.SubsetRowCut;
 import pdp.branching.BranchingRule;
 
@@ -39,6 +40,7 @@ public class BidirectionalLabelingSolver {
     private double[] requestDuals;
     private double fleetDual;
     private List<SubsetRowCut> cuts = new ArrayList<>();
+    private List<CutManager.RobustRow> robustRows = new ArrayList<>();
     private List<BranchingRule> branchingRules = new ArrayList<>();
     private PricingStrategy pricingStrategy;
 
@@ -91,6 +93,7 @@ public class BidirectionalLabelingSolver {
         this.ref = new ResourceExtensionFunction(instance, ngManager);
         this.ref.setDuals(requestDuals, fleetDual);
         this.ref.setCuts(cuts);
+        this.ref.setRobustRows(robustRows);
     }
 
     public void setDualPrices(double[] requestDuals, double fleetDual) {
@@ -102,6 +105,12 @@ public class BidirectionalLabelingSolver {
     public void setCuts(List<SubsetRowCut> cuts) {
         this.cuts = (cuts == null) ? new ArrayList<>() : new ArrayList<>(cuts);
         this.ref.setCuts(this.cuts);
+    }
+
+    public void setRobustRows(List<CutManager.RobustRow> robustRows) {
+        this.robustRows = robustRows == null
+                ? new ArrayList<>() : new ArrayList<>(robustRows);
+        this.ref.setRobustRows(this.robustRows);
     }
 
     public void setBranchingRules(List<BranchingRule> rules) {
@@ -1018,6 +1027,7 @@ public class BidirectionalLabelingSolver {
             corr += cuts.get(c).mergeCorrection(f.getOpen(), b.getOpen(),
                     f.srVisits(c), b.srVisits(c));
         }
+        corr += ref.mergeRepairCorrection(f.getVertexIds(), b.getVertexIds());
         return corr;
     }
 
@@ -1050,6 +1060,9 @@ public class BidirectionalLabelingSolver {
         }
         for (SubsetRowCut cut : cuts) {
             direct += cut.getReducedCostContribution(served);
+        }
+        for (CutManager.RobustRow row : robustRows) {
+            direct += row.getReducedCostContribution(route);
         }
         if (Math.abs(direct - mergedRc) > AUDIT_TOL) {
             auditMismatchCount++;

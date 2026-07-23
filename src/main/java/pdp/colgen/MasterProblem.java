@@ -12,13 +12,13 @@ import java.util.*;
  * Constraint structure (matching Gschwind et al. 2018 / the reference impl):
  *   (1) \sum a_{rk} \theta_k  >=  1   \forall r \in R           (set covering)
  *   (2) \sum \theta_k          <=  K                            (vehicle limit)
- *   (3) \sum c_{sk} \theta_k   <=  floor(|S|/l)   \forall s \in S (Subset-Row cuts)
- *   (4) branching constraints (vehicle count / arc / precedence)
- *   (5) \theta_k >= 0
+ *   (3) \sum gamma_{qk} \theta_k {>=,<=} beta_q             (robust arc rows)
+ *   (4) \sum c_{sk} \theta_k   <=  floor(|S|/l)   \forall s \in S (Subset-Row cuts)
+ *   (5) branching constraints (vehicle count / arc / precedence)
+ *   (6) \theta_k >= 0
  *
- * Duals: pi_r (request, >=0), mu (fleet, <=0), sigma_s (cut, <=0) are exposed
- * through {@link #getRequestDuals()}, {@link #getFleetDual()} and
- * {@link #getCutDuals()} for the pricing subproblem.
+ * Duals: pi_r (request, >=0), mu (fleet, <=0), signed omega_q (robust row)
+ * and sigma_s (SR cut, <=0) are exposed for the pricing subproblem.
  */
 public class MasterProblem {
 
@@ -40,7 +40,8 @@ public class MasterProblem {
     private long modelVersion;
     private long solvedVersion;
 
-    // SR cuts
+    // Robust arc rows and SR cuts. Robust rows precede SR rows in the RMP.
+    private final List<CutManager.RobustRow> activeRobustRows;
     private final List<SubsetRowCut> activeCuts;
     private int numCutConstraints;
 
@@ -61,6 +62,7 @@ public class MasterProblem {
         this.columns = new ArrayList<>();
         this.coefficients = new ArrayList<>();
         this.objectiveCoeffs = new ArrayList<>();
+        this.activeRobustRows = new ArrayList<>();
         this.activeCuts = new ArrayList<>();
         this.branchingRules = new ArrayList<>();
         this.branchConstraints = new ArrayList<>();
@@ -91,20 +93,57 @@ public class MasterProblem {
         }
         // (2) Vehicle limit (artificial columns do not consume a vehicle)
         coeff[numRequests] = column.getFleetCoefficient();
-        // (3) SR cut constraints
-        for (int s = 0; s < activeCuts.size(); s++) {
-            coeff[numBaseConstraints + s] = activeCuts.get(s).getCoefficient(column.getServedRequests());
+        // (3) Robust rows. Artificial feasibility columns are not vehicle routes.
+        for (int q = 0; q < activeRobustRows.size(); q++) {
+            coeff[numBaseConstraints + q] = column.isArtificial() ? 0.0
+                    : activeRobustRows.get(q).getRouteCoefficient(column.getNodeSequence());
         }
-        // (4) Branching constraints
+        // (4) SR cut constraints
+        for (int s = 0; s < activeCuts.size(); s++) {
+            coeff[numBaseConstraints + activeRobustRows.size() + s] =
+                    activeCuts.get(s).getCoefficient(column.getServedRequests());
+        }
+        // (5) Branching constraints
         for (int b = 0; b < branchConstraints.size(); b++) {
-            coeff[numBaseConstraints + activeCuts.size() + b] = branchConstraints.get(b).getCoefficient(column);
+            coeff[numBaseConstraints + activeRobustRows.size() + activeCuts.size() + b] =
+                    branchConstraints.get(b).getCoefficient(column);
         }
         return coeff;
     }
 
     // ========================================================================
-    // SR cut management
+    // Robust row and SR cut management
     // ========================================================================
+
+    public boolean addRobustRow(CutManager.RobustRow row) {
+        Objects.requireNonNull(row, "row");
+        if (activeRobustRows.contains(row)) return false;
+        activeRobustRows.add(row);
+        rebuildCoefficients();
+        markModelChanged();
+        return true;
+    }
+
+    public int addRobustRows(Collection<CutManager.RobustRow> rows) {
+        if (rows == null) return 0;
+        int added = 0;
+        for (CutManager.RobustRow row : rows) {
+            Objects.requireNonNull(row, "row");
+            if (!activeRobustRows.contains(row)) {
+                activeRobustRows.add(row);
+                added++;
+            }
+        }
+        if (added > 0) {
+            rebuildCoefficients();
+            markModelChanged();
+        }
+        return added;
+    }
+
+    public List<CutManager.RobustRow> getActiveRobustRows() {
+        return Collections.unmodifiableList(activeRobustRows);
+    }
 
     public boolean addCut(SubsetRowCut cut) {
         if (!activeCuts.contains(cut)) {
@@ -199,9 +238,13 @@ public class MasterProblem {
             lastSolveFeasible = true;
             solvedVersion = modelVersion;
 
-            // Propagate cut duals (sigma) onto the cut objects for pricing.
+            // Propagate robust and SR duals onto the row objects for pricing.
+            for (int q = 0; q < activeRobustRows.size(); q++) {
+                activeRobustRows.get(q).setOmega(dualPrices[numBaseConstraints + q]);
+            }
             for (int s = 0; s < activeCuts.size(); s++) {
-                activeCuts.get(s).setSigma(dualPrices[numBaseConstraints + s]);
+                activeCuts.get(s).setSigma(
+                        dualPrices[numBaseConstraints + activeRobustRows.size() + s]);
             }
         }
     }
@@ -221,16 +264,24 @@ public class MasterProblem {
         constraintTypes[numRequests] = ConType.LE;
         constraintRHS[numRequests] = instance.getNumVehicles();
 
-        // (3) SR cut constraints: \sum c_{sk} theta_k <= floor(|S|/l)
+        // (3) Robust rows: \sum gamma_{qk} theta_k {>=,<=} beta_q
+        for (int q = 0; q < activeRobustRows.size(); q++) {
+            int idx = numBaseConstraints + q;
+            constraintTypes[idx] = activeRobustRows.get(q).getSense()
+                    == CutManager.RobustRow.Sense.GE ? ConType.GE : ConType.LE;
+            constraintRHS[idx] = activeRobustRows.get(q).getRhs();
+        }
+
+        // (4) SR cut constraints: \sum c_{sk} theta_k <= floor(|S|/l)
         for (int s = 0; s < activeCuts.size(); s++) {
-            int idx = numBaseConstraints + s;
+            int idx = numBaseConstraints + activeRobustRows.size() + s;
             constraintTypes[idx] = ConType.LE;
             constraintRHS[idx] = activeCuts.get(s).getRhs();
         }
 
-        // (4) Branching constraints
+        // (5) Branching constraints
         for (int b = 0; b < branchConstraints.size(); b++) {
-            int idx = numBaseConstraints + activeCuts.size() + b;
+            int idx = numBaseConstraints + activeRobustRows.size() + activeCuts.size() + b;
             BranchConstraint bc = branchConstraints.get(b);
             constraintRHS[idx] = bc.getRHS();
             switch (bc.getType()) {
@@ -291,9 +342,19 @@ public class MasterProblem {
         requireCurrentSolution();
         double[] cd = new double[activeCuts.size()];
         for (int s = 0; s < activeCuts.size(); s++) {
-            cd[s] = dualPrices[numBaseConstraints + s];
+            cd[s] = dualPrices[numBaseConstraints + activeRobustRows.size() + s];
         }
         return cd;
+    }
+
+    /** Robust-row duals omega_q, ordered before SR cut duals. */
+    public double[] getRobustDuals() {
+        requireCurrentSolution();
+        double[] rd = new double[activeRobustRows.size()];
+        for (int q = 0; q < activeRobustRows.size(); q++) {
+            rd[q] = dualPrices[numBaseConstraints + q];
+        }
+        return rd;
     }
 
     public double[] getSolution() {
@@ -306,7 +367,8 @@ public class MasterProblem {
     }
 
     public int getNumConstraints() {
-        return numBaseConstraints + activeCuts.size() + branchConstraints.size();
+        return numBaseConstraints + activeRobustRows.size()
+                + activeCuts.size() + branchConstraints.size();
     }
 
     public int getColumnCount() {

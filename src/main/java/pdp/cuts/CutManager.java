@@ -22,6 +22,7 @@ public class CutManager {
     private final int numRequests;
 
     private final List<SubsetRowCut> cuts;
+    private final List<RobustRow> robustRows;
     private int nextCutId;
 
     private final int maxSubsetSize;
@@ -45,11 +46,33 @@ public class CutManager {
         this.violationThreshold = violationThreshold;
         this.maxCuts = Math.max(0, maxCuts);
         this.cuts = new ArrayList<>();
+        this.robustRows = new ArrayList<>();
         this.nextCutId = 0;
         this.separationRounds = 0;
     }
 
     public List<SubsetRowCut> getCuts() { return Collections.unmodifiableList(cuts); }
+
+    /** Rows whose coefficients are defined on directed route arcs. */
+    public List<RobustRow> getRobustRows() {
+        return Collections.unmodifiableList(robustRows);
+    }
+
+    public void addRobustRow(RobustRow row) {
+        Objects.requireNonNull(row, "row");
+        if (!robustRows.contains(row)) robustRows.add(row);
+    }
+
+    public int addRobustRows(Collection<RobustRow> rows) {
+        if (rows == null) return 0;
+        int added = 0;
+        for (RobustRow row : rows) {
+            int before = robustRows.size();
+            addRobustRow(row);
+            if (robustRows.size() > before) added++;
+        }
+        return added;
+    }
 
     public void addCut(SubsetRowCut cut) {
         requirePaperSubsetRowCut(cut);
@@ -175,6 +198,15 @@ public class CutManager {
         return getCutContribution(served);
     }
 
+    /** Total reduced-cost contribution of robust rows on a complete route. */
+    public double getRobustContribution(int[] nodeSequence) {
+        double contribution = 0.0;
+        for (RobustRow row : robustRows) {
+            contribution += row.getReducedCostContribution(nodeSequence);
+        }
+        return contribution;
+    }
+
     private Set<Integer> servedRequestsOf(int[] nodeSequence) {
         Set<Integer> served = new HashSet<>();
         Set<Integer> pickups = new HashSet<>();
@@ -201,6 +233,111 @@ public class CutManager {
     }
 
     public int getNumCuts() { return cuts.size(); }
+    public int getNumRobustRows() { return robustRows.size(); }
     public int getMaxCuts() { return maxCuts; }
     public int getSeparationRounds() { return separationRounds; }
+
+    /**
+     * Robust master row. Coefficients are stored per directed arc and
+     * accumulated along a complete route; they must not be reduced to a served
+     * request set. Its signed dual contributes -omega * coefficient(route) to
+     * pricing, as in Ropke et al. (2009).
+     */
+    public static final class RobustRow {
+        public enum Sense { GE, LE }
+
+        private final int rowId;
+        private final String family;
+        private final Sense sense;
+        private final Map<Long, Double> arcCoefficients;
+        private final double rhs;
+        private double omega;
+
+        public RobustRow(int rowId, Map<Long, Double> arcCoefficients, double rhs) {
+            this(rowId, "ROBUST", Sense.GE, arcCoefficients, rhs);
+        }
+
+        public RobustRow(int rowId, String family,
+                         Map<Long, Double> arcCoefficients, double rhs) {
+            this(rowId, family, Sense.GE, arcCoefficients, rhs);
+        }
+
+        public RobustRow(int rowId, String family, Sense sense,
+                         Map<Long, Double> arcCoefficients, double rhs) {
+            if (arcCoefficients == null) throw new IllegalArgumentException("arcCoefficients");
+            if (!Double.isFinite(rhs)) throw new IllegalArgumentException("rhs must be finite");
+            this.rowId = rowId;
+            this.family = family == null ? "ROBUST" : family;
+            this.sense = Objects.requireNonNull(sense, "sense");
+            Map<Long, Double> copy = new LinkedHashMap<>();
+            for (Map.Entry<Long, Double> entry : arcCoefficients.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null
+                        || !Double.isFinite(entry.getValue())) {
+                    throw new IllegalArgumentException("arc coefficient must be finite");
+                }
+                if (Math.abs(entry.getValue()) > 1e-12) {
+                    copy.put(entry.getKey(), entry.getValue());
+                }
+            }
+            this.arcCoefficients = Collections.unmodifiableMap(copy);
+            this.rhs = rhs;
+            this.omega = 0.0;
+        }
+
+        public static long arcKey(int from, int to) {
+            return ((long) from << 32) ^ (to & 0xffffffffL);
+        }
+
+        public int getRowId() { return rowId; }
+        public String getFamily() { return family; }
+        public Sense getSense() { return sense; }
+        public Map<Long, Double> getArcCoefficients() { return arcCoefficients; }
+        public double getRhs() { return rhs; }
+        public double getOmega() { return omega; }
+
+        public void setOmega(double omega) {
+            if (!Double.isFinite(omega)) throw new IllegalArgumentException("omega must be finite");
+            this.omega = omega;
+        }
+
+        public double getArcCoefficient(int from, int to) {
+            return arcCoefficients.getOrDefault(arcKey(from, to), 0.0);
+        }
+
+        public double getRouteCoefficient(int[] nodeSequence) {
+            if (nodeSequence == null) return 0.0;
+            double value = 0.0;
+            for (int i = 1; i < nodeSequence.length; i++) {
+                value += getArcCoefficient(nodeSequence[i - 1], nodeSequence[i]);
+            }
+            return value;
+        }
+
+        public double getReducedCostContribution(int[] nodeSequence) {
+            return -omega * getRouteCoefficient(nodeSequence);
+        }
+
+        public double getReducedCostContribution(int from, int to) {
+            return -omega * getArcCoefficient(from, to);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof RobustRow row)) return false;
+            return Double.compare(rhs, row.rhs) == 0 && sense == row.sense
+                    && Objects.equals(arcCoefficients, row.arcCoefficients);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(sense, arcCoefficients, rhs);
+        }
+
+        @Override
+        public String toString() {
+            return String.format("RobustRow[%d] family=%s sense=%s arcs=%d rhs=%.4f omega=%.4f",
+                    rowId, family, sense, arcCoefficients.size(), rhs, omega);
+        }
+    }
 }

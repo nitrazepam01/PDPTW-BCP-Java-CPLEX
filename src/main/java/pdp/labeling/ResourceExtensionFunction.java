@@ -1,6 +1,7 @@
 package pdp.labeling;
 
 import pdp.data.*;
+import pdp.cuts.CutManager;
 import pdp.cuts.SubsetRowCut;
 
 import java.util.*;
@@ -30,21 +31,34 @@ public class ResourceExtensionFunction {
     private double[] requestDuals;   // indexed by request id
     private double fleetDual;        // mu
     private List<SubsetRowCut> cuts = new ArrayList<>();
+    private List<CutManager.RobustRow> robustRows = new ArrayList<>();
+    private double[][] forwardArcCosts;
+    private double[][] backwardArcCosts;
+    private double[][] forwardRepairDelta;
+    private double[][] backwardRepairDelta;
 
     public ResourceExtensionFunction(PDPTWInstance instance, NGRouteManager ngManager) {
         this.instance = instance;
         this.ngManager = ngManager;
         this.requestDuals = new double[instance.getNumRequests()];
         this.fleetDual = 0.0;
+        rebuildArcCosts();
     }
 
     public void setDuals(double[] requestDuals, double fleetDual) {
         this.requestDuals = requestDuals.clone();
         this.fleetDual = fleetDual;
+        rebuildArcCosts();
     }
 
     public void setCuts(List<SubsetRowCut> cuts) {
         this.cuts = (cuts == null) ? new ArrayList<>() : new ArrayList<>(cuts);
+    }
+
+    public void setRobustRows(List<CutManager.RobustRow> robustRows) {
+        this.robustRows = robustRows == null
+                ? new ArrayList<>() : new ArrayList<>(robustRows);
+        rebuildArcCosts();
     }
 
     // =====================================================================
@@ -64,10 +78,114 @@ public class ResourceExtensionFunction {
         return 0.0;
     }
 
-    private double arcReducedCost(int from, int to, double alpha) {
-        return instance.getTravelTime(from, to)
+    private double rawArcReducedCost(int from, int to, double alpha) {
+        double value = instance.getTravelTime(from, to)
                 - 0.5 * splitVertexDual(from, alpha)
                 - 0.5 * splitVertexDual(to, alpha);
+        for (CutManager.RobustRow row : robustRows) {
+            value += row.getReducedCostContribution(from, to);
+        }
+        return value;
+    }
+
+    private double arcReducedCost(int from, int to, double alpha) {
+        return alpha == FORWARD_ALPHA
+                ? forwardArcCosts[from][to] : backwardArcCosts[from][to];
+    }
+
+    private void rebuildArcCosts() {
+        int n = instance.getNumNodes();
+        double[][] rawForward = new double[n][n];
+        double[][] rawBackward = new double[n][n];
+        forwardArcCosts = new double[n][n];
+        backwardArcCosts = new double[n][n];
+        forwardRepairDelta = new double[n][n];
+        backwardRepairDelta = new double[n][n];
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                rawForward[i][j] = rawArcReducedCost(i, j, FORWARD_ALPHA);
+                rawBackward[i][j] = rawArcReducedCost(i, j, BACKWARD_ALPHA);
+            }
+        }
+
+        double[] forwardPotential = new double[n];
+        double[] backwardPotential = new double[n];
+        if (!robustRows.isEmpty()) {
+            for (int r = 0; r < instance.getNumRequests(); r++) {
+                int pickup = instance.getPickupIndex(r);
+                int delivery = instance.getDeliveryIndex(r);
+                double thetaForward = maxTriangleViolation(rawForward, delivery);
+                forwardPotential[pickup] -= 0.5 * thetaForward;
+                forwardPotential[delivery] += 0.5 * thetaForward;
+
+                double thetaBackward = maxTriangleViolation(rawBackward, pickup);
+                backwardPotential[pickup] += 0.5 * thetaBackward;
+                backwardPotential[delivery] -= 0.5 * thetaBackward;
+            }
+        }
+
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                forwardRepairDelta[i][j] = forwardPotential[i] + forwardPotential[j];
+                backwardRepairDelta[i][j] = backwardPotential[i] + backwardPotential[j];
+                forwardArcCosts[i][j] = rawForward[i][j] + forwardRepairDelta[i][j];
+                backwardArcCosts[i][j] = rawBackward[i][j] + backwardRepairDelta[i][j];
+            }
+        }
+    }
+
+    private static double maxTriangleViolation(double[][] costs, int detourVertex) {
+        double theta = 0.0;
+        for (int i = 0; i < costs.length; i++) {
+            for (int k = 0; k < costs.length; k++) {
+                theta = Math.max(theta,
+                        costs[i][k] - costs[i][detourVertex] - costs[detourVertex][k]);
+            }
+        }
+        return Math.max(0.0, theta);
+    }
+
+    /** Remove the DTI/PTI potential terms accumulated by two partial paths. */
+    public double mergeRepairCorrection(List<Integer> forwardPath, List<Integer> backwardPath) {
+        return -pathRepairContribution(forwardPath, forwardRepairDelta)
+                - pathRepairContribution(backwardPath, backwardRepairDelta);
+    }
+
+    private static double pathRepairContribution(List<Integer> path, double[][] delta) {
+        if (path == null) return 0.0;
+        double value = 0.0;
+        for (int i = 1; i < path.size(); i++) {
+            value += delta[path.get(i - 1)][path.get(i)];
+        }
+        return value;
+    }
+
+    public int countForwardDtiViolations(double tolerance) {
+        int violations = 0;
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            int delivery = instance.getDeliveryIndex(r);
+            if (maxTriangleViolation(forwardArcCosts, delivery) > tolerance) violations++;
+        }
+        return violations;
+    }
+
+    public int countBackwardPtiViolations(double tolerance) {
+        int violations = 0;
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            int pickup = instance.getPickupIndex(r);
+            if (maxTriangleViolation(backwardArcCosts, pickup) > tolerance) violations++;
+        }
+        return violations;
+    }
+
+    public double repairedRouteDelta(int[] route, boolean forward) {
+        double[][] delta = forward ? forwardRepairDelta : backwardRepairDelta;
+        double value = 0.0;
+        if (route == null) return value;
+        for (int i = 1; i < route.length; i++) {
+            value += delta[route[i - 1]][route[i]];
+        }
+        return value;
     }
 
     // =====================================================================

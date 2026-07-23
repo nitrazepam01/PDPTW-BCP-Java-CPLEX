@@ -4,10 +4,12 @@ import pdp.data.PDPTWInstance;
 import pdp.data.Node;
 import pdp.data.Request;
 import pdp.colgen.Column;
+import pdp.colgen.MasterProblem;
 import pdp.cuts.CutManager;
 import pdp.cuts.SubsetRowCut;
 import pdp.labeling.BidirectionalLabelingSolver;
 import pdp.labeling.Label;
+import pdp.labeling.ResourceExtensionFunction;
 import pdp.solver.PDPTWSolver;
 import pdp.solver.Solution;
 
@@ -96,6 +98,7 @@ public class Verify {
         int failures = 0;
         try {
             failures += checkSubsetRowCutContract();
+            failures += checkRobustRowContract();
             failures += checkDominanceCounterexamples();
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkDynamicHalfwayCases();
@@ -266,6 +269,133 @@ public class Verify {
         }
         for (String violation : violations) {
             System.out.println("[FAIL] SR cut contract: " + violation);
+        }
+        return violations.size();
+    }
+
+    private static int checkRobustRowContract() {
+        PDPTWInstance instance = buildWideThreeRequestInstance();
+        List<String> violations = new ArrayList<>();
+        int start = instance.getStartDepotIndex();
+        int end = instance.getEndDepotIndex();
+
+        Map<Long, Double> masterArcs = new LinkedHashMap<>();
+        masterArcs.put(CutManager.RobustRow.arcKey(start, end), 1.0);
+        CutManager.RobustRow masterRow = new CutManager.RobustRow(
+                0, "TEST-GE", masterArcs, 1.0);
+        if (Math.abs(masterRow.getRouteCoefficient(new int[]{start, end}) - 1.0) > TINY_TOL
+                || Math.abs(masterRow.getRouteCoefficient(new int[]{end, start})) > TINY_TOL) {
+            violations.add("directed route coefficient");
+        }
+        masterRow.setOmega(2.5);
+        if (Math.abs(masterRow.getReducedCostContribution(new int[]{start, end}) + 2.5)
+                > TINY_TOL) {
+            violations.add("GE dual reduced-cost sign");
+        }
+
+        CutManager manager = new CutManager(instance);
+        manager.addRobustRow(masterRow);
+        manager.addRobustRow(new CutManager.RobustRow(99, "OTHER-FAMILY", masterArcs, 1.0));
+        if (manager.getNumRobustRows() != 1
+                || Math.abs(manager.getRobustContribution(new int[]{start, end}) + 2.5)
+                    > TINY_TOL) {
+            violations.add("manager duplicate or route contribution");
+        }
+
+        MasterProblem master = new MasterProblem(instance);
+        master.addColumn(new Column(0, new int[]{start, end}, 7.0, 0.0, instance));
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            master.addColumn(new Column(1 + r, r, 100.0, instance));
+        }
+        master.addRobustRow(masterRow);
+        Map<Long, Double> reverseArcs = new LinkedHashMap<>();
+        reverseArcs.put(CutManager.RobustRow.arcKey(end, start), 1.0);
+        CutManager.RobustRow leRow = new CutManager.RobustRow(
+                2, "TEST-LE", CutManager.RobustRow.Sense.LE, reverseArcs, 0.0);
+        master.addRobustRow(leRow);
+        master.addCut(new SubsetRowCut(10, Set.of(0, 1, 2), 2));
+        double objective = master.solve();
+        double[] robustDuals = master.getRobustDuals();
+        double[] cutDuals = master.getCutDuals();
+        if (!Double.isFinite(objective) || !master.isSolutionCurrent()
+                || master.getNumConstraints() != instance.getNumRequests() + 4
+                || robustDuals.length != 2 || robustDuals[0] < -TINY_TOL
+                || robustDuals[1] > TINY_TOL
+                || Math.abs(masterRow.getOmega() - robustDuals[0]) > TINY_TOL
+                || Math.abs(leRow.getOmega() - robustDuals[1]) > TINY_TOL
+                || cutDuals.length != 1 || cutDuals[0] > TINY_TOL) {
+            violations.add("master row order, dual sign, or propagation");
+        }
+
+        int[] targetRoute = routeForRequests(instance, 0, 1);
+        Map<Long, Double> pricingArcs = new LinkedHashMap<>();
+        for (int i = 1; i < targetRoute.length; i++) {
+            pricingArcs.put(CutManager.RobustRow.arcKey(
+                    targetRoute[i - 1], targetRoute[i]), 20.0);
+        }
+        CutManager.RobustRow pricingRow = new CutManager.RobustRow(
+                1, "TEST-PRICING", pricingArcs, 0.0);
+        pricingRow.setOmega(1.0);
+
+        ResourceExtensionFunction ref = new ResourceExtensionFunction(instance, null);
+        ref.setDuals(new double[instance.getNumRequests()], 0.0);
+        ref.setRobustRows(Collections.singletonList(pricingRow));
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> allRoutes = oracle.enumerateAllRoutes();
+        if (ref.countForwardDtiViolations(TINY_TOL) != 0
+                || ref.countBackwardPtiViolations(TINY_TOL) != 0) {
+            violations.add("DTI/PTI repair");
+        }
+        for (TinyRoute route : allRoutes) {
+            if (Math.abs(ref.repairedRouteDelta(route.nodes, true)) > TINY_TOL
+                    || Math.abs(ref.repairedRouteDelta(route.nodes, false)) > TINY_TOL) {
+                violations.add("repair changed complete route cost");
+                break;
+            }
+        }
+
+        double expectedMin = Double.POSITIVE_INFINITY;
+        for (TinyRoute route : allRoutes) {
+            expectedMin = Math.min(expectedMin,
+                    route.cost + pricingRow.getReducedCostContribution(route.nodes));
+        }
+        if (expectedMin >= -BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE) {
+            violations.add("test robust row did not create a negative route");
+        } else {
+            for (BidirectionalLabelingSolver.PricingStrategy strategy : TINY_PRICING_STRATEGIES) {
+                BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+                pricing.setCuts(Collections.emptyList());
+                pricing.setRobustRows(Collections.singletonList(pricingRow));
+                pricing.setBranchingRules(Collections.emptyList());
+                pricing.setDualPrices(new double[instance.getNumRequests()], 0.0);
+                pricing.setPricingStrategy(strategy);
+                int auditBefore = BidirectionalLabelingSolver.auditMismatchCount;
+                BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+                double actualMin = Double.POSITIVE_INFINITY;
+                for (BidirectionalLabelingSolver.PricingRoute route : result.getRoutes()) {
+                    actualMin = Math.min(actualMin, route.reducedCost);
+                    TinyRoute direct = oracle.evaluateRoute(route.nodes);
+                    double directRc = direct == null ? Double.NaN
+                            : direct.cost + pricingRow.getReducedCostContribution(route.nodes);
+                    if (direct == null || Math.abs(route.reducedCost - directRc) > TINY_TOL) {
+                        violations.add(strategy + " direct robust RC audit");
+                        break;
+                    }
+                }
+                if (!result.isExhaustive() || Math.abs(actualMin - expectedMin) > TINY_TOL
+                        || BidirectionalLabelingSolver.auditMismatchCount != auditBefore) {
+                    violations.add(strategy + " robust pricing oracle");
+                }
+            }
+        }
+
+        if (violations.isEmpty()) {
+            System.out.println("[OK] robust row contract: directed coefficient, GE/LE dual, "
+                    + "master offsets, DTI/PTI repair, merge and exhaustive pricing");
+            return 0;
+        }
+        for (String violation : violations) {
+            System.out.println("[FAIL] robust row contract: " + violation);
         }
         return violations.size();
     }
