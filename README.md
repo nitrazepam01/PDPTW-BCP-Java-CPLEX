@@ -1609,8 +1609,8 @@ fallback 不得在 unbounded 时返回 `optimal=true`。
 1. exhaustive enumerator 生成全部 elementary feasible routes。
 2. 随机但固定 seed 生成多组请求 dual 和 fleet dual。
 3. 对每组 dual 计算 oracle 最小 reduced cost。
-4. 当前已验证 FULL、Fw-S、Bw-S、Bi-St-SS、Bi-St-SW；Bi-Dy-SW/SS 待取得原始
-   dynamic half-way 更新规则后加入。
+4. 当前已验证 FULL、Fw-S、Bw-S、Bi-St-SS、Bi-St-SW、Bi-Dy-SS 和 Bi-Dy-SW；
+   dynamic 另有最终 boundary merge 专项路线证书。
 5. 比较最小 reduced cost 和 negative/no-negative 判断。
 
 建议容差：
@@ -2342,8 +2342,8 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | 七种 pricing | FULL、STATIC-SS/SW、DYNAMIC-SS/SW、FORWARD、BACKWARD | 48 dual x 7 strategies = 336 runs, 0 failures | 论文完整 workload 统计 |
 | dynamic final merge | 最终 `H=(H_F+H_B)/2` 用于论文 forward-candidate test | 单调边界证明 + 3-route 专项 oracle；唯一负 RC 路线只能在 `H=15` 后的 delivery 合并 | 任意规模的性能统计 |
 | DTI/PTI | forward/backward repair 和 merge correction | tiny direct RC audit | 未覆盖所有未知 row family |
-| SR | l=2、三请求、cap=60、parity/merge | SR contract | tailored dominance 已完成 |
-| robust row | directed coefficient、GE/LE、Phase-I、dual propagation | robust row contract | branching row 已完成 |
+| SR | l=2、三请求、cap=60、parity/merge | SR contract | tailored dominance |
+| robust row | directed coefficient、GE/LE、Phase-I、dual propagation | robust row contract | 任意未知 row family 的普遍证书 |
 | RCI | deterministic candidate heuristic | RCI kappa/delta+ contract | 论文随机 separation 参数 |
 | 2-path | deterministic seed expansion + ordered feasibility | 2-path time-window contract | 大规模 separation 完整实验 |
 | n=12 | AA30_12 no-cuts 与 60 SR cuts/no-NG 均在 root 得到 421.699417814 | 实时 B&P 输出 | NG 的 proven bound |
@@ -2870,8 +2870,8 @@ git commit -m "<一个可验收问题对应的聚焦提交信息>"
 
 在这些条件满足之前，最准确的表述是：**论文算法的核心实现、小规模数学合同、
 root-integral n=12/n=14、一个 active-row root-fractional child tree，以及一个无 cuts 的
-两层 SET_OUTFLOW tree 已复现；更广/带 cuts 的非整数树、dynamic boundary、SR tailored
-dominance 和论文实验统计仍在推进。**
+两层 SET_OUTFLOW tree 和 dynamic final-boundary route certificate 已复现；更广/带 cuts
+的非整数树、SR tailored dominance 和论文实验统计仍在推进。**
 
 ## 18. 当前 HEAD 权威继续复现手册（2026-07-23）
 
@@ -2884,7 +2884,7 @@ dominance 和论文实验统计仍在推进。**
 ```text
 project: G:\optbp\PDPTW20260528\PDPTW20260528
 branch: codex/pdptw-paper-reproduction
-implementation checkpoint: 75d3830 test: certify set-outflow branch-and-price tree
+implementation checkpoint: 10873c6 test: certify dynamic half-way final merge
 paper: Bidirectional labeling in column-generation algorithms for pickup-and-delivery problems.pdf
 forbidden scope: Pattern/, reference/, milp/, lib/, .agent/
 paper scope: main paper PDF and papers already supplied in paper_required/ only
@@ -2961,6 +2961,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | multi-row cut-aware | 3 combined cases x 7 strategies, 0 failures | 2 overlapping SR + 4 GE/LE robust + vehicle-count + 2 SET_OUTFLOW；full baseline route-set 与 exhaustive oracle 一致，其余策略保持 exact min RC |
 | active-row full master | 15 routes x 7 strategies，2 SR + 2 robust + 2 branch rows，0 failures | objective、row order、dual sign、model/solved version、三类人工质量一致 |
 | lexicographic Phase-I | exact/limited base、robust rescue/impossible/tolerance、branch rescue 全部通过 | 只有扣除 pricing tolerance 后下界仍为正的 exhaustive Phase-I 才能生成不可行证明 |
+| dynamic final merge | 3 feasible routes；唯一负列 `[0,1,2,3,4,5]`，cost=8，direct RC=-0.1；`H_F=H_B=H=15` | FULL/FORWARD/BACKWARD/DYNAMIC-SS/SW 均只返回目标路线；last delivery=16、max forward expanded=10，排除 forward end-depot closure；双 backend 0 failures |
 | `--tiny-bp` no-cuts | incumbent validator 0 failures；3 nodes, open=0, exact=2, limited=0, infeasible=1, `OPTIMAL`, value `42.099751242` | no-cuts root-fractional 生命周期基线 |
 | `--tiny-bp` active rows | 21 routes；root 50/fleet 2.5；down Phase-I=0.5；up/tree value 60；当前 3 nodes, open=0, limited=0, infeasible=1 | 1 SR + 1 robust GE 的 root/down/up row snapshot、full-master/CG objective、真实 B&P 继承和 incumbent audit 同时通过 |
 | `--tiny-bp` SET_OUTFLOW | 30 routes；root 68.099751242/fleet 3/outflow 2.5；先 SET_OUTFLOW，再 vehicle-count；tree value/globalLB 84.199502484；5 nodes, open=0 | 两个 backend 均记录同一 `BranchEvent` 链：`S={1,2,3,4,5,6,7}` 的 `<=2/>=3`，再 `<=3/>=4`；down children 的 Phase-I 质量分别为 0.5/0.25 |
@@ -2991,7 +2992,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、merge correction | 强：overlapping SR multi-row oracle | SR tailored dominance 未做 |
 | Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation | 中强 | separation 是 deterministic variant |
 | Static half-way | `BidirectionalLabelingSolver` | time midpoint and merge candidate filter | 中强：tiny boundary cases | paper Table 1/2 统计 |
-| Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向并更新边界 | 中：tiny contract | 审计 final merge candidate test |
+| Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向，`H_F` 单调下降、`H_B` 单调上升，最终 midpoint merge | 强：336-run oracle + 唯一负 RC 非仓库 boundary merge | 论文 workload/批量 dominance 统计 |
 | Merge formula | `BidirectionalLabelingSolver.mergeCorrection` | request + SR + repair correction | 强：direct RC audit | 多 active row route-set oracle |
 | Pricing completeness | `PricingResult` | explicit termination/exhaustive/limits + Phase-I proof kind | 强：mixed-row + active-row master/child + Phase-I | 扩大多层 tree/row-family 覆盖 |
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 允许已认证 SR/robust/additive branch rows；拒绝 NG/unsupported branch | 强：full-master、n=12 60-SR root、fractional cut-aware child | 未知 row family 逐类认证 |
@@ -3108,16 +3109,39 @@ SET_OUTFLOW”的假阳性。它仍然只是无 cuts 的代表性两层证书，
 
 ### 18.7 Dynamic half-way 专项审计
 
-`BIDIRECTIONAL_DYNAMIC` 当前已有基础 dual oracle，但 final candidate filtering 仍需要
-边界路线专项证明。应在现有 tiny instance builder 中构造路线，使 forward/backward
-extension 恰好落在当前 dynamic boundary、边界两侧和 tie 情况；对每个案例比较：
+`10873c6 test: certify dynamic half-way final merge` 已关闭该 correctness 审计。生产循环的
+关键不变量为：`H_F` 只会下降，`H_B` 只会上升。若 forward label 在某次 poll 时因边界
+停止，则
 
-1. forward-only/backward-only exhaustive minimum reduced cost；
-2. dynamic SS/SW 返回的完整负 reduced-cost route set；
-3. 最终 merge candidate 是否只按论文兼容条件过滤；
-4. inactive label cleanup、方向切换和 tie-breaking 是否遗漏边界 label。
+```text
+t_f > H_F(at stop) >= H_F(final) >= H
+```
 
-该审计通过前，不修改 dynamic 队列或 boundary 更新策略，也不把速度改进合并进同一提交。
+因此它仍满足论文 forward merge candidate 的 `end depot or t_f > H` 条件。backward label
+停止时相应有 `t_b <= H_B(at stop) <= H_B(final) <= H`，而 `finishPricing` 会在同一节点
+检查全部仍有效的 backward labels。最终选择
+`H=(H_F(final)+H_B(final))/2` 不会丢失历史 boundary pair。被 dominance 退休的 label 仍由
+主论文 Proposition 2 的替代路径论证覆盖。
+
+专项 fixture `tiny-dynamic-final-merge-2` 只产生三条完整路线：
+
+```text
+[0,1,2,5]       cost=4, RC=+0.1
+[0,3,4,5]       cost=8, RC=+3.8
+[0,1,2,3,4,5]   cost=8, RC=-0.1
+```
+
+request dual 为 `(3.9, 4.2)`，所以第三条是唯一负列。FULL、FORWARD_ONLY、BACKWARD_ONLY、
+DYNAMIC-SS 和 DYNAMIC-SW 都必须穷尽、无 limit、只返回第三条路线，并逐路线通过 independent
+cost/direct-RC audit。两个 dynamic 策略最终均为 `H_F=H_B=H=15`；目标路线最后 delivery
+服务时间为 16，但 `maxForwardExpandedTime=10`，故该 delivery label 不可能被 forward
+扩展到 end depot。目标路线此前所有 forward prefix 时间都不大于 15，所以唯一可能的
+非 depot forward candidate 就是时间 16 的 boundary label；测试同时观察到双侧 boundary
+labels、forward merge candidates、merge pairs、双向选择、tie 和 bound updates。
+
+这证明当前 final midpoint merge 的小规模完整性，不等于复现 Tilk et al. 的完整实验统计。
+当前 immediate dominance 与论文批量处理的 workload 口径仍不同；后续优化 dynamic queue
+或 inactive-label 清理时必须保留此 oracle，不能只比较标签数量。
 
 ### 18.8 SR tailored dominance
 
@@ -3153,7 +3177,7 @@ fix: validate branch-and-price integer incumbents
 test: expand mixed-row exact pricing oracle
 fix: preserve incomplete branch-and-price nodes
 test: certify set-outflow branch-and-price tree
-test: certify dynamic half-way boundary routes
+test: certify dynamic half-way final merge
 feat: add paper-style pricing and tree statistics
 ```
 
