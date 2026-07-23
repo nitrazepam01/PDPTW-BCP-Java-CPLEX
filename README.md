@@ -346,8 +346,9 @@ flowchart TD
 - “找到 incumbent 就 optimal”：已改为 `TreeStatus`、open-node、剪枝计数和全局下界
   门控；只有完整树关闭且节点 bound 合法才报告 `OPTIMAL`。
 
-当前仍未完成的是：未知 row family 的 exact gate、更大实例上的非整数树级回归、
-SR tailored dominance，以及论文级节点/策略/cut-family 统计。
+当前仍未完成的是：未知 row family 的 exact gate、更大实例上的非整数树级回归，
+以及论文级节点/策略/cut-family 统计。SR tailored dominance 已在 elementary 模式闭合，
+NG/non-elementary 自动回退到保守 equality。
 root-fractional 小树的具体证据以第 17.8 和 17.10 为准。
 
 ## 5. 当前模块的真实实现状态
@@ -472,8 +473,10 @@ Backward L1 dominates L2 if:
 ```
 
 当前 elementary strong dominance 已按论文 Rule 2、Rule 4 使用 `completed/open` subset。
-forward 保持更早时间优，backward 保持更晚 latest time 优；load 取更小优，SR/NG 状态
-采用保守相等。被支配标签会失活，队列取出时跳过 inactive 标签。
+forward 保持更早时间优，backward 保持更晚 latest time 优；load 取更小优。SR 状态默认
+使用 Jepsen Proposition 6 的 tailored residue/slack 比较；NG critical state 仍要求相等，且
+NG/non-elementary pricing 会把 SR dominance 自动回退为 conservative equality。被支配标签
+会失活，队列取出时跳过 inactive 标签。
 
 ### 5.6 Resource Extension Functions
 
@@ -597,7 +600,9 @@ pricing 前向在 pickup 计数，后向在 delivery 计数，并在 merge 时�
 - 论文实验只使用 `l=2, |U|=3` 的 SR cuts。
 - 当前 separator 已限制为三请求集合，默认最多保留 60 个 active SR cuts。
 - 论文使用针对 SR parity resource 的 tailored dominance。
-- 当前支配要求每个 cut 的 visit count 完全相等，正确时会更保守，但标签数更大。
+- 当前 elementary pricing 默认启用 tailored dominance：比较 `visits mod l`，并在候选
+  支配标签更接近下一次 penalty 时用至多一次 `-sigma` 约化成本余量补偿。
+- 完整 visit count 仍保留给 merge correction；NG/non-elementary 自动回退 conservative。
 - 当前 60-cut 选择采用 violation 降序、request id 字典序稳定 tie-break；这是确定性工程
   规则，不声称是 Jepsen 原文规定的排序。
 - robust arc row 的逐弧 coefficient、sense、master/pricing dual 和 DTI/PTI repair 已接入；
@@ -671,7 +676,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 48 组 dual x 7 策略 exhaustive test |
 | merge reduced cost (5) | 请求、SR 和 robust repair 修正已实现 | 基本一致 | `mergeCorrection` | 701 条基线路线 + robust contract direct audit |
 | SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
-| SR tailored dominance | visit count 必须相等 | 保守 correctness 版本 | `Label.dominates` | 与保守版本结果一致；tailored 仍待性能实现 |
+| SR tailored dominance | Jepsen Proposition 6 residue/slack；elementary 默认启用，NG 回退 conservative | 已实现并有双模式 oracle | `Label.dominates`, pricing stats/config | 3 dual x 7 strategies x 2 modes；exact min RC、FULL route set、17 条被支配路线删除、双 backend |
 | robust arc row plumbing | 逐弧 coefficient、GE/LE sense、Phase-I、master dual、pricing arc cost | 已实现 | `CutManager`, `MasterProblem`, pricing | row order、dual sign、Phase-I、direct RC audit |
 | rounded-capacity robust cuts | 确定性候选扩展、kappa(S)、delta+(S) row separation 已实现 | 已实现工程化版本 | `CutManager`, `MasterProblem`, pricing | robust separation contract 和跨实例回归 |
 | 2-path robust cuts | 有序 `pred(S)\\S -> S -> succ(S)\\S` label-setting 与 deterministic separation 已实现 | 已实现工程化版本 | 同上 | 更完整的跨实例 separation 回归 |
@@ -705,7 +710,8 @@ Phase 2 已完成以下修复与验证：
 
 - forward time 比较保持 `<=`，backward latest-time 比较保持 `>=`。
 - strong 使用 completed/open subset；weak 使用 completed subset、open equality；load 使用更小优。
-- SR 与 experimental NG 状态采用保守相等，不进入 elementary exact 证书。
+- SR 在 elementary 模式使用 tailored dominance；experimental NG 状态仍采用保守相等，
+  且 NG pricing 强制使用 conservative SR mode。
 - 被支配标签标记为 inactive，queue poll 时不再扩展。
 - 固定 strong/weak dominance 反例和 48 组 dual x 5 策略 exhaustive pricing 全部通过。
 
@@ -1256,8 +1262,8 @@ STATIC-SW + cuts/NG 的最后一次 pricing 统计为：forward `1867/6351`、ba
 4. backward 在相关 delivery 上更新 parity resource。
 5. merge 按 open requests 修正 double count。
 6. direct route coefficient 与标签累计 coefficient 完全一致。
-7. 当前先使用保守 equality dominance；Jepsen tailored dominance 仍是性能待办，不影响
-   当前 correctness 回归。
+7. elementary pricing 默认使用 Jepsen tailored dominance；保留 `CONSERVATIVE` 对照模式，
+   NG/non-elementary 强制回退 conservative，不把 elementary 证明外推到 NG。
 
 SR 测试：
 
@@ -2121,8 +2127,8 @@ rounded-capacity、2-path、paper-compatible branching 和代表性 cut-aware ch
 
 ```text
 P0/P1: 带 active cuts 的多层 SET_OUTFLOW 与更大 fractional tree exact-node certificate
-P1: SR tailored dominance，只有 route-set/min-RC 等价后才能默认启用
 P1: strategy/node/cut-family/termination 的论文式累计统计
+P1: 用 n=12/n=14 对论文统计字段做稳定性和聚合口径验证
 持续保持：未知 row family 不自动进入 exact gate，robust cuts 先于 SR cuts
 ```
 
@@ -2342,7 +2348,7 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | 七种 pricing | FULL、STATIC-SS/SW、DYNAMIC-SS/SW、FORWARD、BACKWARD | 48 dual x 7 strategies = 336 runs, 0 failures | 论文完整 workload 统计 |
 | dynamic final merge | 最终 `H=(H_F+H_B)/2` 用于论文 forward-candidate test | 单调边界证明 + 3-route 专项 oracle；唯一负 RC 路线只能在 `H=15` 后的 delivery 合并 | 任意规模的性能统计 |
 | DTI/PTI | forward/backward repair 和 merge correction | tiny direct RC audit | 未覆盖所有未知 row family |
-| SR | l=2、三请求、cap=60、parity/merge | SR contract | tailored dominance |
+| SR | l=2、三请求、cap=60、parity/merge、tailored dominance；NG 回退 conservative | 双模式 overlapping-SR oracle + direct label contract | 论文完整 workload 统计 |
 | robust row | directed coefficient、GE/LE、Phase-I、dual propagation | robust row contract | 任意未知 row family 的普遍证书 |
 | RCI | deterministic candidate heuristic | RCI kappa/delta+ contract | 论文随机 separation 参数 |
 | 2-path | deterministic seed expansion + ordered feasibility | 2-path time-window contract | 大规模 separation 完整实验 |
@@ -2353,8 +2359,8 @@ noise、flowStop 和 maxStates。这个选择保证回归可重复，但只能�
 | cut-aware active rows | fixed-dual oracle + full-master/CG objective、row order、dual sign、model version + child-row snapshot 对照 | 7 strategies 的 master 证书；5-request active-row child tree 0 failures | 任意未知 row family |
 | experiments | 1-2 instances and tiny contracts | current run logs | paper Tables 1-3 reproduction |
 
-按功能覆盖估计，核心程序约 85%-90% 已有可运行实现；按严格的完整论文
-Branch-Cut-and-Price 复现估计约 72%-77%。这个数字不应替代逐项验收表，尤其不能
+按功能覆盖估计，核心程序约 88%-92% 已有可运行实现；按严格的完整论文
+Branch-Cut-and-Price 复现估计约 75%-80%。这个数字不应替代逐项验收表，尤其不能
 把一个 n=14 可行解当作整数最优证明。
 
 ### 17.4 当前未实现项和推荐顺序
@@ -2426,10 +2432,18 @@ incumbent 已独立 RouteChecker 复核、所有被剪枝节点都有合法 boun
 
 #### 4. SR tailored dominance
 
-当前 equality dominance 是保守 correctness 版本。Jepsen tailored dominance 需要把
-parity/visit-count 变化和 sigma penalty 纳入 dominance，且必须证明不会删去最优 route。
-只有 fixed-dual exhaustive oracle 和 tailored-vs-conservative route set 对照都通过后才
-启用默认配置。
+该项已由 `ede25ad feat: add tailored subset-row dominance` 闭合。elementary pricing 默认
+启用 Jepsen Proposition 6：令 `eta_q(L)=srVisits_q(L) mod l_q`，对
+`Q={q | sigma_q<0 and eta_q(L1)>eta_q(L2)}`，只有
+`rc(L1)-sum_{q in Q} sigma_q <= rc(L2)` 才允许 `L1` 支配 `L2`。完整 visit count 不压缩成
+parity，因为 merge correction 仍需复原完整路线 coefficient。NG/non-elementary 没有同一
+common-extension 证明，生产 solver 会自动回退 conservative equality。
+
+现有 direct contract 覆盖单 cut、多 cut、同 residue 不同 raw count、零 dual、错误正 dual、
+forward/backward、strong/weak open 关系和 NG 回退；overlapping-SR oracle 覆盖 3 dual cases
+× 7 strategies × 2 SR modes。tailored 没有返回 conservative/oracle 外路线，精确最小 RC
+完全一致，FULL 保持完整 negative route set；实际删除 17 条被支配负路线，dominance 计数
+从 102 增至 213。CPLEX 与 fallback 均为 0 failures。
 
 #### 5. NG 与论文边界
 
@@ -2657,8 +2671,8 @@ Diag.java、Verify.java 和论文实验口径中的优化线索集中记录。�
    减少候选枚举，不能把必要的 feasible pair 当作 heuristic 丢弃。
 7. 安全预处理：可以逐条证明 time-window、depot、同请求非法弧；NG/non-elementary
    模式必须单独证明，不能直接复用 elementary exact 的删弧。
-8. tailored dominance：先做统计和 oracle 对照，再考虑启用；不能为了标签数下降牺牲
-   exact route set。
+8. tailored dominance：后续只做 profiling 和实现级优化；必须保持 exact minimum RC、
+   FULL oracle route set、无额外路线和 NG conservative fallback，不能只比较标签数。
 9. 结构化实验统计：复用现有 result classes 输出 CSV-like 单行，避免新建日志树；统计
    应按 strategy、node、cut family 和 termination status 分组。
 10. 性能 profiling：使用 Diag.java 和既有输出定位热点，优化提交必须附带前后同实例、
@@ -2716,7 +2730,7 @@ src/main/java/pdp/Verify.java
 | SET_OUTFLOW multi-level tree | `verify.bat --tiny-bp` 的 `tiny-set-outflow-fractional-6` | 30-route oracle；root fleet=3/outflow=2.5；SET_OUTFLOW down infeasible/up objective 73.074813432；再分 Vehicles <=3/>=4；objective/globalLB 84.199502484；双 backend open=0 |
 | n=12 root B&P | `run.bat ... AA30_12.ll --bp --nocuts --nong --pricing=dynamic` | root LP integer；当前无 cuts/NG 模式报告 bound-certified root optimum |
 | n=14 root B&P | `run.bat ... t_AA40_14.ll --bp --nocuts --nong --pricing=dynamic` | root LP integer；验证较大一点的运行稳定性 |
-| n=12 cut-aware root B&P | `run.bat ... AA30_12.ll --bp --nong --pricing=dynamic` | 60 SR cuts、881 columns、root `OPTIMAL`，value `421.699417814` |
+| n=12 cut-aware root B&P | `run.bat ... AA30_12.ll --bp --nong --pricing=dynamic` | tailored 默认；60 SR cuts、635 columns、8 CG iterations、root `OPTIMAL`，value `421.699417814` |
 
 上述证据**不能**推出：任意未知 row family 或任意规模的非整数 child 都 exact、论文所有
 实验表已经复现，或 NG 模式是目标论文的 exact 算法。一个 tiny cut-aware tree 是代表性
@@ -2869,9 +2883,9 @@ git commit -m "<一个可验收问题对应的聚焦提交信息>"
 7. README 的差距矩阵、证据命令、限制说明和 Codenote 优化空间与源码同步。
 
 在这些条件满足之前，最准确的表述是：**论文算法的核心实现、小规模数学合同、
-root-integral n=12/n=14、一个 active-row root-fractional child tree，以及一个无 cuts 的
-两层 SET_OUTFLOW tree 和 dynamic final-boundary route certificate 已复现；更广/带 cuts
-的非整数树、SR tailored dominance 和论文实验统计仍在推进。**
+SR tailored dominance、root-integral n=12/n=14、一个 active-row root-fractional child tree，
+以及一个无 cuts 的两层 SET_OUTFLOW tree 和 dynamic final-boundary route certificate 已复现；
+更广/带 cuts 的非整数树和论文实验统计仍在推进。**
 
 ## 18. 当前 HEAD 权威继续复现手册（2026-07-23）
 
@@ -2930,9 +2944,9 @@ README.md
 
 当前项目已经实现了 1-10 的主体接线；第 11 项已经有 vehicle-count、active-row 和
 SET_OUTFLOW -> vehicle-count 三类 tiny tree 代表性闭环，但尚不能外推到任意 row family、
-任意规模和所有大实例节点；第 12 项仍未达到论文实验复现标准。当前最危险的剩余缺口是：
-SR tailored dominance 是否按论文实现、未知 row family 如何逐类进入 exact gate，以及
-strategy/node/cut-family 统计能否稳定累计到整棵树。
+任意规模和所有大实例节点；第 12 项仍未达到论文实验复现标准。SR tailored dominance 已按
+Jepsen Proposition 6 在 elementary 模式闭合。当前最危险的剩余缺口是：未知 row family
+如何逐类进入 exact gate，以及 strategy/node/cut-family 统计能否稳定累计到整棵树。
 
 ### 18.2 当前可声称事实
 
@@ -2967,13 +2981,13 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | `--tiny-bp` SET_OUTFLOW | 30 routes；root 68.099751242/fleet 3/outflow 2.5；先 SET_OUTFLOW，再 vehicle-count；tree value/globalLB 84.199502484；5 nodes, open=0 | 两个 backend 均记录同一 `BranchEvent` 链：`S={1,2,3,4,5,6,7}` 的 `<=2/>=3`，再 `<=3/>=4`；down children 的 Phase-I 质量分别为 0.5/0.25 |
 | n=12 no cuts/no NG | value `421.699417814`, 2 vehicles, 609 columns, 6 CG iterations, root LP integer | elementary baseline 的小实例 root 收口 |
 | n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 715 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
-| n=12 with SR cuts/no NG | 60 SR cuts, 881 columns, 5 CG iterations, `OPTIMAL`, open=0, value `421.699417814` | cut-aware gate 在已认证 row family 上真实闭合；该算例仍是 root integer，不替代 child-tree 证书 |
+| n=12 with SR cuts/no NG | tailored 默认；60 SR cuts, 635 columns, 8 CG iterations, `OPTIMAL`, open=0, value `421.699417814` | cut-aware gate 与 tailored dominance 在真实根节点同时闭合；该算例仍是 root integer，不替代 child-tree 证书 |
 
 因此，最准确的进度表述是：
 
 ```text
-工程可运行核心: 约 85%-90%
-严格论文级完整 BCP: 约 72%-77%
+工程可运行核心: 约 88%-92%
+严格论文级完整 BCP: 约 75%-80%
 ```
 
 这个比例只是管理口径，不能替代下面的逐项验收。
@@ -2988,8 +3002,8 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | Forward alpha=1 | `ResourceExtensionFunction` | pickup-side dual split | 强：tiny direct RC audit | 扩展到更多 cut combinations |
 | Backward alpha=0 | `ResourceExtensionFunction` | delivery-side dual split | 强：tiny direct RC audit | 补 backward load 口径专门合同 |
 | DTI/PTI repair | `ResourceExtensionFunction.rebuildArcCosts` | robust/branch arc dual 后做 potential repair | 强：fixed dual + multi-row + active-row master/child oracle | 未知 row family 逐类审计 |
-| Weak/strong dominance | `Label.dominates` | strong: completed subset + open subset；weak: open equality | 强：基础 oracle | SR tailored dominance 未做 |
-| SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、merge correction | 强：overlapping SR multi-row oracle | SR tailored dominance 未做 |
+| Weak/strong dominance | `Label.dominates` | strong: completed subset + open subset；weak: open equality；SR 使用 Jepsen tailored slack | 强：direct counterexamples + 双模式 oracle | 论文 workload/batch dominance 统计 |
+| SR resource | `SubsetRowCut`, `Label`, `ResourceExtensionFunction` | forward pickup count、backward delivery count、完整计数 merge correction、residue dominance | 强：3 dual x 7 strategies x 2 modes；双 backend | NG 保持 conservative；不外推非 elementary 证明 |
 | Robust cuts | `CutManager.RobustRow` | directed coefficient、GE/LE sense、dual propagation | 中强 | separation 是 deterministic variant |
 | Static half-way | `BidirectionalLabelingSolver` | time midpoint and merge candidate filter | 中强：tiny boundary cases | paper Table 1/2 统计 |
 | Dynamic half-way | `BidirectionalLabelingSolver.solveDynamicPricing` | pending label 数选方向，`H_F` 单调下降、`H_B` 单调上升，最终 midpoint merge | 强：336-run oracle + 唯一负 RC 非仓库 boundary merge | 论文 workload/批量 dominance 统计 |
@@ -3145,12 +3159,57 @@ labels、forward merge candidates、merge pairs、双向选择、tie 和 bound u
 
 ### 18.8 SR tailored dominance
 
-当前 SR 状态在 dominance 中采用保守 equality，正确但可能保留更多标签。论文风格的
-tailored dominance 只能在额外资源关系可证明时启用。实现顺序应是：先在
-`Label.dominates` 附近增加独立、默认关闭的比较逻辑，再用 overlapping SR rows 对照
-dominance off/on 的 exact negative route set 和最小 direct RC；最后记录 label 数和运行
-时间。只要 route set 或最小 RC 有差异，就保留 conservative equality，并将 tailored
-版本标记为未完成，而不是降级 exact gate。
+`ede25ad feat: add tailored subset-row dominance` 已在原有 `Label`、pricing solver、
+`SolverConfig` 和 `Verify` 中完成该项，没有新增生产类或测试目录。论文依据是 Jepsen et al.
+(2008) pp.502-504 Propositions 4-6，以及目标论文 pp.525-526 对 `l=2` parity resource 的专门化。
+
+对 cut `q` 定义：
+
+```text
+eta_q(L) = floorMod(srVisits_q(L), l_q)
+Q(L1,L2) = {q | sigma_q < 0 and eta_q(L1) > eta_q(L2)}
+```
+
+除原 strong/weak、time、load、completed/open 和 NG guard 外，tailored cost 条件为：
+
+```text
+reducedCost(L1) - sum_{q in Q(L1,L2)} sigma_q <= reducedCost(L2)
+```
+
+这里 `sigma_q<=0`，所以每个 `-sigma_q` 是候选支配标签未来可能比另一标签多支付一次的
+最坏 penalty。`Label.reducedCost` 已包含过去每次跨过 `floor(visits/l)` 边界时的 penalty；
+dominance 只比较 residue，但 `srVisits` 仍保存完整计数。merge 继续使用完整计数，因为：
+
+```text
+-sigma*(floor(f/l)+floor(b/l))
++sigma*(floor(f/l)+floor(b/l)-floor((f+b-openAcrossMerge)/l))
+= -sigma*floor((f+b-openAcrossMerge)/l)
+```
+
+模式与保护：
+
+- `pdp.pricing.srDominance=TAILORED|CONSERVATIVE`；elementary 默认 `TAILORED`。
+- NG/non-elementary 自动使用实际模式 `CONSERVATIVE`，`PricingStats` 记录实际模式。
+- 若数值上出现不合法的正 `sigma`，对应资源回退 raw-count equality；零 dual 可忽略 residue。
+- 原 `dominates(other, mode)` API 仍是 conservative，避免无 cut 上下文的调用误用 tailored。
+
+验证证据：
+
+1. direct dominance contract 覆盖单 cut penalty equality/epsilon-fail、多个 cut penalty 累加、
+   forward/backward、raw count `0/2` 同 residue、strong/weak open subset、零 dual、正 dual
+   fail-closed、NG state equality 和 NG solver fallback；
+2. 两条 overlapping SR、4 条 robust GE/LE、vehicle-count 和两层 SET_OUTFLOW 同时活跃；
+3. 3 dual cases × 7 strategies × 2 SR modes，CPLEX 与 fallback 全部 exhaustive、0 audit mismatch；
+4. FULL 在两种模式都与 independent exhaustive negative route set 完全一致；其他策略的
+   tailored route set 是 conservative 子集，没有额外路线，exact minimum direct RC 相同；
+5. tailored 共删除 17 条被支配负路线，累计 dominated labels 从 102 增至 213，21 个
+   strategy/case 比较全部观察到支配增益；
+6. n=12 `AA30_12.ll --bp --nong --pricing=dynamic`：60 SR cuts、8 次 CG、635 columns、
+   root `OPTIMAL`、open=0、目标 `421.699417814`、2 vehicles。
+
+仍不能声称 NG 下 tailored dominance 已证明，也不能把 tiny 标签下降比例外推到论文 workload
+表。下一步应在论文式累计统计中分别输出 configured/effective SR mode、labels dominated、
+retired、merge pairs 和 pricing time。
 
 ### 18.9 论文风格统计
 
@@ -3209,13 +3268,14 @@ with-cuts，并按实时证书决定 `OPTIMAL` 或 `PRICING_LIMITED`。PDF、`pa
 6. n=12、n=14 代表性实例稳定，并能输出论文策略比较需要的统计；
 7. README 的差距、证据和限制与当前 HEAD 同步。
 
-当前第 1、2、4、5、7 项已有较强代表性证据；第 3 项已在三棵 tiny tree（含一个真实
+当前第 1、2、4、5、7 项已有较强代表性证据；SR tailored dominance 也已在 elementary
+模式闭合。第 3 项已在三棵 tiny tree（含一个真实
 `SET_OUTFLOW -> vehicle-count` 两层树）和 root-integral n=12/n=14 上成立，但尚未覆盖
 任意规模/row family；第 6 项的实例稳定性已具备，论文策略
 统计仍未完成。因此现阶段应表述为：核心双向 labeling、严格 Phase-I、已认证活动行、
 root-level cut-aware B&P、一个 active-row fractional child tree、一个无 cuts 两层
-SET_OUTFLOW tree 和 dynamic final-boundary 路线证书已闭合；SR tailored dominance、带 cuts
-的更广树级证书与论文实验统计尚未完成。
+SET_OUTFLOW tree、dynamic final-boundary 路线证书和 elementary SR tailored dominance 已闭合；
+带 cuts 的更广树级证书与论文实验统计尚未完成。
 
 ## 19. Codenote/优化空间（文档最终章节）
 
@@ -3230,7 +3290,8 @@ SET_OUTFLOW tree 和 dynamic final-boundary 路线证书已闭合；SR tailored 
    丢弃任何论文条件下可能兼容的 label pair；
 5. 将 2-path/RCI candidate filtering 和紧凑 state key 作为独立性能提交，保持 directed
    arc semantics；
-6. SR tailored dominance 只有 route-set oracle 完全等价后才能默认启用；
+6. SR tailored dominance 已默认用于 elementary；后续优化必须保持 exact minimum RC、FULL
+   oracle route set、无 extra route 和 NG conservative fallback，并用累计统计评估收益；
 7. 以结构化单行统计做 profiling，同实例、同 dual、同策略比较修改前后的 labels、merge、
    columns 和时间。
 8. `CGResult` 的 active-row snapshot 必须在 native master dispose 前生成；未来若启用持久
