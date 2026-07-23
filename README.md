@@ -26,15 +26,19 @@
 但是，当前程序还不能被描述为论文算法的完整、精确复现。最关键的原因是：
 
 1. elementary strong/weak dominance、tiny exhaustive oracle、forward-only、backward-only
-   与 static half-way 的 `SS`/`SW` 策略已完成交叉验证；dynamic 策略尚未实现。
-2. static half-way 已按论文边界实现；论文 `Bi-St-SW` 已接入，dynamic half-way 尚未实现。
+   与 static half-way 的 `SS`/`SW` 策略已完成交叉验证；dynamic `SS`/`SW` 也已在同一
+   solver 中实现并通过 336 次 tiny pricing 回归。
+2. static half-way 和 dynamic half-way 已接入；dynamic 使用 Tilk et al. (2017) 的
+   queue/bound 更新规则。当前 immediate dominance 的触发时机与论文批量 dominance
+   统计不同，因此动态标签数只能作为当前实现的工程基线，不能直接当作论文实验复现。
 3. 无 cuts、NG、branch rows 且无正人工变量时，完整 elementary pricing 已可给出容差修正
    下界；默认 `AA30_12` 启用了 cuts/NG，因此即使最终 pricing complete 也不提供精确
    LP 证书。
 4. Phase 1 已消除已知 stale RMP 返回；LP backend 仍缺少完整的 infeasible/unbounded/numerical 状态区分。
-5. 只实现了非鲁棒 SR cuts，没有论文使用的 rounded-capacity 和 2-path robust cuts。
+5. 已实现论文配置的非鲁棒 SR cuts（`l=2, |U|=3`，最多 60 个 active rows），但还没有
+   论文使用的 rounded-capacity 和 2-path robust cuts。
 6. 分支约束没有形成“主问题行、对偶、定价弧成本、DTI/PTI 修复”的闭环。
-7. `Verify --tiny-oracle` 已用 4 个内存实例、48 组 dual 和 5 种策略独立校验
+7. `Verify --tiny-oracle` 已用 4 个内存实例、48 组 dual 和 7 种策略独立校验
    elementary pricing；incomplete 文件运行仍标为 `LIMITED` 并非 PASS。
 8. 当前所谓 NG-route 既不是该论文已实现的内容，也不是标准 ng-path 状态转移。
 
@@ -87,6 +91,8 @@ Set-Location G:\optbp\PDPTW20260528\PDPTW20260528
 | 显式 FULL + cuts/NG / `Verify` | 421.69942981 | `PRICING_LIMITED`，版本 `1093/1093`，退出 2 | 2 | 约 1-2 s |
 | STATIC-SS + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `580/580` | 2 | 约 1 s |
 | STATIC-SW + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `580/580` | 2 | 约 1 s |
+| DYNAMIC-SS + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `610/610` | 2 | 约 1 s |
+| DYNAMIC-SW + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `584/584` | 2 | 约 1 s |
 | FORWARD + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `580/580` | 2 | 约 1 s |
 | BACKWARD + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `557/557` | 2 | 约 1 s |
 | FULL + `--nocuts --nong` | 421.69942981 | `LP_OPTIMAL`，版本 `700/700` | 2 | 约 1-2 s |
@@ -103,6 +109,8 @@ pricing 或 LP relaxation 已被精确求解。
 & .\run.bat PDPTW_instances\RC\AA30_12.ll --pricing=full --nocuts --nong
 & .\run.bat PDPTW_instances\RC\AA30_12.ll --pricing=forward --nocuts --nong
 & .\run.bat PDPTW_instances\RC\AA30_12.ll --pricing=backward --nocuts --nong
+& .\run.bat PDPTW_instances\RC\AA30_12.ll --pricing=dynamic --nocuts --nong
+& .\run.bat PDPTW_instances\RC\AA30_12.ll --pricing=dynamic-sw --nocuts --nong
 ```
 
 ### 1.4 已修复并保留的 `Verify` 误判回归
@@ -488,7 +496,7 @@ weak dominance。`BIDIRECTIONAL_FULL`、`FORWARD_ONLY`、`BACKWARD_ONLY` 保留�
 
 | 属性 | 默认值 | 当前影响 |
 |---|---:|---|
-| `pdp.pricing.strategy` | `BIDIRECTIONAL_STATIC` | 支持 FULL、STATIC-SS、STATIC-SW、FORWARD、BACKWARD |
+| `pdp.pricing.strategy` | `BIDIRECTIONAL_STATIC` | 支持 FULL、STATIC-SS、STATIC-SW、DYNAMIC-SS、DYNAMIC-SW、FORWARD、BACKWARD |
 | `pdp.pricing.timeLimitMs` | 20000 | 每个方向的标签时间预算 |
 | `pdp.pricing.maxLabels` | 200000 | 每个方向的累计标签上限 |
 | `pdp.pricing.mergeTimeLimitMs` | 8000 | merge 时间预算 |
@@ -561,14 +569,15 @@ rhs = floor(|U| / l)
 pricing 前向在 pickup 计数，后向在 delivery 计数，并在 merge 时修正 double count。
 这一基本方向与论文一致，约化成本 audit 在当前基线中为零。
 
-与论文配置的差异：
+与论文配置及性能实现的差异：
 
 - 论文实验只使用 `l=2, |U|=3` 的 SR cuts。
-- 当前 separator 还枚举两请求集合。
+- 当前 separator 已限制为三请求集合，默认最多保留 60 个 active SR cuts。
 - 论文使用针对 SR parity resource 的 tailored dominance。
 - 当前支配要求每个 cut 的 visit count 完全相等，正确时会更保守，但标签数更大。
-- 当前没有论文的全局 SR cut 数量限制 60。
-- 当前只实现 SR，缺少 robust cut families。
+- 当前 60-cut 选择采用 violation 降序、request id 字典序稳定 tie-break；这是确定性工程
+  规则，不声称是 Jepsen 原文规定的排序。
+- 当前只实现 SR，缺少 rounded-capacity 和 2-path robust cut families。
 
 ### 5.10 Branch-and-Price
 
@@ -632,13 +641,13 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | 后向 `alpha=0` | 已实现 | 基本一致 | `ResourceExtensionFunction` | direct RC audit |
 | 前向 DTI / 后向 PTI | 基础成本下隐含成立 | 部分实现 | pricing 成本构造 | 自动 DTI/PTI 全弧检查 |
 | strong/weak dominance | strong 为 completed/open 子集；weak 为 completed 子集、open 相等 | 已实现 | `Label.dominates` | dominance 合同与 exhaustive pricing |
-| bounded bidirectional labeling | static SS/SW 已实现，FULL/单向作为基线 | 基础实现完成 | `BidirectionalLabelingSolver` | 240 次 tiny pricing + n=12 对照 |
+| bounded bidirectional labeling | static/dynamic SS/SW 已实现，FULL/单向作为基线 | 基础实现完成 | `BidirectionalLabelingSolver` | 336 次 tiny pricing + n=12 对照 |
 | static half-way | `h=(a0+b_end)/2`，跨界标签保留不扩展 | 已实现 SS/SW | `BidirectionalLabelingSolver`, `Verify` | 两策略均通过等号、pickup/delivery merge、early end 测试 |
-| dynamic half-way | 未实现 | 未实现 | `BidirectionalLabelingSolver`, `SolverConfig` | 同一 pricing 最优 RC + 工作量统计 |
-| merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 48 组 dual x 5 策略 exhaustive test |
+| dynamic half-way | `BIDIRECTIONAL_DYNAMIC` / `_SW` 已实现 | 结果一致，统计口径仍待论文级复现 | `BidirectionalLabelingSolver`, `SolverConfig` | 336 次 tiny pricing、动态边界合同、AA30_12 对照 |
+| merge conditions (4) | 已通过 tiny 多 open-request 验证 | 已完成基础验证 | `compatible`, `requiredBackwardOpen` | 48 组 dual x 7 策略 exhaustive test |
 | merge reduced cost (5) | 已实现请求对偶修正 | 基本一致 | `mergeCorrection` | 548 条返回路线 direct audit |
-| SR `(l=2, |U|=3)` | 一般化实现且包含 pair | 部分一致 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
-| SR tailored dominance | visit count 必须相等 | 未实现优化 | `Label.dominates` | 与保守版本结果一致、标签减少 |
+| SR `(l=2, |U|=3)` | triples、稳定 violation 排序、最多 60 rows | 论文配置已实现 | `CutManager`, `SubsetRowCut` | master coefficient + pricing parity test |
+| SR tailored dominance | visit count 必须相等 | 保守 correctness 版本 | `Label.dominates` | 与保守版本结果一致；tailored 仍待性能实现 |
 | rounded-capacity robust cuts | 未实现 | 未实现 | `CutManager`, `MasterProblem`, pricing | separation 和 arc-dual test |
 | 2-path robust cuts | 未实现 | 未实现 | 同上 | separation 和 arc-dual test |
 | robust dual 后修复 DTI/PTI | 未实现 | 未实现 | pricing cost preparation | 修复前后不等式与路线 RC 不变性 |
@@ -649,7 +658,7 @@ MILP 的用途是给 tiny/small 实例提供独立最优值和可行路线，不
 | 完整 BCP 最优性判断 | 找到 incumbent 即可能 true | 错误 | `BranchAndPriceResult` | open tree 清空和全节点 exact |
 | robust cuts 后 SR cuts | 只有 SR | 未实现 | cut loop | 日志顺序和节点级测试 |
 | 全节点分离 cuts | 共享 manager，语义不清 | 部分实现 | B&P / CutManager | 节点继承与全局有效性测试 |
-| 6 种 labeling 策略 | FULL 与 Bi-St-SS 基础模式已实现 | 部分实现 | `SolverConfig`, pricing | 策略逐项运行和同 dual 对比 |
+| 6 种 labeling 策略 | 六种论文策略均已接入，FULL 作为基线 | 结果已回归，论文级统计待补 | `SolverConfig`, pricing | 策略逐项运行和同 dual 对比 |
 | 论文实验统计 | 统计很少 | 未实现 | pricing/CG/B&P result | 标签、支配、pricing time、nodes、cuts |
 
 ## 7. 必须优先修复的正确性问题
@@ -1072,7 +1081,7 @@ direct reduced cost
 
 - 至少 20 组固定 dual 的 tiny pricing 与 exhaustive oracle 最小 RC 一致。
 - 所有返回路线 direct reduced-cost audit 为零误差。
-- FULL、STATIC-SS、STATIC-SW、FORWARD_ONLY、BACKWARD_ONLY 已交叉验证；dynamic 待补。
+- FULL、STATIC-SS、STATIC-SW、DYNAMIC-SS、DYNAMIC-SW、FORWARD_ONLY、BACKWARD_ONLY 已交叉验证。
 - `AA30_12` 允许受限运行，但不能因性能限制声称 exact。
 
 已完成证据：
@@ -1083,11 +1092,11 @@ tight 4-request:              15 feasible routes
 duration 2-request:            1 feasible route
 backward duration-slack:       1 feasible route
 fixed dual cases:             48 / 48 passed
-pricing strategies:            5
-pricing runs:                240, 0 failures
-returned routes:             548 audited
+pricing strategies:            7
+pricing runs:                336, 0 failures
+returned routes:             701 audited
 full-master obj:     18.000000000
-five-strategy CG:    18.000000000
+seven-strategy CG:   18.000000000
 certified LB:        17.999997000
 ```
 
@@ -1097,9 +1106,9 @@ certified LB:        17.999997000
 
 ### Phase 3：实现论文 bounded bidirectional half-way
 
-状态：`STATIC SS/SW + SINGLE-DIRECTION DONE`（2026-07-23），`DYNAMIC PENDING`。
+状态：`STATIC SS/SW + DYNAMIC SS/SW + SINGLE-DIRECTION DONE`（2026-07-23）。
 
-目标：实现 static half-way，再实现 dynamic half-way；保持最小约化成本不变。
+目标：保持 static/dynamic half-way 的最小约化成本不变，并记录可解释的工作量统计。
 
 修改文件：
 
@@ -1116,11 +1125,10 @@ PricingStrategy:
   BIDIRECTIONAL_FULL
   BIDIRECTIONAL_STATIC
   BIDIRECTIONAL_STATIC_SW
+  BIDIRECTIONAL_DYNAMIC
+  BIDIRECTIONAL_DYNAMIC_SW
   FORWARD_ONLY
   BACKWARD_ONLY
-
-Pending:
-  BIDIRECTIONAL_DYNAMIC
 
 Label.DominanceMode:
   WEAK
@@ -1144,11 +1152,15 @@ h = (startDepot.ready + endDepot.due) / 2
 
 动态 half-way：
 
-- 论文当前 PDF 只说明用前后向未处理标签数估计剩余工作量。
-- 精确动态更新规则来自 Tilk et al. (2017)，不是本 PDF 的完整算法描述。
-- 在没有该文献完整规则前，可以实现明确标为 `DYNAMIC_BALANCE_HEURISTIC` 的版本，
-  但不能声称与论文实验策略完全相同。
-- 获得 Tilk et al. 原文后，再按其规则替换并更新本文档。
+- forward queue 按 `time` 非递减，backward queue 按 `latest time` 非递增。
+- 每次从当前未处理 active labels 较少的一侧取标签；相等时取 forward。
+- 初始边界为 `H_F=end.due`、`H_B=start.ready`；扩展后按 `H_B=max(H_B,min(F.res,H_F))`
+  和 `H_F=min(H_F,max(B.res,H_B))` 收紧。
+- 因边界收紧而越界的 active label 仍会被 poll，但不再扩展，并参与边界统计；被
+  dominance retire 的 inactive label 不参与边界更新。
+- 最终 merge 只接受 `H_B <= H <= H_F` 的 overlap 区间，并使用其中点。
+- 规则依据项目已取得的 Tilk et al. (2017) 原文；dynamic 的 dominance/queue 统计仍是
+  当前实现口径，不宣称复现论文未公开的内部批处理细节。
 
 动态模式至少记录：
 
@@ -1165,13 +1177,15 @@ forward/backward processed labels
 
 - static/dynamic 与 Phase 2 exhaustive oracle 的最小 RC 一致。
 - 每条路线最多输出一次，或明确通过 column dedup 去重。
-- `n <= 6` 上 FULL、STATIC-SS、STATIC-SW、FORWARD、BACKWARD 已完全一致；dynamic 待补。
+- `n <= 6` 上七种策略均与 oracle 一致。
 - `AA30_12` 上统计能证明标签确实在 half-way 停止，而不是完整扩展后再过滤。
 
-STATIC 与单向基线已完成证据：
+STATIC、DYNAMIC 与单向基线已完成证据：
 
 ```text
-tiny fixed duals: 48 cases x 5 strategies = 240 pricing runs, 0 failures
+tiny fixed duals: 48 cases x 7 strategies = 336 pricing runs, 0 failures
+dynamic contracts: 1066 direction selections, 130 ties, 422 boundary updates,
+                   323 retained boundary labels
 boundary cases:   SS/SW 均通过 forward t==h、backward latest==h、pickup merge、
                   delivery merge、early end closure
 tiny full master: 18.000000000
@@ -1179,6 +1193,8 @@ all five CG modes:18.000000000, certified LB 17.999997000
 AA30_12 FULL:     421.69942981, exact without cuts/NG, model 700/700
 AA30_12 STATIC-SS:421.69942981, exact without cuts/NG, model 580/580
 AA30_12 STATIC-SW:421.69942981, exact without cuts/NG, model 580/580
+AA30_12 DYNAMIC-SS:421.69942981, exact without cuts/NG, model 610/610
+AA30_12 DYNAMIC-SW:421.69942981, exact without cuts/NG, model 584/584
 AA30_12 FORWARD:  421.69942981, exact without cuts/NG, model 580/580
 AA30_12 BACKWARD: 421.69942981, exact without cuts/NG, model 557/557
 ```
@@ -1190,7 +1206,7 @@ STATIC-SW + cuts/NG 的最后一次 pricing 统计为：forward `1867/6351`、ba
 
 ### Phase 4：完成 cuts 闭环
 
-目标：先完成论文 SR 配置，再实现 robust cuts 和 DTI/PTI 修复。
+目标：保留已完成的论文 SR 配置，随后实现 robust cuts 和 DTI/PTI 修复。
 
 #### Phase 4A：SR cuts
 
@@ -1207,12 +1223,13 @@ STATIC-SW + cuts/NG 的最后一次 pricing 统计为：forward `1867/6351`、ba
 要求：
 
 1. 论文模式只枚举 `l=2, |U|=3`。
-2. 最多保留论文实验使用的 60 个 SR cuts，选择规则必须稳定可重复。
+2. 最多保留论文实验使用的 60 个 SR cuts，选择规则稳定可重复。
 3. forward 在相关 pickup 上更新 parity resource。
 4. backward 在相关 delivery 上更新 parity resource。
 5. merge 按 open requests 修正 double count。
 6. direct route coefficient 与标签累计 coefficient 完全一致。
-7. 实现 Jepsen tailored dominance，不能简单要求全部 cut 状态相等作为最终性能版本。
+7. 当前先使用保守 equality dominance；Jepsen tailored dominance 仍是性能待办，不影响
+   当前 correctness 回归。
 
 SR 测试：
 
@@ -1357,8 +1374,8 @@ termination reason
 | `Bi-Dy-SW` | 双向 | dynamic | strong | weak |
 | `Bi-Dy-SS` | 双向 | dynamic | strong | strong |
 
-截至 2026-07-23，前四种已由现有 solver 实现并通过 tiny oracle；两种 dynamic 策略
-仍缺少 Tilk et al. (2017) 的完整 half-way 更新规则。
+截至 2026-07-23，六种论文命名策略以及 FULL 基线均已由现有 solver 接入；dynamic
+策略通过 tiny oracle，但批量 dominance 的性能统计仍待单独复现。
 
 性能优化顺序：
 
@@ -1948,6 +1965,10 @@ tiny 全路线枚举和 fixed-dual pricing oracle 已补在 `Verify.java`。后�
 
 fallback `LPSolver` 保持独立重建路径，用于测试和无 CPLEX 环境。
 
+robust row 加入后，逐路线扫描弧计算 row coefficient 会成为额外热点。可以在
+`Column`/`MasterProblem` 的现有生命周期内按 row id 缓存系数；缓存必须随 column 与 row
+结构版本一起失效，不能复用 stale coefficient。
+
 ### 15.8 两级 pricing
 
 论文实验使用 heuristic pricer 加速，但 exact 结论必须由 exact pricer收尾。可在同一个
@@ -1983,6 +2004,10 @@ CG 先调用 heuristic；若找不到负列，再调用 exact。不能因为 heu
 
 不要让相同命令因为未打印的 JVM property 而产生无法解释的不同结果。
 
+rounded-capacity/2-path separation 的 constructive heuristic 必须使用固定 seed、固定重复
+次数和显式 violation threshold，并把这些参数打印到运行日志；现有论文原文没有给出足以
+唯一恢复这些工程参数的数值，不能把自行选择的默认值称为论文精确参数。
+
 ### 15.10 统计和性能分析
 
 当前只能看到 CG iterations、columns 和 cuts。论文复现需要更细统计。建议扩展现有
@@ -2003,6 +2028,10 @@ duplicate columns
 
 先输出结构化单行文本或 CSV 行到现有 stdout/solution report；若确需长期批量实验文件，
 先与老师确认位置，再新增单一、明确用途的结果文件，不创建随意的日志目录树。
+
+dynamic queue 当前为保持 active-count 精确会执行 `removeIf` 清理，单次可能扫描整个 queue。
+后续可用 inactive tombstone、分方向 active counter 和惰性 poll 清理替代，但必须保持
+boundary label 的更新语义以及 tie 选择完全不变。
 
 ### 15.11 安全预处理
 
@@ -2037,20 +2066,20 @@ duplicate columns
 
 ## 16. 当前最优先的下一项工作
 
-Phase 0、Phase 1、Phase 2，以及 Phase 3 的单向和 STATIC SS/SW 子阶段已完成。下一位
-Agent 不应直接进入 robust cuts 或 branching。当前优先任务是取得并核对 dynamic
-half-way 的原始更新规则，然后在现有 solver 中补齐 `Bi-Dy-SW` 与 `Bi-Dy-SS`：
+Phase 0、Phase 1、Phase 2、Phase 3，以及 Phase 4A 的论文 SR 配置已完成。当前优先任务
+是 Phase 4B：在现有 cut/master/pricing 链路中建立 robust row 闭环；branching 必须等该
+闭环和 DTI/PTI 修复通过后再推进：
 
 ```text
-从 Tilk et al. (2017) 原文确认 dynamic half-way 初始化、更新触发和停止条件
-不把自行设计的 queue-balance heuristic 命名为论文 dynamic 算法
-在现有 PricingStrategy 中加入经过来源核对的 dynamic SS/SW 模式
-复用同一 REF、dominance、merge、路线 audit 和 pricing termination
-用现有 48 组 dual 对照五种已实现策略和 dynamic 策略的最小 RC
-在 AA30_12 --nocuts --nong 上对照完整 LP objective、证书与标签工作量
+在 CutManager 内建立通用 robust row value/dual 视图
+在 MasterProblem 中按完整节点序列逐弧计算 row coefficient
+先实现 rounded-capacity 和 2-path 的可测试 separation，不猜测论文未给出的随机参数
+把 robust row dual 叠加到 pricing arc costs，并实现 forward DTI / backward PTI 修复
+用完整路线 RC 不变性、tiny exhaustive oracle 和全三元组 DTI/PTI 检查守住 correctness
+保持 robust cuts 先于 SR cuts 的分离顺序
 ```
 
-当前 PDF 只描述以未处理标签数估算剩余工作量，没有给出 Tilk et al. (2017) 的完整
-动态更新算法。在取得该来源前，dynamic 复现处于 provenance blocker；这不影响已经完成
-的 FULL、STATIC SS/SW 与单向 elementary exact 证书。默认 `AA30_12` 带 cuts/NG 仍没有
-proven LP bound。
+`paper_required/` 已包含 Ropke 2009、Kohl 1999、Jepsen 2008、Righini-Salani 2006 等本阶段
+所需原文。后续来源边界必须保持：Ropke 2009 支持 robust row、RCI/2-path、forward DTI
+和 branching 描述，但 backward PTI 与双向 merge repair 应依据目标 Gschwind 2018，不能
+错误归因。默认 `AA30_12` 带 cuts/NG 仍没有 proven LP bound。
