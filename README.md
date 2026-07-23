@@ -2901,10 +2901,10 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | `--tiny-oracle` | 48 dual cases x 7 strategies = 336 pricing runs, 0 failures | 基础 pricing、SR、robust、branch、DTI/PTI、merge 小规模合同通过 |
 | cut-aware fixed dual | 4 combined cases x 7 strategies, 0 failures | SR + GE robust + LE robust + SET_OUTFLOW 组合 arithmetic contract |
 | multi-row cut-aware | 3 combined cases x 7 strategies, 0 failures | 2 overlapping SR + 4 GE/LE robust + vehicle-count + 2 SET_OUTFLOW；full baseline route-set 与 exhaustive oracle 一致，其余策略保持 exact min RC |
-| `--tiny-bp` | incumbent validator contract 0 failures；随后 15 nodes, open=0, `TreeStatus=OPTIMAL`, value `42.099751242` | root-fractional 小树真实闭合；不含 cuts；拒绝 theta>1、负值、人工列、重复覆盖等伪 incumbent |
+| `--tiny-bp` | incumbent validator 0 failures；15 nodes, open=0, exact=9, limited=0, infeasible=6, `OPTIMAL`, value `42.099751242` | root-fractional 小树真实闭合；不含 cuts；节点分类与 incumbent audit 同时通过 |
 | n=12 no cuts/no NG | value `421.699417814`, 2 vehicles, 610 columns, 6 CG iterations, root LP integer | elementary baseline 的小实例 root 收口 |
 | n=14 no cuts/no NG | value `498.490550213`, 3 vehicles, 716 columns, 7 CG iterations, root LP integer | 稍大一点实例 root 收口 |
-| n=12 with SR cuts/no NG | 60 SR cuts, 882 columns, `TreeStatus=PRICING_LIMITED`, global LB unavailable | 当前正确拒绝 cut-aware optimality claim |
+| n=12 with SR cuts/no NG | 60 SR cuts, 882 columns, `TreeStatus=PRICING_LIMITED`, open=1, exact=0, limited=1, global LB unavailable | unresolved root 保留在 open queue，正确拒绝 cut-aware optimality claim |
 
 因此，最准确的进度表述是：
 
@@ -2935,7 +2935,7 @@ cmd /c .\run.bat .\PDPTW_instances\RC\AA30_12.ll --bp --nong --pricing=dynamic
 | CG lower-bound gate | `ColumnGenerationSolver.solve` | 只允许 no cuts/no NG/additive branch rows | 强且保守 | P0：扩大 oracle 后再改 gate |
 | Branch rows | `BranchingRule`, `BranchAndPrice`, `MasterProblem` | vehicle count + SET_OUTFLOW floor/ceil | 中强 | 论文 >= branch priority/depth-first 不同 |
 | B&P incumbent | `BranchAndPrice` | 统一 validator：binary theta、真实路线/弧成本、唯一覆盖、fleet、branch rows、objective audit | 强：`--tiny-bp` contract + n=12/n=14 | 修复 incomplete node 生命周期；增加 exact/limited/infeasible counters |
-| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason | 中强 | exact/limited node counters |
+| B&P tree status | `BranchAndPrice`, `Solution` | TreeStatus/open/prune/global LB/reason + exact/limited/infeasible counters；unresolved node 保留在 queue | 强：tiny-bp + n=12 cut-limited probe | active-cut child tree certificate |
 | Experiment tables | `PricingStats`, `Solution` | 已有很多 pricing counters | 中 | 累计到 strategy/node/cut family 输出 |
 
 ### 18.4 当前源码职责边界
@@ -2999,10 +2999,12 @@ cost/direct RC audit。
 probe。节点只要出现 invalid integer-looking solution，就不能更新 incumbent，也不能据此
 关闭树。
 
-树级第二个 P0 是 incomplete node 生命周期。当前被 `poll()` 的 limited node 没有回到
-队列，导致 `openNodes` 低估未解决工作。后续应显式记录 unresolved node，或在返回前恢复
-该节点；同时增加 exact、limited、infeasible node counters。任何 limited node 存在时，
-`TreeStatus`、`globalLowerBound` 和 `optimal` 必须保持非证明状态。
+`0b5851c fix: preserve incomplete branch-and-price nodes` 已关闭树级第二个 P0。root 或 child
+只要 pricing、incumbent validation 或 branching decision 不完整，就会重新放回 open queue；
+`BranchAndPriceResult`、`Solution` 和最终文本同时输出 exact/limited/infeasible counters。
+当前 n=12 with cuts 的 unresolved root 报告为 `open=1, exact=0, limited=1`，且
+`TreeStatus=PRICING_LIMITED`、global lower bound unavailable。后续重点不再是修复少计，而是
+让带 cuts 的 child 获得合法 exact certificate 后真正关闭。
 
 ### 18.7 Dynamic half-way 专项审计
 
