@@ -441,7 +441,7 @@ public class BidirectionalLabelingSolver {
         List<Label> forwardLabels = new ArrayList<>();
         Map<Integer, List<Label>> fwdByNode = new HashMap<>();
         Label fStart = new Label(true, startDepot, 0.0,
-                Math.max(0.0, instance.getNode(startDepot).getReadyTime()),
+                instance.getNode(startDepot).getReadyTime(),
                 0.0, new BitSet(), new BitSet(),
                 ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
                 new int[cuts.size()], Collections.singletonList(startDepot));
@@ -509,7 +509,9 @@ public class BidirectionalLabelingSolver {
                 instance.getNode(endDepot).getDueTime(),
                 0.0, new BitSet(), new BitSet(),
                 ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
-                new int[cuts.size()], Collections.singletonList(endDepot));
+                new int[cuts.size()], Collections.singletonList(endDepot),
+                r.isDurationResourceActive(), 0.0,
+                instance.getNode(endDepot).getReadyTime());
         addBackward(backwardLabels, bwdByNode, bStart, backwardDominanceMode, stats);
         ArrayDeque<Label> bQueue = new ArrayDeque<>();
         if (shouldPropagateBackward(bStart, halfway, strategy)) {
@@ -606,7 +608,7 @@ public class BidirectionalLabelingSolver {
         final Map<Integer, List<Label>> bwdByNode = new HashMap<>();
 
         final Label fStart = new Label(true, startDepot, 0.0,
-                Math.max(0.0, instance.getNode(startDepot).getReadyTime()),
+                instance.getNode(startDepot).getReadyTime(),
                 0.0, new BitSet(), new BitSet(),
                 ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
                 new int[cuts.size()], Collections.singletonList(startDepot));
@@ -614,7 +616,9 @@ public class BidirectionalLabelingSolver {
                 instance.getNode(endDepot).getDueTime(), 0.0,
                 new BitSet(), new BitSet(),
                 ngManager != null ? ngManager.getInitialCriticalSet() : new BitSet(),
-                new int[cuts.size()], Collections.singletonList(endDepot));
+                new int[cuts.size()], Collections.singletonList(endDepot),
+                r.isDurationResourceActive(), 0.0,
+                instance.getNode(endDepot).getReadyTime());
         addForward(forwardLabels, fwdByNode, fStart, forwardMode, stats);
         addBackward(backwardLabels, bwdByNode, bStart, backwardMode, stats);
 
@@ -844,6 +848,7 @@ public class BidirectionalLabelingSolver {
                         break;
                     }
                     if (!compatible(f, b)) continue;
+                    if (!satisfiesDurationResource(f, b)) continue;
                     List<Integer> route = mergePaths(f, b);
                     if (!satisfiesMaxRouteDuration(route)) continue;
                     double rc = f.getReducedCost() + b.getReducedCost() + mergeCorrection(f, b);
@@ -1061,7 +1066,7 @@ public class BidirectionalLabelingSolver {
         double maxDuration = instance.getMaxRouteDuration();
         if (maxDuration <= 1e-9) return true;
 
-        double startTime = Math.max(0.0, instance.getStartDepot().getReadyTime());
+        double startTime = instance.getStartDepot().getReadyTime();
         double time = startTime;
         for (int i = 1; i < route.size(); i++) {
             Node previous = instance.getNode(route.get(i - 1));
@@ -1071,6 +1076,15 @@ public class BidirectionalLabelingSolver {
             time = Math.max(time, current.getReadyTime());
         }
         return time - startTime <= maxDuration + 1e-9;
+    }
+
+    private boolean satisfiesDurationResource(Label forward, Label backward) {
+        if (!backward.isDurationResourceActive()) return true;
+        double endTime = Math.max(
+                forward.getTime() + backward.getSuffixTransitTime(),
+                backward.getSuffixReadyFloor());
+        return endTime - instance.getStartDepot().getReadyTime()
+                <= instance.getMaxRouteDuration() + 1e-9;
     }
 
     private double mergeCorrection(Label f, Label b) {

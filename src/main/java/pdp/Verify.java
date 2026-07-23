@@ -40,7 +40,7 @@ public class Verify {
 
     private static final double TINY_TOL = 1e-7;
     private static final int TINY_DUAL_CASES_PER_INSTANCE = 12;
-    private static final int TINY_ORACLE_INSTANCE_COUNT = 4;
+    private static final int TINY_ORACLE_INSTANCE_COUNT = 5;
     private static final BidirectionalLabelingSolver.PricingStrategy[] TINY_PRICING_STRATEGIES = {
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL,
             BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_STATIC,
@@ -115,10 +115,12 @@ public class Verify {
             failures += checkStaticHalfwayBoundaryCases();
             failures += checkDynamicHalfwayCases();
             failures += checkDynamicHalfwayFinalMergeCertificate();
+            failures += checkBackwardDurationDominanceCertificate();
             failures += checkTinyInstance(buildWideThreeRequestInstance(), 111);
             failures += checkTinyInstance(buildTightFourRequestInstance(), 15);
             failures += checkTinyInstance(buildDurationTwoRequestInstance(), 1);
             failures += checkTinyInstance(buildBackwardDurationSlackInstance(), 1);
+            failures += checkTinyInstance(buildBackwardDurationDominanceInstance(), 3);
             failures += checkReducedCostToleranceCase(buildWideThreeRequestInstance());
             failures += checkCutAwarePricingCertificate(buildWideThreeRequestInstance());
             failures += checkMultiRowCutAwarePricingCertificate(buildTightFourRequestInstance());
@@ -2086,6 +2088,15 @@ public class Verify {
         dominanceCheck(violations, "backward earlier latest time",
                 !backwardEarlier.dominates(backwardBase)
                         && backwardBase.dominates(backwardEarlier));
+        Label backwardDurationUnsafe = durationDominanceLabel(1, 0.0, 12.0, 0.0,
+                smallerCompleted, empty, empty, new int[0], 18.0, 35.0);
+        Label backwardDurationSafe = durationDominanceLabel(1, 1.0, 10.0, 0.0,
+                smallerCompleted, empty, empty, new int[0], 8.0, 20.0);
+        Label backwardDurationBest = durationDominanceLabel(1, 0.0, 12.0, 0.0,
+                smallerCompleted, empty, empty, new int[0], 7.0, 19.0);
+        dominanceCheck(violations, "backward suffix arrival-function resource",
+                !backwardDurationUnsafe.dominates(backwardDurationSafe)
+                        && backwardDurationBest.dominates(backwardDurationSafe));
         Label worseReducedCost = dominanceLabel(true, 1, 1.0, 10.0, 0.0,
                 smallerCompleted, empty, empty, new int[0]);
         dominanceCheck(violations, "worse reduced cost",
@@ -2225,6 +2236,16 @@ public class Verify {
                                         int[] srVisits) {
         return new Label(forward, node, reducedCost, time, load,
                 completed, open, ng, srVisits, Collections.singletonList(node));
+    }
+
+    private static Label durationDominanceLabel(int node, double reducedCost,
+                                                double latestTime, double load,
+                                                BitSet completed, BitSet open, BitSet ng,
+                                                int[] srVisits, double suffixTransitTime,
+                                                double suffixReadyFloor) {
+        return new Label(false, node, reducedCost, latestTime, load,
+                completed, open, ng, srVisits, Collections.singletonList(node),
+                true, suffixTransitTime, suffixReadyFloor);
     }
 
     private static void dominanceCheck(List<String> violations, String name, boolean condition) {
@@ -2439,6 +2460,53 @@ public class Verify {
             System.out.printf("[FAIL] %s: %d/%d dual cases failed (%d route candidates, %d strategies)%n",
                     instance.getName(), failedCases, TINY_DUAL_CASES_PER_INSTANCE,
                     allRoutes.size(), TINY_PRICING_STRATEGIES.length);
+        }
+        return failures;
+    }
+
+    private static int checkBackwardDurationDominanceCertificate() {
+        PDPTWInstance instance = buildBackwardDurationDominanceInstance();
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> routes = oracle.enumerateAllRoutes();
+        int[] expectedRoute = {0, 3, 4, 1, 2, 5};
+        double[] requestDuals = {3.5, 41.5};
+        int failures = 0;
+
+        for (BidirectionalLabelingSolver.PricingStrategy strategy
+                : TINY_PRICING_STRATEGIES) {
+            BidirectionalLabelingSolver pricing = new BidirectionalLabelingSolver(instance, null);
+            pricing.setPricingStrategy(strategy);
+            pricing.setCuts(Collections.emptyList());
+            pricing.setBranchingRules(Collections.emptyList());
+            pricing.setDualPrices(requestDuals, 0.0);
+            BidirectionalLabelingSolver.PricingResult result = pricing.solvePricing();
+            boolean ok = result.isExhaustive()
+                    && result.getTermination()
+                        == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                    && result.getRoutes().size() == 1
+                    && Arrays.equals(result.getRoutes().get(0).nodes, expectedRoute)
+                    && Math.abs(result.getRoutes().get(0).cost - 44.0) <= TINY_TOL
+                    && Math.abs(result.getRoutes().get(0).reducedCost + 1.0) <= TINY_TOL;
+            if (ok) continue;
+            System.out.printf("[FAIL] backward duration dominance %s: exhaustive=%b "
+                            + "termination=%s routes=%s%n",
+                    strategy, result.isExhaustive(), result.getTermination(),
+                    result.getRoutes().stream()
+                            .map(route -> Arrays.toString(route.nodes)).toList());
+            failures++;
+        }
+
+        if (routes.size() != 3
+                || oracle.evaluateRoute(new int[]{0, 1, 2, 3, 4, 5}) != null
+                || oracle.evaluateRoute(expectedRoute) == null) {
+            System.out.printf("[FAIL] backward duration dominance oracle: routes=%d%n",
+                    routes.size());
+            failures++;
+        }
+        if (failures == 0) {
+            System.out.println("[OK] backward duration dominance certificate: unsafe "
+                    + "42-cost suffix rejected, unique negative 44-cost route retained "
+                    + "by 7 strategies");
         }
         return failures;
     }
@@ -4234,6 +4302,20 @@ public class Verify {
                         0, 5, 0, 10, 1));
         return new PDPTWInstance("tiny-backward-duration-slack", start, end,
                 requests, 1.0, 10.0, 1);
+    }
+
+    private static PDPTWInstance buildBackwardDurationDominanceInstance() {
+        Node start = new Node(0, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 200, 0, 0);
+        Node end = new Node(5, -1, Node.NodeType.DEPOT,
+                0, 0, 0, 200, 0, 0);
+        List<Request> requests = Arrays.asList(
+                tinyRequest(0, 1, 2, 1, 0, 2, 0,
+                        100, 200, 100, 200, 1),
+                tinyRequest(1, 3, 4, 20, 0, 21, 0,
+                        0, 200, 0, 200, 1));
+        return new PDPTWInstance("tiny-backward-duration-dominance", start, end,
+                requests, 1.0, 110.0, 1);
     }
 
     private static Request tinyRequest(int requestId, int pickupId, int deliveryId,

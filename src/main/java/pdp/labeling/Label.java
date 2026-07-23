@@ -46,10 +46,22 @@ public class Label {
     private final BitSet ngCrit;
     private final int[] srVisits;           // length = number of active SR cuts
     private final List<Integer> path;
+    // Exact backward suffix arrival function F(t)=max(t+transit, readyFloor).
+    private final boolean durationResourceActive;
+    private final double suffixTransitTime;
+    private final double suffixReadyFloor;
     private boolean active;
 
     public Label(boolean isForward, int currentNode, double reducedCost, double time, double load,
                  BitSet completed, BitSet open, BitSet ngCrit, int[] srVisits, List<Integer> path) {
+        this(isForward, currentNode, reducedCost, time, load, completed, open, ngCrit,
+                srVisits, path, false, 0.0, Double.NEGATIVE_INFINITY);
+    }
+
+    public Label(boolean isForward, int currentNode, double reducedCost, double time, double load,
+                 BitSet completed, BitSet open, BitSet ngCrit, int[] srVisits, List<Integer> path,
+                 boolean durationResourceActive, double suffixTransitTime,
+                 double suffixReadyFloor) {
         this.isForward = isForward;
         this.currentNode = currentNode;
         this.reducedCost = reducedCost;
@@ -60,6 +72,9 @@ public class Label {
         this.ngCrit = (BitSet) ngCrit.clone();
         this.srVisits = srVisits.clone();
         this.path = new ArrayList<>(path);
+        this.durationResourceActive = durationResourceActive;
+        this.suffixTransitTime = suffixTransitTime;
+        this.suffixReadyFloor = suffixReadyFloor;
         this.active = true;
     }
 
@@ -74,6 +89,9 @@ public class Label {
     public BitSet getNgCrit() { return (BitSet) ngCrit.clone(); }
     public int[] getSrVisits() { return srVisits.clone(); }
     public List<Integer> getPath() { return new ArrayList<>(path); }
+    public boolean isDurationResourceActive() { return durationResourceActive; }
+    public double getSuffixTransitTime() { return suffixTransitTime; }
+    public double getSuffixReadyFloor() { return suffixReadyFloor; }
     public boolean isActive() { return active; }
 
     void deactivate() { active = false; }
@@ -140,6 +158,11 @@ public class Label {
             if (this.time > other.time + 1e-9) return false;
         } else {
             if (this.time + 1e-9 < other.time) return false;
+            if (this.durationResourceActive != other.durationResourceActive) return false;
+            if (this.durationResourceActive) {
+                if (this.suffixTransitTime > other.suffixTransitTime + 1e-9) return false;
+                if (this.suffixReadyFloor > other.suffixReadyFloor + 1e-9) return false;
+            }
         }
         if (this.load > other.load + 1e-9) return false;
         if (!isSubset(this.completed, other.completed)) return false;
@@ -172,19 +195,25 @@ public class Label {
                 && completed.equals(label.completed)
                 && open.equals(label.open)
                 && ngCrit.equals(label.ngCrit)
-                && Arrays.equals(srVisits, label.srVisits);
+                && Arrays.equals(srVisits, label.srVisits)
+                && durationResourceActive == label.durationResourceActive
+                && Double.compare(suffixTransitTime, label.suffixTransitTime) == 0
+                && Double.compare(suffixReadyFloor, label.suffixReadyFloor) == 0;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(isForward, currentNode, reducedCost, time, load,
-                completed, open, ngCrit, Arrays.hashCode(srVisits));
+                completed, open, ngCrit, Arrays.hashCode(srVisits),
+                durationResourceActive, suffixTransitTime, suffixReadyFloor);
     }
 
     @Override
     public String toString() {
-        return String.format("Label[%s node=%d rc=%.2f t=%.1f load=%.1f comp=%d open=%d ng=%d]",
+        return String.format("Label[%s node=%d rc=%.2f t=%.1f load=%.1f comp=%d open=%d "
+                        + "ng=%d duration=%s/%.1f/%.1f]",
                 isForward ? "F" : "B", currentNode, reducedCost, time, load,
-                completed.cardinality(), open.cardinality(), ngCrit.cardinality());
+                completed.cardinality(), open.cardinality(), ngCrit.cardinality(),
+                durationResourceActive, suffixTransitTime, suffixReadyFloor);
     }
 }

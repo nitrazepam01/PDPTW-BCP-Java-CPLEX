@@ -28,6 +28,7 @@ public class ResourceExtensionFunction {
 
     private final PDPTWInstance instance;
     private final NGRouteManager ngManager;
+    private final boolean durationResourceActive;
 
     private double[] requestDuals;   // indexed by request id
     private double fleetDual;        // mu
@@ -44,10 +45,18 @@ public class ResourceExtensionFunction {
     public ResourceExtensionFunction(PDPTWInstance instance, NGRouteManager ngManager) {
         this.instance = instance;
         this.ngManager = ngManager;
+        double durationDeadline = instance.getStartDepot().getReadyTime()
+                + instance.getMaxRouteDuration();
+        this.durationResourceActive = instance.getMaxRouteDuration() > EPS
+                && durationDeadline < instance.getEndDepot().getDueTime() - EPS;
         this.requestDuals = new double[instance.getNumRequests()];
         this.fleetDual = 0.0;
         this.zeroTravelCost = false;
         rebuildArcCosts();
+    }
+
+    public boolean isDurationResourceActive() {
+        return durationResourceActive;
     }
 
     public void setZeroTravelCost(boolean zeroTravelCost) {
@@ -335,8 +344,16 @@ public class ResourceExtensionFunction {
                 label.getTime() - prev.getServiceTime() - instance.getTravelTime(previousVertexId, first));
         if (latest < prev.getReadyTime() - EPS) return null;
 
-        // endDepot.due - latest includes scheduling slack, not route duration.
-        // Duration is checked by replaying each complete merged route.
+        double suffixTransitTime = label.getSuffixTransitTime();
+        double suffixReadyFloor = label.getSuffixReadyFloor();
+        if (durationResourceActive) {
+            double arcTransit = prev.getServiceTime()
+                    + instance.getTravelTime(previousVertexId, first);
+            suffixReadyFloor = Math.max(
+                    instance.getNode(first).getReadyTime() + suffixTransitTime,
+                    suffixReadyFloor);
+            suffixTransitTime += arcTransit;
+        }
 
         double load = label.getLoad() - instance.getNode(label.getCurrentNode()).getLoad();
         if (load < -EPS || load > instance.getVehicleCapacity() + EPS) return null;
@@ -355,6 +372,8 @@ public class ResourceExtensionFunction {
         List<Integer> path = new ArrayList<>();
         path.add(previousVertexId);
         path.addAll(label.getVertexIds());
-        return new Label(false, previousVertexId, rc, latest, load, completed, open, ngCrit, visits, path);
+        return new Label(false, previousVertexId, rc, latest, load, completed, open,
+                ngCrit, visits, path, durationResourceActive,
+                suffixTransitTime, suffixReadyFloor);
     }
 }
