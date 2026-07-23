@@ -35,6 +35,7 @@ public class ResourceExtensionFunction {
     private List<CutManager.RobustRow> robustRows = new ArrayList<>();
     private List<BranchingRule> branchingRules = new ArrayList<>();
     private double[] branchingDuals = new double[0];
+    private boolean zeroTravelCost;
     private double[][] forwardArcCosts;
     private double[][] backwardArcCosts;
     private double[][] forwardRepairDelta;
@@ -45,6 +46,13 @@ public class ResourceExtensionFunction {
         this.ngManager = ngManager;
         this.requestDuals = new double[instance.getNumRequests()];
         this.fleetDual = 0.0;
+        this.zeroTravelCost = false;
+        rebuildArcCosts();
+    }
+
+    public void setZeroTravelCost(boolean zeroTravelCost) {
+        if (this.zeroTravelCost == zeroTravelCost) return;
+        this.zeroTravelCost = zeroTravelCost;
         rebuildArcCosts();
     }
 
@@ -96,7 +104,7 @@ public class ResourceExtensionFunction {
     }
 
     private double rawArcReducedCost(int from, int to, double alpha) {
-        double value = instance.getTravelTime(from, to)
+        double value = (zeroTravelCost ? 0.0 : instance.getTravelTime(from, to))
                 - 0.5 * splitVertexDual(from, alpha)
                 - 0.5 * splitVertexDual(to, alpha);
         for (CutManager.RobustRow row : robustRows) {

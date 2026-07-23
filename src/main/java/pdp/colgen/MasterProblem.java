@@ -22,8 +22,8 @@ import java.util.*;
  */
 public class MasterProblem {
 
-    private static final double ROBUST_ARTIFICIAL_PENALTY = 1.0e7;
     private static final double ARTIFICIAL_TOL = 1e-7;
+    private static final double PHASE_ONE_ZERO_TOL = 1e-9;
 
     private final PDPTWInstance instance;
     private final int numRequests;
@@ -37,8 +37,11 @@ public class MasterProblem {
     // Current primal and dual solution
     private double[] solution;
     private double[] robustArtificialValues;
+    private double[] branchArtificialValues;
     private double[] dualPrices;
     private double objectiveValue;
+    private double phaseOneObjective;
+    private boolean phaseOneActive;
     private boolean solved;
     private boolean lastSolveFeasible;
     private long modelVersion;
@@ -72,7 +75,10 @@ public class MasterProblem {
         this.branchConstraints = new ArrayList<>();
         this.lastSolveFeasible = false;
         this.robustArtificialValues = new double[0];
+        this.branchArtificialValues = new double[0];
         this.objectiveValue = Double.NaN;
+        this.phaseOneObjective = Double.NaN;
+        this.phaseOneActive = false;
         this.modelVersion = 0L;
         this.solvedVersion = -1L;
     }
@@ -198,7 +204,7 @@ public class MasterProblem {
     }
 
     public List<BranchingRule> getBranchingRules() {
-        return branchingRules;
+        return Collections.unmodifiableList(branchingRules);
     }
 
     // ========================================================================
@@ -217,56 +223,113 @@ public class MasterProblem {
     private void solveLp() {
         int numRouteCols = columns.size();
         int numRobustArtificials = activeRobustRows.size();
-        int numCols = numRouteCols + numRobustArtificials;
-        int numCons = getNumConstraints();
+        int numBranchArtificials = branchConstraints.size();
+        int numCols = numRouteCols + numRobustArtificials + numBranchArtificials;
 
         buildConstraintMeta();
+        LPSolver.Result phaseOne = solvePhase(numCols, true, false);
+        if (!phaseOne.feasible || !phaseOne.optimal) return;
+
+        phaseOneObjective = Math.max(0.0, phaseOne.objectiveValue);
+        if (phaseOneObjective > PHASE_ONE_ZERO_TOL) {
+            acceptSolution(phaseOne, numRouteCols, numRobustArtificials,
+                    numBranchArtificials, true);
+            return;
+        }
+
+        // Phase II is lexicographic: all artificial variables are fixed to zero
+        // by one extra equality, then the real route cost is minimized.
+        LPSolver.Result phaseTwo = solvePhase(numCols, false, true);
+        if (phaseTwo.feasible && phaseTwo.optimal) {
+            acceptSolution(phaseTwo, numRouteCols, numRobustArtificials,
+                    numBranchArtificials, false);
+        }
+    }
+
+    private LPSolver.Result solvePhase(int numCols, boolean phaseOne,
+                                       boolean lockArtificialsAtZero) {
+        int baseCons = getNumConstraints();
+        int numCons = baseCons + (lockArtificialsAtZero ? 1 : 0);
+        int numRouteCols = columns.size();
+        int numRobustArtificials = activeRobustRows.size();
 
         double[] obj = new double[numCols];
-        for (int k = 0; k < numRouteCols; k++) obj[k] = objectiveCoeffs.get(k);
-        Arrays.fill(obj, numRouteCols, numCols, ROBUST_ARTIFICIAL_PENALTY);
+        for (int k = 0; k < numRouteCols; k++) {
+            obj[k] = phaseOne ? (columns.get(k).isArtificial() ? 1.0 : 0.0)
+                    : (columns.get(k).isArtificial() ? 0.0 : objectiveCoeffs.get(k));
+        }
+        if (phaseOne) Arrays.fill(obj, numRouteCols, numCols, 1.0);
 
         List<double[]> lpCoefficients = new ArrayList<>(numCols);
-        lpCoefficients.addAll(coefficients);
+        for (int k = 0; k < numRouteCols; k++) {
+            double[] coeff = Arrays.copyOf(coefficients.get(k), numCons);
+            if (lockArtificialsAtZero && columns.get(k).isArtificial()) {
+                coeff[baseCons] = 1.0;
+            }
+            lpCoefficients.add(coeff);
+        }
         for (int q = 0; q < numRobustArtificials; q++) {
             double[] artificial = new double[numCons];
             int row = numBaseConstraints + q;
             artificial[row] = activeRobustRows.get(q).getSense()
                     == CutManager.RobustRow.Sense.GE ? 1.0 : -1.0;
+            if (lockArtificialsAtZero) artificial[baseCons] = 1.0;
+            lpCoefficients.add(artificial);
+        }
+        for (int b = 0; b < branchConstraints.size(); b++) {
+            double[] artificial = new double[numCons];
+            int row = numBaseConstraints + activeRobustRows.size()
+                    + activeCuts.size() + b;
+            artificial[row] = branchConstraints.get(b).getArtificialCoefficient();
+            if (lockArtificialsAtZero) artificial[baseCons] = 1.0;
             lpCoefficients.add(artificial);
         }
 
         LPSolver.ConSense[] senses = new LPSolver.ConSense[numCons];
         double[] rhs = new double[numCons];
-        for (int c = 0; c < numCons; c++) {
-            switch (constraintTypes[c]) {
-                case EQ: senses[c] = LPSolver.ConSense.EQ; break;
-                case LE: senses[c] = LPSolver.ConSense.LE; break;
-                case GE: senses[c] = LPSolver.ConSense.GE; break;
-            }
+        for (int c = 0; c < baseCons; c++) {
+            senses[c] = toSense(constraintTypes[c]);
             rhs[c] = constraintRHS[c];
         }
+        if (lockArtificialsAtZero) {
+            senses[baseCons] = LPSolver.ConSense.EQ;
+            rhs[baseCons] = 0.0;
+        }
+        return LpSolverBackend.solve(numCols, numCons, obj, senses, rhs, lpCoefficients);
+    }
 
-        LPSolver.Result result = LpSolverBackend.solve(
-                numCols, numCons, obj, senses, rhs, lpCoefficients);
-        if (result.feasible && result.optimal) {
-            this.solution = Arrays.copyOf(result.primal, numRouteCols);
-            this.robustArtificialValues = Arrays.copyOfRange(
-                    result.primal, numRouteCols, numCols);
-            this.dualPrices = result.duals;
-            this.objectiveValue = result.objectiveValue;
-            solved = true;
-            lastSolveFeasible = true;
-            solvedVersion = modelVersion;
+    private static LPSolver.ConSense toSense(ConType type) {
+        return switch (type) {
+            case EQ -> LPSolver.ConSense.EQ;
+            case LE -> LPSolver.ConSense.LE;
+            case GE -> LPSolver.ConSense.GE;
+        };
+    }
 
-            // Propagate robust and SR duals onto the row objects for pricing.
-            for (int q = 0; q < activeRobustRows.size(); q++) {
-                activeRobustRows.get(q).setOmega(dualPrices[numBaseConstraints + q]);
-            }
-            for (int s = 0; s < activeCuts.size(); s++) {
-                activeCuts.get(s).setSigma(
-                        dualPrices[numBaseConstraints + activeRobustRows.size() + s]);
-            }
+    private void acceptSolution(LPSolver.Result result, int numRouteCols,
+                                int numRobustArtificials, int numBranchArtificials,
+                                boolean inPhaseOne) {
+        int robustEnd = numRouteCols + numRobustArtificials;
+        int branchEnd = robustEnd + numBranchArtificials;
+        this.solution = Arrays.copyOf(result.primal, numRouteCols);
+        this.robustArtificialValues = Arrays.copyOfRange(
+                result.primal, numRouteCols, robustEnd);
+        this.branchArtificialValues = Arrays.copyOfRange(
+                result.primal, robustEnd, branchEnd);
+        this.dualPrices = Arrays.copyOf(result.duals, getNumConstraints());
+        this.objectiveValue = result.objectiveValue;
+        this.phaseOneActive = inPhaseOne;
+        solved = true;
+        lastSolveFeasible = true;
+        solvedVersion = modelVersion;
+
+        // Propagate robust and SR duals onto the row objects for pricing.
+        for (int q = 0; q < activeRobustRows.size(); q++) {
+            activeRobustRows.get(q).setOmega(dualPrices[numBaseConstraints + q]);
+        }
+        for (int s = 0; s < activeCuts.size(); s++) {
+            activeCuts.get(s).setSigma(
+                    dualPrices[numBaseConstraints + activeRobustRows.size() + s]);
         }
     }
 
@@ -346,6 +409,18 @@ public class MasterProblem {
         return objectiveValue;
     }
 
+    /** True while the current RMP solution still minimizes artificial mass. */
+    public boolean isPhaseOneActive() {
+        requireCurrentSolution();
+        return phaseOneActive;
+    }
+
+    /** Minimum total artificial mass from the lexicographic Phase-I solve. */
+    public double getPhaseOneObjective() {
+        requireCurrentSolution();
+        return phaseOneObjective;
+    }
+
     /** Request duals pi_r (length = numRequests), indexed by request id. */
     public double[] getRequestDuals() {
         requireCurrentSolution();
@@ -402,6 +477,11 @@ public class MasterProblem {
         return robustArtificialValues.clone();
     }
 
+    public double[] getBranchArtificialValues() {
+        requireCurrentSolution();
+        return branchArtificialValues.clone();
+    }
+
     public int getPositiveRobustArtificialCount() {
         requireCurrentSolution();
         int count = 0;
@@ -415,6 +495,24 @@ public class MasterProblem {
         requireCurrentSolution();
         double mass = 0.0;
         for (double value : robustArtificialValues) {
+            if (value > ARTIFICIAL_TOL) mass += value;
+        }
+        return mass;
+    }
+
+    public int getPositiveBranchArtificialCount() {
+        requireCurrentSolution();
+        int count = 0;
+        for (double value : branchArtificialValues) {
+            if (value > ARTIFICIAL_TOL) count++;
+        }
+        return count;
+    }
+
+    public double getPositiveBranchArtificialMass() {
+        requireCurrentSolution();
+        double mass = 0.0;
+        for (double value : branchArtificialValues) {
             if (value > ARTIFICIAL_TOL) mass += value;
         }
         return mass;
@@ -463,8 +561,11 @@ public class MasterProblem {
         modelVersion++;
         solution = null;
         robustArtificialValues = new double[0];
+        branchArtificialValues = new double[0];
         dualPrices = null;
         objectiveValue = Double.NaN;
+        phaseOneObjective = Double.NaN;
+        phaseOneActive = false;
         solved = false;
         lastSolveFeasible = false;
         // Keep solvedVersion as the version of the last successful solve.  It is
@@ -474,8 +575,11 @@ public class MasterProblem {
     private void clearSolutionState() {
         solution = null;
         robustArtificialValues = new double[0];
+        branchArtificialValues = new double[0];
         dualPrices = null;
         objectiveValue = Double.NaN;
+        phaseOneObjective = Double.NaN;
+        phaseOneActive = false;
         solved = false;
         lastSolveFeasible = false;
     }
@@ -564,6 +668,21 @@ public class MasterProblem {
                 case ARC_FORBID:
                     return 0.0;
                 case ARC_FORCE:
+                    return 1.0;
+                default:
+                    return 1.0;
+            }
+        }
+
+        double getArtificialCoefficient() {
+            switch (type) {
+                case VEHICLE_COUNT:
+                case SET_OUTFLOW:
+                    return rule.isLeftBranch() ? -1.0 : 1.0;
+                case ARC_FORBID:
+                    return -1.0;
+                case ARC_FORCE:
+                case PRECEDENCE:
                     return 1.0;
                 default:
                     return 1.0;

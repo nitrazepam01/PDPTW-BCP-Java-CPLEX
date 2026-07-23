@@ -4,6 +4,7 @@ import pdp.data.PDPTWInstance;
 import pdp.labeling.*;
 import pdp.cuts.*;
 import pdp.branching.BranchingRule;
+import pdp.solver.RouteChecker;
 
 import java.util.*;
 
@@ -63,6 +64,11 @@ public class ColumnGenerationSolver {
         ITERATION_LIMIT,
         RMP_INFEASIBLE,
         NUMERICAL_ERROR
+    }
+
+    public enum InfeasibilityProof {
+        NONE,
+        EXHAUSTIVE_PHASE_ONE
     }
 
     public ColumnGenerationSolver(PDPTWInstance instance) {
@@ -148,12 +154,9 @@ public class ColumnGenerationSolver {
     private void initializeColumns() {
         int numReq = instance.getNumRequests();
 
-        // Empty route
-        int[] emptyRoute = new int[]{instance.getStartDepotIndex(), instance.getEndDepotIndex()};
-        double emptyCost = instance.getTravelTime(instance.getStartDepotIndex(), instance.getEndDepotIndex());
-        addExistingColumn(new Column(nextColumnId++, emptyRoute, emptyCost, 0, instance));
-
-        // Single-request routes (feasibility guarantee)
+        // Feasible single-request routes. Artificial columns, not unchecked
+        // node sequences, provide the initial feasibility guarantee.
+        int feasibleSingles = 0;
         for (int r = 0; r < numReq; r++) {
             int pickup = instance.getPickupIndex(r);
             int delivery = instance.getDeliveryIndex(r);
@@ -161,7 +164,11 @@ public class ColumnGenerationSolver {
             double cost = instance.getTravelTime(instance.getStartDepotIndex(), pickup)
                     + instance.getTravelTime(pickup, delivery)
                     + instance.getTravelTime(delivery, instance.getEndDepotIndex());
-            addExistingColumn(new Column(nextColumnId++, route, cost, 0, instance));
+            List<Integer> routeNodes = Arrays.stream(route).boxed().toList();
+            if (RouteChecker.isRouteFeasible(instance, routeNodes)) {
+                addExistingColumn(new Column(nextColumnId++, route, cost, 0, instance));
+                feasibleSingles++;
+            }
         }
 
         // Artificial columns (one per request): huge penalty, consume no vehicle.
@@ -172,8 +179,8 @@ public class ColumnGenerationSolver {
             addExistingColumn(new Column(nextColumnId++, r, ARTIFICIAL_PENALTY, instance));
         }
 
-        System.out.printf("[Init] Total initial columns: %d (1 empty + %d single-request + %d artificial)%n",
-                columns.size(), numReq, numReq);
+        System.out.printf("[Init] Total initial columns: %d (%d feasible single-request + %d artificial)%n",
+                columns.size(), feasibleSingles, numReq);
     }
 
     // === Main solve loop ===
@@ -184,6 +191,7 @@ public class ColumnGenerationSolver {
         iterationCount = 0;
         pricingCallCount = 0;
         CGStatus status = null;
+        InfeasibilityProof infeasibilityProof = InfeasibilityProof.NONE;
         String terminationDetail = "";
         BidirectionalLabelingSolver.PricingResult lastPricingResult = null;
 
@@ -211,9 +219,9 @@ public class ColumnGenerationSolver {
             // === Step 1: Solve RMP ===
             double rmpValue = master.solve();
             if (Double.isNaN(rmpValue) || Double.isInfinite(rmpValue)) {
-                System.out.printf("  Iter %d: RMP infeasible%n", iterationCount);
-                status = CGStatus.RMP_INFEASIBLE;
-                terminationDetail = "RMP solve did not produce a feasible finite solution";
+                System.out.printf("  Iter %d: RMP solve failed%n", iterationCount);
+                status = CGStatus.NUMERICAL_ERROR;
+                terminationDetail = "RMP solve did not produce a current finite Phase-I/II solution";
                 break;
             }
             if (!master.isSolutionCurrent()) {
@@ -221,10 +229,10 @@ public class ColumnGenerationSolver {
                 terminationDetail = "RMP backend returned without a current model solution";
                 break;
             }
+            boolean phaseOneIteration = master.isPhaseOneActive();
 
             // === Step 2: Separate cuts from this exact RMP version ===
-            if (enableCuts && cutManager != null
-                    && master.getPositiveRobustArtificialMass() <= ARTIFICIAL_TOL) {
+            if (enableCuts && cutManager != null && !phaseOneIteration) {
                 if (enableRobustSeparation) {
                     int robustRowsAdded = separateAndAddRobustCuts();
                     if (robustRowsAdded > 0) {
@@ -264,6 +272,7 @@ public class ColumnGenerationSolver {
             // === Step 3: Get current duals and feed pricing ===
             double[] requestDuals = master.getRequestDuals();
             double fleetDual = master.getFleetDual();
+            pricingSolver.setPhaseOneMode(phaseOneIteration);
             pricingSolver.setDualPrices(requestDuals, fleetDual);
             pricingSolver.setBranchingRules(branchingRules);
             pricingSolver.setBranchingDuals(master.getBranchDuals());
@@ -297,9 +306,9 @@ public class ColumnGenerationSolver {
                 }
             }
 
-            System.out.printf("  CG Iter %d: RMP=%.4f, strategy=%s pricing=%s exhaustive=%b "
+            System.out.printf("  CG Iter %d: phase=%s RMP=%.4f, strategy=%s pricing=%s exhaustive=%b "
                             + "routes=%d inserted=%d duplicates=%d (columns=%d, model=%d/%d)%n",
-                    iterationCount, rmpValue,
+                    iterationCount, phaseOneIteration ? "I" : "II", rmpValue,
                     lastPricingResult.getStats().getPricingStrategy(),
                     lastPricingResult.getTermination(),
                     lastPricingResult.isExhaustive(), lastPricingResult.getRoutes().size(),
@@ -325,9 +334,24 @@ public class ColumnGenerationSolver {
             }
 
             if (lastPricingResult.isExhaustive()) {
-                if (master.getPositiveRobustArtificialMass() > ARTIFICIAL_TOL) {
-                    status = CGStatus.RMP_INFEASIBLE;
-                    terminationDetail = "Exhaustive pricing could not eliminate robust-row Phase-I artificials";
+                if (master.isPhaseOneActive()) {
+                    double phaseOneLowerBound = master.getPhaseOneObjective()
+                            - instance.getNumVehicles()
+                            * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
+                    if (canCertifyPricing() && phaseOneLowerBound > ARTIFICIAL_TOL) {
+                        status = CGStatus.RMP_INFEASIBLE;
+                        infeasibilityProof = InfeasibilityProof.EXHAUSTIVE_PHASE_ONE;
+                        terminationDetail = String.format(Locale.ROOT,
+                                "Exhaustive Phase-I pricing proved artificial lower bound %.9g",
+                                phaseOneLowerBound);
+                    } else {
+                        status = CGStatus.PRICING_LIMITED;
+                        terminationDetail = String.format(Locale.ROOT,
+                                "Phase-I residual is not proof-safe after pricing tolerance "
+                                        + "(objective=%.9g lowerBound=%.9g certified=%b)",
+                                master.getPhaseOneObjective(), phaseOneLowerBound,
+                                canCertifyPricing());
+                    }
                 } else {
                     status = CGStatus.PRICING_COMPLETE;
                     terminationDetail = "Elementary pricing completed with no reduced cost below tolerance";
@@ -351,7 +375,7 @@ public class ColumnGenerationSolver {
             double finalRmpValue = master.solve();
             if (Double.isNaN(finalRmpValue) || Double.isInfinite(finalRmpValue)
                     || !master.isSolutionCurrent()) {
-                status = CGStatus.RMP_INFEASIBLE;
+                status = CGStatus.NUMERICAL_ERROR;
                 terminationDetail = "Final RMP synchronisation solve failed";
             } else {
                 System.out.printf("  [CG] final RMP synchronised at model v%d: %.4f%n",
@@ -378,16 +402,19 @@ public class ColumnGenerationSolver {
                 ? master.getPositiveRobustArtificialCount() : 0;
         double positiveRobustArtificialMass = master.isSolutionCurrent()
                 ? master.getPositiveRobustArtificialMass() : 0.0;
+        int positiveBranchArtificialRows = master.isSolutionCurrent()
+                ? master.getPositiveBranchArtificialCount() : 0;
+        double positiveBranchArtificialMass = master.isSolutionCurrent()
+                ? master.getPositiveBranchArtificialMass() : 0.0;
         warnIfRobustArtificialsRemain(
                 positiveRobustArtificialRows, positiveRobustArtificialMass);
-        boolean lowerBoundProven = PRICING_CORRECTNESS_CERTIFIED
+        warnIfBranchArtificialsRemain(
+                positiveBranchArtificialRows, positiveBranchArtificialMass);
+        boolean lowerBoundProven = canCertifyPricing()
                 && status == CGStatus.PRICING_COMPLETE
                 && positiveArtificialMass <= ARTIFICIAL_TOL
                 && positiveRobustArtificialMass <= ARTIFICIAL_TOL
-                && branchingRules.stream().allMatch(BranchingRule::supportsPricingDual)
-                && ngManager == null
-                && master.getActiveRobustRows().isEmpty()
-                && master.getActiveCuts().isEmpty();
+                && positiveBranchArtificialMass <= ARTIFICIAL_TOL;
         double lowerBoundValue = Double.NaN;
         if (lowerBoundProven) {
             lowerBoundValue = objective - instance.getNumVehicles()
@@ -416,6 +443,9 @@ public class ColumnGenerationSolver {
                 positiveArtificialMass,
                 positiveRobustArtificialRows,
                 positiveRobustArtificialMass,
+                positiveBranchArtificialRows,
+                positiveBranchArtificialMass,
+                infeasibilityProof,
                 lowerBoundProven,
                 lowerBoundValue
         );
@@ -457,6 +487,12 @@ public class ColumnGenerationSolver {
                 cutManager.separateTwoPathCuts(columns, sol);
         if (newRows.isEmpty()) return 0;
         return master.addRobustRows(newRows);
+    }
+
+    private boolean canCertifyPricing() {
+        return PRICING_CORRECTNESS_CERTIFIED
+                && ngManager == null
+                && branchingRules.stream().allMatch(BranchingRule::supportsPricingDual);
     }
 
     // === Query ===
@@ -504,6 +540,13 @@ public class ColumnGenerationSolver {
         }
     }
 
+    private static void warnIfBranchArtificialsRemain(int count, double mass) {
+        if (count > 0) {
+            System.out.printf("[WARN] CG incomplete: %d positive branch-row Phase-I variables "
+                    + "(mass=%.9g) remain%n", count, mass);
+        }
+    }
+
     public List<Column> getColumns() { return columns; }
     public MasterProblem getMaster() { return master; }
 
@@ -527,6 +570,9 @@ public class ColumnGenerationSolver {
         private final double positiveArtificialMass;
         private final int positiveRobustArtificialRows;
         private final double positiveRobustArtificialMass;
+        private final int positiveBranchArtificialRows;
+        private final double positiveBranchArtificialMass;
+        private final InfeasibilityProof infeasibilityProof;
         private final boolean lowerBoundProven;
         private final double lowerBoundValue;
 
@@ -538,6 +584,8 @@ public class ColumnGenerationSolver {
                         long modelVersion, long solvedVersion,
                         int positiveArtificialColumns, double positiveArtificialMass,
                         int positiveRobustArtificialRows, double positiveRobustArtificialMass,
+                        int positiveBranchArtificialRows, double positiveBranchArtificialMass,
+                        InfeasibilityProof infeasibilityProof,
                         boolean lowerBoundProven, double lowerBoundValue) {
             this.objectiveValue = obj;
             this.iterations = iter;
@@ -556,6 +604,10 @@ public class ColumnGenerationSolver {
             this.positiveArtificialMass = positiveArtificialMass;
             this.positiveRobustArtificialRows = positiveRobustArtificialRows;
             this.positiveRobustArtificialMass = positiveRobustArtificialMass;
+            this.positiveBranchArtificialRows = positiveBranchArtificialRows;
+            this.positiveBranchArtificialMass = positiveBranchArtificialMass;
+            this.infeasibilityProof = infeasibilityProof == null
+                    ? InfeasibilityProof.NONE : infeasibilityProof;
             this.lowerBoundProven = lowerBoundProven;
             this.lowerBoundValue = lowerBoundProven ? lowerBoundValue : Double.NaN;
         }
@@ -582,6 +634,12 @@ public class ColumnGenerationSolver {
         public double getPositiveArtificialMass() { return positiveArtificialMass; }
         public int getPositiveRobustArtificialRows() { return positiveRobustArtificialRows; }
         public double getPositiveRobustArtificialMass() { return positiveRobustArtificialMass; }
+        public int getPositiveBranchArtificialRows() { return positiveBranchArtificialRows; }
+        public double getPositiveBranchArtificialMass() { return positiveBranchArtificialMass; }
+        public InfeasibilityProof getInfeasibilityProof() { return infeasibilityProof; }
+        public boolean isInfeasibilityProven() {
+            return infeasibilityProof != InfeasibilityProof.NONE;
+        }
         public boolean isLowerBoundProven() { return lowerBoundProven; }
         public double getLowerBoundValue() { return lowerBoundValue; }
     }

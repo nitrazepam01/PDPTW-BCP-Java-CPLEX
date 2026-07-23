@@ -121,6 +121,8 @@ public class Verify {
             failures += checkCutAwarePricingCertificate(buildWideThreeRequestInstance());
             failures += checkMultiRowCutAwarePricingCertificate(buildTightFourRequestInstance());
             failures += checkTinyColumnGenerationCertification(buildWideThreeRequestInstance());
+            failures += checkActiveRowMasterCertificate(buildTightFourRequestInstance());
+            failures += checkLexicographicPhaseOneCertificate();
         } finally {
             restoreProperties(oldProperties);
         }
@@ -763,7 +765,7 @@ public class Verify {
     }
 
     private static int checkBranchingCgContract() {
-        PDPTWInstance instance = buildDurationTwoRequestInstance();
+        PDPTWInstance instance = buildWideThreeRequestInstance();
         List<String> violations = new ArrayList<>();
         BitSet set = bitSet(instance.getPickupIndex(0));
         pdp.branching.BranchingRule rule =
@@ -1357,6 +1359,432 @@ public class Verify {
         }
         completeMaster.dispose();
         return failures;
+    }
+
+    private static int checkActiveRowMasterCertificate(PDPTWInstance instance) {
+        TinyRouteOracle oracle = new TinyRouteOracle(instance);
+        List<TinyRoute> routes = oracle.enumerateAllRoutes();
+        ActiveRowFixture fullRows = buildActiveRowFixture(instance, 800);
+        MasterProblem completeMaster = new MasterProblem(instance);
+        completeMaster.addRobustRows(fullRows.robustRows);
+        completeMaster.addCuts(fullRows.cuts);
+        completeMaster.setBranchingRules(fullRows.branchingRules);
+        int columnId = 0;
+        for (TinyRoute route : routes) {
+            completeMaster.addColumn(new Column(
+                    columnId++, route.nodes, route.cost, 0.0, instance));
+        }
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            completeMaster.addColumn(new Column(columnId++, r, 1.0e7, instance));
+        }
+        double expectedObjective = completeMaster.solve();
+        int expectedConstraints = instance.getNumRequests() + 1
+                + fullRows.robustRows.size() + fullRows.cuts.size()
+                + fullRows.branchingRules.size();
+        int failures = 0;
+        if (!Double.isFinite(expectedObjective)
+                || !completeMaster.isSolutionCurrent()
+                || completeMaster.isPhaseOneActive()
+                || completeMaster.getPhaseOneObjective() > TINY_TOL
+                || artificialMass(completeMaster.getColumns(),
+                    completeMaster.getSolution()) > TINY_TOL
+                || completeMaster.getPositiveRobustArtificialMass() > TINY_TOL
+                || completeMaster.getPositiveBranchArtificialMass() > TINY_TOL
+                || completeMaster.getNumConstraints() != expectedConstraints
+                || !masterDualLayoutValid(completeMaster, fullRows)) {
+            System.out.printf("[FAIL] active-row full master precondition: objective=%.12f "
+                            + "phaseI=%b phaseMass=%.9g constraints=%d/%d%n",
+                    expectedObjective,
+                    completeMaster.isSolutionCurrent() && completeMaster.isPhaseOneActive(),
+                    completeMaster.isSolutionCurrent()
+                            ? completeMaster.getPhaseOneObjective() : Double.NaN,
+                    completeMaster.getNumConstraints(), expectedConstraints);
+            completeMaster.dispose();
+            return 1;
+        }
+
+        for (BidirectionalLabelingSolver.PricingStrategy strategy : TINY_PRICING_STRATEGIES) {
+            ActiveRowFixture cgRows = buildActiveRowFixture(instance, 900);
+            CutManager manager = new CutManager(instance);
+            for (SubsetRowCut cut : cgRows.cuts) manager.addCut(cut);
+            manager.addRobustRows(cgRows.robustRows);
+
+            pdp.colgen.ColumnGenerationSolver cg =
+                    new pdp.colgen.ColumnGenerationSolver(instance);
+            cg.setCutManager(manager);
+            cg.setEnableCuts(false);
+            cg.setEnableRobustSeparation(false);
+            cg.setUseNGRoutes(false);
+            cg.setBranchingRules(cgRows.branchingRules);
+            cg.setPricingStrategy(strategy);
+            pdp.colgen.ColumnGenerationSolver.CGResult result = cg.solve();
+            MasterProblem solvedMaster = cg.getMaster();
+            boolean ok = result.getStatus()
+                        == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                    && result.isLowerBoundProven()
+                    && !result.isInfeasibilityProven()
+                    && result.hasCurrentRmpSolution()
+                    && result.getLastPricingResult() != null
+                    && result.getLastPricingResult().isExhaustive()
+                    && result.getLastPricingResult().getTermination()
+                        == BidirectionalLabelingSolver.PricingTermination.COMPLETE
+                    && result.getPositiveArtificialMass() <= TINY_TOL
+                    && result.getPositiveRobustArtificialMass() <= TINY_TOL
+                    && result.getPositiveBranchArtificialMass() <= TINY_TOL
+                    && Math.abs(result.getObjectiveValue() - expectedObjective) <= TINY_TOL
+                    && result.getModelVersion() == result.getSolvedVersion()
+                    && solvedMaster.getNumConstraints() == expectedConstraints
+                    && sameActiveRowOrder(solvedMaster, cgRows)
+                    && masterDualLayoutValid(solvedMaster, cgRows);
+            if (!ok) {
+                System.out.printf("[FAIL] active-row master certificate %s: expected=%.12f "
+                                + "actual=%.12f status=%s proven=%b current=%b "
+                                + "art=%.9g robust=%.9g branch=%.9g rows=%d/%d%n",
+                        strategy, expectedObjective, result.getObjectiveValue(),
+                        result.getStatus(), result.isLowerBoundProven(),
+                        result.hasCurrentRmpSolution(), result.getPositiveArtificialMass(),
+                        result.getPositiveRobustArtificialMass(),
+                        result.getPositiveBranchArtificialMass(),
+                        solvedMaster.getNumConstraints(), expectedConstraints);
+                failures++;
+            }
+        }
+        completeMaster.dispose();
+        if (failures == 0) {
+            System.out.printf("[OK] active-row master certificate: %d routes, %d strategies, "
+                            + "2 SR + 2 robust + 2 branch rows, objective=%.9f%n",
+                    routes.size(), TINY_PRICING_STRATEGIES.length, expectedObjective);
+        }
+        return failures;
+    }
+
+    private static int checkLexicographicPhaseOneCertificate() {
+        int failures = 0;
+        PDPTWInstance zeroFleet = withVehicleCount(buildWideThreeRequestInstance(), 0,
+                "tiny-wide-3-zero-fleet");
+        pdp.colgen.ColumnGenerationSolver exact = configuredTinyCg(zeroFleet);
+        pdp.colgen.ColumnGenerationSolver.CGResult exactResult = exact.solve();
+        boolean exactOk = exactResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE
+                && exactResult.isInfeasibilityProven()
+                && exactResult.getInfeasibilityProof()
+                    == pdp.colgen.ColumnGenerationSolver.InfeasibilityProof.EXHAUSTIVE_PHASE_ONE
+                && exactResult.hasCurrentRmpSolution()
+                && exactResult.getLastPricingResult() != null
+                && exactResult.getLastPricingResult().isExhaustive()
+                && exactResult.getPositiveArtificialMass() > TINY_TOL
+                && exactResult.getPositiveRobustArtificialMass() <= TINY_TOL
+                && exactResult.getPositiveBranchArtificialMass() <= TINY_TOL
+                && !exactResult.isLowerBoundProven();
+        if (!exactOk) {
+            System.out.printf("[FAIL] exact base Phase-I classification: status=%s proof=%s "
+                            + "current=%b base=%.9g%n",
+                    exactResult.getStatus(), exactResult.getInfeasibilityProof(),
+                    exactResult.hasCurrentRmpSolution(),
+                    exactResult.getPositiveArtificialMass());
+            failures++;
+        }
+
+        String oldMaxLabels = System.getProperty("pdp.pricing.maxLabels");
+        try {
+            System.setProperty("pdp.pricing.maxLabels", "1");
+            pdp.colgen.ColumnGenerationSolver limited = configuredTinyCg(zeroFleet);
+            pdp.colgen.ColumnGenerationSolver.CGResult limitedResult = limited.solve();
+            boolean limitedOk = limitedResult.getStatus()
+                        == pdp.colgen.ColumnGenerationSolver.CGStatus.PRICING_LIMITED
+                    && !limitedResult.isInfeasibilityProven()
+                    && limitedResult.hasCurrentRmpSolution()
+                    && limitedResult.getLastPricingResult() != null
+                    && !limitedResult.getLastPricingResult().isExhaustive()
+                    && limitedResult.getPositiveArtificialMass() > TINY_TOL
+                    && !limitedResult.isLowerBoundProven();
+            if (!limitedOk) {
+                System.out.printf("[FAIL] limited base Phase-I classification: status=%s "
+                                + "proof=%s exhaustive=%s base=%.9g%n",
+                        limitedResult.getStatus(), limitedResult.getInfeasibilityProof(),
+                        limitedResult.getLastPricingResult() != null
+                                && limitedResult.getLastPricingResult().isExhaustive(),
+                        limitedResult.getPositiveArtificialMass());
+                failures++;
+            }
+        } finally {
+            if (oldMaxLabels == null) System.clearProperty("pdp.pricing.maxLabels");
+            else System.setProperty("pdp.pricing.maxLabels", oldMaxLabels);
+        }
+
+        PDPTWInstance instance = buildWideThreeRequestInstance();
+        CutManager.RobustRow rescueRow = robustRow(950, "PHASE-I-RESCUE",
+                CutManager.RobustRow.Sense.GE, 1.0,
+                Collections.singletonMap(CutManager.RobustRow.arcKey(
+                        instance.getDeliveryIndex(0), instance.getPickupIndex(1)), 1.0));
+        pdp.colgen.ColumnGenerationSolver rescue = configuredTinyCg(instance);
+        CutManager rescueManager = new CutManager(instance);
+        rescueManager.addRobustRow(rescueRow);
+        rescue.setCutManager(rescueManager);
+        pdp.colgen.ColumnGenerationSolver.CGResult rescueResult = rescue.solve();
+        boolean rescueOk = rescueResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && rescueResult.isLowerBoundProven()
+                && !rescueResult.isInfeasibilityProven()
+                && rescueResult.getPositiveArtificialMass() <= TINY_TOL
+                && rescueResult.getPositiveRobustArtificialMass() <= TINY_TOL
+                && rescueResult.getLastPricingResult() != null
+                && rescueResult.getLastPricingResult().isExhaustive();
+        if (!rescueOk) {
+            System.out.printf("[FAIL] robust Phase-I rescue: status=%s proof=%s "
+                            + "base=%.9g robust=%.9g%n",
+                    rescueResult.getStatus(), rescueResult.getInfeasibilityProof(),
+                    rescueResult.getPositiveArtificialMass(),
+                    rescueResult.getPositiveRobustArtificialMass());
+            failures++;
+        }
+
+        CutManager.RobustRow impossibleRow = robustRow(951, "PHASE-I-IMPOSSIBLE",
+                CutManager.RobustRow.Sense.GE, 1.0,
+                Collections.singletonMap(CutManager.RobustRow.arcKey(
+                        instance.getEndDepotIndex(), instance.getStartDepotIndex()), 1.0));
+        pdp.colgen.ColumnGenerationSolver impossible = configuredTinyCg(instance);
+        CutManager impossibleManager = new CutManager(instance);
+        impossibleManager.addRobustRow(impossibleRow);
+        impossible.setCutManager(impossibleManager);
+        pdp.colgen.ColumnGenerationSolver.CGResult impossibleResult = impossible.solve();
+        boolean impossibleOk = impossibleResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE
+                && impossibleResult.isInfeasibilityProven()
+                && impossibleResult.getPositiveRobustArtificialMass() > TINY_TOL
+                && impossibleResult.getLastPricingResult() != null
+                && impossibleResult.getLastPricingResult().isExhaustive();
+        if (!impossibleOk) {
+            System.out.printf("[FAIL] robust Phase-I infeasibility: status=%s proof=%s "
+                            + "robust=%.9g%n",
+                    impossibleResult.getStatus(), impossibleResult.getInfeasibilityProof(),
+                    impossibleResult.getPositiveRobustArtificialMass());
+            failures++;
+        }
+
+        double tinyCoefficient = 0.5
+                * BidirectionalLabelingSolver.REDUCED_COST_TOLERANCE;
+        CutManager.RobustRow toleranceRow = robustRow(953, "PHASE-I-TOLERANCE",
+                CutManager.RobustRow.Sense.GE, tinyCoefficient,
+                Collections.singletonMap(CutManager.RobustRow.arcKey(
+                        instance.getDeliveryIndex(0), instance.getPickupIndex(1)),
+                        tinyCoefficient));
+        pdp.colgen.ColumnGenerationSolver toleranceCg = configuredTinyCg(instance);
+        CutManager toleranceManager = new CutManager(instance);
+        toleranceManager.addRobustRow(toleranceRow);
+        toleranceCg.setCutManager(toleranceManager);
+        pdp.colgen.ColumnGenerationSolver.CGResult toleranceResult = toleranceCg.solve();
+        boolean toleranceOk = toleranceResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.PRICING_LIMITED
+                && !toleranceResult.isInfeasibilityProven()
+                && toleranceResult.getPositiveRobustArtificialMass() > TINY_TOL
+                && toleranceResult.getLastPricingResult() != null
+                && toleranceResult.getLastPricingResult().isExhaustive();
+        if (!toleranceOk) {
+            System.out.printf("[FAIL] Phase-I pricing-tolerance guard: status=%s proof=%s "
+                            + "robust=%.9g%n",
+                    toleranceResult.getStatus(), toleranceResult.getInfeasibilityProof(),
+                    toleranceResult.getPositiveRobustArtificialMass());
+            failures++;
+        }
+
+        BranchingRule force = BranchingRule.createArcForce(952,
+                instance.getDeliveryIndex(0), instance.getPickupIndex(1), 1, null);
+        List<TinyRoute> completeRoutes = new TinyRouteOracle(instance).enumerateAllRoutes();
+        boolean rescueArcExists = completeRoutes.stream()
+                .anyMatch(route -> containsArc(route.nodes,
+                        instance.getDeliveryIndex(0), instance.getPickupIndex(1)));
+        MasterProblem forceMaster = new MasterProblem(instance);
+        forceMaster.setBranchingRules(List.of(force));
+        int forceColumnId = 0;
+        for (TinyRoute route : completeRoutes) {
+            forceMaster.addColumn(new Column(
+                    forceColumnId++, route.nodes, route.cost, 0.0, instance));
+        }
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            forceMaster.addColumn(new Column(forceColumnId++, r, 1.0e7, instance));
+        }
+        double forceMasterObjective = forceMaster.solve();
+        pdp.colgen.ColumnGenerationSolver branchRescue = configuredTinyCg(instance);
+        branchRescue.setBranchingRules(List.of(force));
+        pdp.colgen.ColumnGenerationSolver.CGResult branchResult = branchRescue.solve();
+        boolean branchOk = rescueArcExists
+                && Double.isFinite(forceMasterObjective)
+                && !forceMaster.isPhaseOneActive()
+                && forceMaster.getPositiveBranchArtificialMass() <= TINY_TOL
+                && branchResult.getStatus()
+                    == pdp.colgen.ColumnGenerationSolver.CGStatus.LP_OPTIMAL
+                && branchResult.isLowerBoundProven()
+                && branchResult.getPositiveBranchArtificialMass() <= TINY_TOL
+                && Math.abs(branchResult.getObjectiveValue()
+                    - forceMasterObjective) <= TINY_TOL
+                && branchResult.getLastPricingResult() != null
+                && branchResult.getLastPricingResult().isExhaustive();
+        if (!branchOk) {
+            System.out.printf("[FAIL] branch Phase-I rescue: routeExists=%b full=%.9f "
+                            + "cg=%.9f status=%s proof=%s branch=%.9g%n",
+                    rescueArcExists, forceMasterObjective, branchResult.getObjectiveValue(),
+                    branchResult.getStatus(),
+                    branchResult.getInfeasibilityProof(),
+                    branchResult.getPositiveBranchArtificialMass());
+            failures++;
+        }
+        forceMaster.dispose();
+
+        if (failures == 0) {
+            System.out.println("[OK] lexicographic Phase-I certificate: exact/limited base "
+                    + "artificials, robust rescue/infeasibility/tolerance and branch-row rescue");
+        }
+        return failures;
+    }
+
+    private static pdp.colgen.ColumnGenerationSolver configuredTinyCg(PDPTWInstance instance) {
+        pdp.colgen.ColumnGenerationSolver cg = new pdp.colgen.ColumnGenerationSolver(instance);
+        cg.setEnableCuts(false);
+        cg.setEnableRobustSeparation(false);
+        cg.setUseNGRoutes(false);
+        cg.setPricingStrategy(
+                BidirectionalLabelingSolver.PricingStrategy.BIDIRECTIONAL_FULL);
+        return cg;
+    }
+
+    private static PDPTWInstance withVehicleCount(PDPTWInstance source, int vehicles,
+                                                   String name) {
+        return new PDPTWInstance(name, source.getStartDepot(), source.getEndDepot(),
+                source.getRequests(), source.getVehicleCapacity(),
+                source.getMaxRouteDuration(), vehicles);
+    }
+
+    private static boolean containsArc(int[] route, int from, int to) {
+        for (int i = 1; i < route.length; i++) {
+            if (route[i - 1] == from && route[i] == to) return true;
+        }
+        return false;
+    }
+
+    private static ActiveRowFixture buildActiveRowFixture(PDPTWInstance instance,
+                                                           int idBase) {
+        SubsetRowCut srA = new SubsetRowCut(idBase, Set.of(0, 1, 2), 2);
+        SubsetRowCut srB = new SubsetRowCut(idBase + 1, Set.of(1, 2, 3), 2);
+        Map<Long, Double> departures = new LinkedHashMap<>();
+        Map<Long, Double> returns = new LinkedHashMap<>();
+        for (int r = 0; r < instance.getNumRequests(); r++) {
+            departures.put(CutManager.RobustRow.arcKey(
+                    instance.getStartDepotIndex(), instance.getPickupIndex(r)), 1.0);
+            returns.put(CutManager.RobustRow.arcKey(
+                    instance.getDeliveryIndex(r), instance.getEndDepotIndex()), 1.0);
+        }
+        CutManager.RobustRow ge = robustRow(idBase + 2, "ACTIVE-GE",
+                CutManager.RobustRow.Sense.GE, 1.0, departures);
+        CutManager.RobustRow le = robustRow(idBase + 3, "ACTIVE-LE",
+                CutManager.RobustRow.Sense.LE, instance.getNumVehicles(), returns);
+        BranchingRule vehicleUp = BranchingRule.createVehicleCountUp(
+                idBase + 4, 1.4, 1, null);
+        BranchingRule requestZeroDown = BranchingRule.createSetOutflowDown(
+                idBase + 5,
+                bitSet(instance.getPickupIndex(0), instance.getDeliveryIndex(0)),
+                1.4, 2, vehicleUp);
+        return new ActiveRowFixture(List.of(srA, srB), List.of(ge, le),
+                List.of(vehicleUp, requestZeroDown));
+    }
+
+    private static boolean sameActiveRowOrder(MasterProblem master, ActiveRowFixture rows) {
+        if (master.getActiveRobustRows().size() != rows.robustRows.size()
+                || master.getActiveCuts().size() != rows.cuts.size()
+                || master.getBranchingRules().size() != rows.branchingRules.size()) {
+            return false;
+        }
+        for (int i = 0; i < rows.robustRows.size(); i++) {
+            CutManager.RobustRow actual = master.getActiveRobustRows().get(i);
+            CutManager.RobustRow expected = rows.robustRows.get(i);
+            if (!actual.getFamily().equals(expected.getFamily())
+                    || actual.getSense() != expected.getSense()
+                    || Math.abs(actual.getRhs() - expected.getRhs()) > TINY_TOL
+                    || !actual.getArcCoefficients().equals(
+                        expected.getArcCoefficients())) return false;
+        }
+        for (int i = 0; i < rows.cuts.size(); i++) {
+            if (!master.getActiveCuts().get(i).equals(rows.cuts.get(i))) return false;
+        }
+        for (int i = 0; i < rows.branchingRules.size(); i++) {
+            BranchingRule actual = master.getBranchingRules().get(i);
+            BranchingRule expected = rows.branchingRules.get(i);
+            if (actual.getType() != expected.getType()
+                    || actual.isLeftBranch() != expected.isLeftBranch()
+                    || Math.abs(actual.getRowRhs() - expected.getRowRhs()) > TINY_TOL
+                    || actual.getNodeA() != expected.getNodeA()
+                    || actual.getNodeB() != expected.getNodeB()
+                    || actual.getRequestA() != expected.getRequestA()
+                    || actual.getRequestB() != expected.getRequestB()
+                    || !Objects.equals(actual.getVertexSet(), expected.getVertexSet())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean masterDualLayoutValid(MasterProblem master,
+                                                 ActiveRowFixture rows) {
+        double[] flat = master.getDualPrices();
+        double[] requests = master.getRequestDuals();
+        double[] robust = master.getRobustDuals();
+        double[] cuts = master.getCutDuals();
+        double[] branches = master.getBranchDuals();
+        int expectedLength = requests.length + 1 + robust.length
+                + cuts.length + branches.length;
+        if (flat.length != expectedLength
+                || robust.length != rows.robustRows.size()
+                || cuts.length != rows.cuts.size()
+                || branches.length != rows.branchingRules.size()) return false;
+        for (double dual : flat) if (!Double.isFinite(dual)) return false;
+        int offset = 0;
+        for (double request : requests) {
+            if (Math.abs(flat[offset++] - request) > TINY_TOL) return false;
+        }
+        if (Math.abs(flat[offset++] - master.getFleetDual()) > TINY_TOL) return false;
+        for (int i = 0; i < robust.length; i++) {
+            if (Math.abs(flat[offset++] - robust[i]) > TINY_TOL) return false;
+            if (rows.robustRows.get(i).getSense() == CutManager.RobustRow.Sense.GE) {
+                if (robust[i] < -TINY_TOL) return false;
+            } else if (robust[i] > TINY_TOL) return false;
+        }
+        for (double dual : cuts) {
+            if (Math.abs(flat[offset++] - dual) > TINY_TOL || dual > TINY_TOL) return false;
+        }
+        for (int i = 0; i < branches.length; i++) {
+            if (Math.abs(flat[offset++] - branches[i]) > TINY_TOL) return false;
+            BranchingRule.BranchType type = rows.branchingRules.get(i).getType();
+            if (type != BranchingRule.BranchType.VEHICLE_COUNT
+                    && type != BranchingRule.BranchType.SET_OUTFLOW) return false;
+            if (rows.branchingRules.get(i).isLeftBranch()) {
+                if (branches[i] > TINY_TOL) return false;
+            } else if (branches[i] < -TINY_TOL) return false;
+        }
+        return offset == flat.length;
+    }
+
+    private static double artificialMass(List<Column> columns, double[] solution) {
+        double mass = 0.0;
+        for (int k = 0; k < columns.size() && k < solution.length; k++) {
+            if (columns.get(k).isArtificial() && solution[k] > TINY_TOL) {
+                mass += solution[k];
+            }
+        }
+        return mass;
+    }
+
+    private static class ActiveRowFixture {
+        final List<SubsetRowCut> cuts;
+        final List<CutManager.RobustRow> robustRows;
+        final List<BranchingRule> branchingRules;
+
+        ActiveRowFixture(List<SubsetRowCut> cuts,
+                         List<CutManager.RobustRow> robustRows,
+                         List<BranchingRule> branchingRules) {
+            this.cuts = cuts;
+            this.robustRows = robustRows;
+            this.branchingRules = branchingRules;
+        }
     }
 
     private static int checkReducedCostToleranceCase(PDPTWInstance instance) {

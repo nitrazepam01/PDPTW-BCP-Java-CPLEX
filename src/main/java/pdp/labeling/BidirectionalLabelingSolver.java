@@ -44,6 +44,7 @@ public class BidirectionalLabelingSolver {
     private List<BranchingRule> branchingRules = new ArrayList<>();
     private double[] branchingDuals = new double[0];
     private PricingStrategy pricingStrategy;
+    private boolean phaseOneMode;
 
     public static final double REDUCED_COST_TOLERANCE = 1e-6;
     private static final double AUDIT_TOL = 1e-4;
@@ -63,6 +64,7 @@ public class BidirectionalLabelingSolver {
         this.requestDuals = new double[instance.getNumRequests()];
         this.fleetDual = 0.0;
         this.pricingStrategy = configuredPricingStrategy();
+        this.phaseOneMode = false;
     }
 
     private static PricingStrategy configuredPricingStrategy() {
@@ -92,6 +94,7 @@ public class BidirectionalLabelingSolver {
         // Recreate the REF so it references the current ngManager, then re-apply
         // the duals and cuts that were already configured.
         this.ref = new ResourceExtensionFunction(instance, ngManager);
+        this.ref.setZeroTravelCost(phaseOneMode);
         this.ref.setDuals(requestDuals, fleetDual);
         this.ref.setCuts(cuts);
         this.ref.setRobustRows(robustRows);
@@ -103,6 +106,12 @@ public class BidirectionalLabelingSolver {
         this.requestDuals = requestDuals.clone();
         this.fleetDual = fleetDual;
         this.ref.setDuals(requestDuals, fleetDual);
+    }
+
+    /** Use zero real-route objective costs while the master minimizes artificials. */
+    public void setPhaseOneMode(boolean phaseOneMode) {
+        this.phaseOneMode = phaseOneMode;
+        this.ref.setZeroTravelCost(phaseOneMode);
     }
 
     public void setCuts(List<SubsetRowCut> cuts) {
@@ -1063,7 +1072,7 @@ public class BidirectionalLabelingSolver {
      */
     private void auditReducedCost(int[] route, double mergedRc, double cost) {
         Set<Integer> served = servedRequestsOf(route);
-        double direct = cost - fleetDual;
+        double direct = (phaseOneMode ? 0.0 : cost) - fleetDual;
         for (int r : served) {
             if (r >= 0 && r < requestDuals.length) direct -= requestDuals[r];
         }
@@ -1115,8 +1124,9 @@ public class BidirectionalLabelingSolver {
     private boolean satisfiesBranching(int[] arr) {
         for (BranchingRule rule : branchingRules) {
             switch (rule.getType()) {
+                // ARC_FORCE is an aggregate master row. Its dual is additive;
+                // routes without the arc remain valid columns with coefficient 0.
                 case ARC_FORCE:
-                    if (!containsArc(arr, rule.getNodeA(), rule.getNodeB())) return false;
                     break;
                 case PRECEDENCE: {
                     int posA = positionOfPickup(arr, rule.getRequestA());

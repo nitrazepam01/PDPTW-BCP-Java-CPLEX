@@ -400,9 +400,16 @@ public class BranchAndPrice {
         node.setColumns(new ArrayList<>(cgSolver.getColumns()));
 
         if (result.getStatus() == ColumnGenerationSolver.CGStatus.RMP_INFEASIBLE) {
-            System.out.printf("  [B&P] node %d RMP is infeasible%n", node.getNodeId());
+            if (result.isInfeasibilityProven()) {
+                System.out.printf("  [B&P] node %d infeasible by %s%n",
+                        node.getNodeId(), result.getInfeasibilityProof());
+                node.setSolution(null);
+                return NodeProcessStatus.INFEASIBLE;
+            }
+            System.out.printf("  [B&P] node %d reported RMP infeasible without a proof%n",
+                    node.getNodeId());
             node.setSolution(null);
-            return NodeProcessStatus.INFEASIBLE;
+            return NodeProcessStatus.INCOMPLETE;
         }
 
         if (!result.hasCurrentRmpSolution()
@@ -414,34 +421,17 @@ public class BranchAndPrice {
             return NodeProcessStatus.INCOMPLETE;
         }
 
-        // With complete elementary pricing, a positive base artificial column
-        // is a Farkas-style certificate that no real route set can cover the
-        // node under its inherited branch rows. Treat this as node infeasibility
-        // rather than as a generic pricing limitation. A limited pricing run
-        // cannot make this inference and remains INCOMPLETE below.
-        boolean exactElementaryNode = !enableCuts
-                && !useNGRoutes
-                && node.getBranchingRules().stream()
-                        .allMatch(BranchingRule::supportsPricingDual);
-        if (exactElementaryNode
-                && result.getStatus() == ColumnGenerationSolver.CGStatus.PRICING_COMPLETE
-                && result.getPositiveArtificialMass() > 1e-7
-                && result.getPositiveRobustArtificialMass() <= 1e-7) {
-            System.out.printf("  [B&P] node %d is infeasible: complete pricing left "
-                            + "base artificial mass %.9g%n",
-                    node.getNodeId(), result.getPositiveArtificialMass());
-            node.setSolution(null);
-            return NodeProcessStatus.INFEASIBLE;
-        }
-
         if (!result.isLowerBoundProven()
                 || result.getPositiveArtificialMass() > 1e-7
-                || result.getPositiveRobustArtificialMass() > 1e-7) {
+                || result.getPositiveRobustArtificialMass() > 1e-7
+                || result.getPositiveBranchArtificialMass() > 1e-7) {
             System.out.printf("  [B&P] node %d relaxation is not certified: status=%s, "
-                            + "artificialMass=%.9g, robustPhaseIMass=%.9g, reason=%s%n",
+                            + "artificialMass=%.9g, robustPhaseIMass=%.9g, "
+                            + "branchPhaseIMass=%.9g, reason=%s%n",
                     node.getNodeId(), result.getStatus(),
                     result.getPositiveArtificialMass(),
                     result.getPositiveRobustArtificialMass(),
+                    result.getPositiveBranchArtificialMass(),
                     result.getTerminationDetail());
             node.setSolution(null);
             return NodeProcessStatus.INCOMPLETE;
