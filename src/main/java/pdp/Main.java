@@ -255,7 +255,7 @@ public class Main {
             PDPTWInstance instance, SolverConfig.PaperInstanceGroup paperInstanceGroup) {
         SolverConfig.PaperInstanceGroup group = paperInstanceGroup == null
                 ? SolverConfig.PaperInstanceGroup.UNSPECIFIED : paperInstanceGroup;
-        PDPTWInstance prepared = group.usesRcPlusData()
+        PDPTWInstance prepared = group.usesRcPlusRelaxation()
                 ? instance.withRcPlusData() : instance;
         return prepared.withVehicleFixedCost(group.vehicleFixedCost());
     }

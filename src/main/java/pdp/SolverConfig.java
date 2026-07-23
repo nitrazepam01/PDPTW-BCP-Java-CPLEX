@@ -1,5 +1,7 @@
 package pdp;
 
+import pdp.data.PDPTWInstance;
+
 import java.util.Locale;
 
 /**
@@ -28,7 +30,7 @@ public final class SolverConfig {
                     || this == RC_REVERSE || this == RC_PLUS_REVERSE;
         }
 
-        public boolean usesRcPlusData() {
+        public boolean usesRcPlusRelaxation() {
             return this == RC_PLUS || this == RC_PLUS_REVERSE;
         }
 
@@ -191,7 +193,9 @@ public final class SolverConfig {
                 ? "ARC_REDUCED_THEN_EXACT" : "EXACT_ONLY";
         return String.format(Locale.ROOT,
                 "SOLVER_CONFIG,profile=%s,paperGroup=%s,vehicleFixedCost=%.9g,"
-                        + "vehicleBranchBeforeCuts=%b,rcPlusDerived=%b,reverseInput=%b,"
+                        + "vehicleBranchBeforeCuts=%b,rcPlusDerived=%b,"
+                        + "rcPlusDueExtension=%.9g,rcPlusCapacityExtension=%.9g,"
+                        + "reverseInput=%b,"
                         + "branchAndPrice=%b,cuts=%b,robustCuts=%b,"
                         + "ngRoutes=%b,ngK=%d,pricingPipeline=%s,heuristicPricing=%b,"
                         + "heuristicMaxArcsPerNode=%s,heuristicIgnoreOpen=%b,"
@@ -208,6 +212,8 @@ public final class SolverConfig {
                         + "cgMaxIterations=%s,maxBranchNodes=%d,timeLimitSeconds=%s",
                 currentProfile(), group, vehicleFixedCost,
                 group.usesVehicleBranchBeforeCuts(), rcPlusDerived,
+                PDPTWInstance.RC_PLUS_DUE_EXTENSION,
+                PDPTWInstance.RC_PLUS_CAPACITY_EXTENSION,
                 group.usesReversedInput(),
                 branchAndPrice, cuts, robustCuts, ngRoutes, ngK,
                 pricingPipeline, heuristicPricing,

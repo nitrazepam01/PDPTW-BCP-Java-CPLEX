@@ -19,6 +19,7 @@ import pdp.solver.RouteChecker;
 import pdp.solver.Solution;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.*;
 
 /**
@@ -266,9 +267,10 @@ public class Verify {
                     || !SolverConfig.PaperInstanceGroup.RC.usesVehicleBranchBeforeCuts()
                     || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE
                         .usesVehicleBranchBeforeCuts()
-                    || !SolverConfig.PaperInstanceGroup.RC_PLUS.usesRcPlusData()
-                    || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE.usesRcPlusData()
-                    || SolverConfig.PaperInstanceGroup.RC.usesRcPlusData()
+                    || !SolverConfig.PaperInstanceGroup.RC_PLUS.usesRcPlusRelaxation()
+                    || !SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE
+                        .usesRcPlusRelaxation()
+                    || SolverConfig.PaperInstanceGroup.RC.usesRcPlusRelaxation()
                     || !SolverConfig.PaperInstanceGroup.RC_REVERSE.usesReversedInput()
                     || SolverConfig.PaperInstanceGroup.RC.usesReversedInput()
                     || SolverConfig.PaperInstanceGroup.LL.usesVehicleBranchBeforeCuts()
@@ -352,19 +354,23 @@ public class Verify {
         List<String> violations = new ArrayList<>();
         PDPTWInstance source = buildWideThreeRequestInstance()
                 .withVehicleFixedCost(SolverConfig.RC_VEHICLE_FIXED_COST);
+        double sourceCapacity = source.getVehicleCapacity();
+        double sourceMaxDuration = source.getMaxRouteDuration();
+        double[] sourceDueTimes = source.getAllNodes().stream()
+                .mapToDouble(Node::getDueTime).toArray();
         PDPTWInstance derived = source.withRcPlusData();
 
         if (derived == source || !derived.isRcPlusDerived()
                 || derived.withRcPlusData() != derived) {
             violations.add("immutable and idempotent derivation");
         }
-        if (Math.abs(derived.getVehicleCapacity() - source.getVehicleCapacity() - 10.0)
-                    > TINY_TOL
+        if (Math.abs(derived.getVehicleCapacity() - source.getVehicleCapacity()
+                    - PDPTWInstance.RC_PLUS_CAPACITY_EXTENSION) > TINY_TOL
                 || derived.getNumVehicles() != source.getNumVehicles()
                 || Math.abs(derived.getVehicleFixedCost() - source.getVehicleFixedCost())
                     > TINY_TOL
-                || Math.abs(derived.getMaxRouteDuration()
-                    - source.getMaxRouteDuration() - 25.0) > TINY_TOL) {
+                || Math.abs(derived.getMaxRouteDuration() - source.getMaxRouteDuration())
+                    > TINY_TOL) {
             violations.add("capacity, horizon, vehicle-count, or fixed-cost preservation");
         }
 
@@ -378,17 +384,50 @@ public class Verify {
                     || Math.abs(before.getX() - after.getX()) > TINY_TOL
                     || Math.abs(before.getY() - after.getY()) > TINY_TOL
                     || Math.abs(before.getReadyTime() - after.getReadyTime()) > TINY_TOL
-                    || Math.abs(before.getDueTime() + 25.0 - after.getDueTime()) > TINY_TOL
+                    || Math.abs(before.getDueTime()
+                        + PDPTWInstance.RC_PLUS_DUE_EXTENSION
+                        - after.getDueTime()) > TINY_TOL
                     || Math.abs(before.getServiceTime() - after.getServiceTime()) > TINY_TOL
                     || Math.abs(before.getLoad() - after.getLoad()) > TINY_TOL) {
                 violations.add("node-copy contract at index " + i);
                 break;
             }
         }
+        for (int i = 0; i < source.getNumRequests(); i++) {
+            Request before = source.getRequests().get(i);
+            Request after = derived.getRequests().get(i);
+            if (before == after
+                    || before.getId() != after.getId()
+                    || Math.abs(before.getLoad() - after.getLoad()) > TINY_TOL
+                    || after.getPickup() != derived.getNode(derived.getPickupIndex(i))
+                    || after.getDelivery() != derived.getNode(derived.getDeliveryIndex(i))) {
+                violations.add("request-copy and node-pairing contract at request " + i);
+                break;
+            }
+        }
+        travelContract:
+        for (int i = 0; i < source.getNumNodes(); i++) {
+            for (int j = 0; j < source.getNumNodes(); j++) {
+                if (Math.abs(source.getTravelTime(i, j) - derived.getTravelTime(i, j))
+                            > TINY_TOL
+                        || source.isFeasibleArc(i, j) && !derived.isFeasibleArc(i, j)) {
+                    violations.add("travel preservation or feasible-arc monotonicity");
+                    break travelContract;
+                }
+            }
+        }
         if (source.isRcPlusDerived()
-                || Math.abs(source.getVehicleCapacity() - 6.0) > TINY_TOL
-                || Math.abs(source.getStartDepot().getDueTime() - 120.0) > TINY_TOL) {
+                || Math.abs(source.getVehicleCapacity() - sourceCapacity) > TINY_TOL
+                || Math.abs(source.getMaxRouteDuration() - sourceMaxDuration) > TINY_TOL
+                || source.getNumNodes() != sourceDueTimes.length) {
             violations.add("source instance remains unchanged");
+        } else {
+            for (int i = 0; i < sourceDueTimes.length; i++) {
+                if (Math.abs(source.getNode(i).getDueTime() - sourceDueTimes[i]) > TINY_TOL) {
+                    violations.add("source node remains unchanged at index " + i);
+                    break;
+                }
+            }
         }
 
         Node start = new Node(0, -1, Node.NodeType.DEPOT,
@@ -404,42 +443,57 @@ public class Verify {
                 || Math.abs(arcDerived.getMaxRouteDuration() - 40.0) > TINY_TOL) {
             violations.add("feasible-arc rebuild or independent duration preservation");
         }
+        PDPTWInstance equalDurationSource = new PDPTWInstance(
+                "rc-plus-independent-equal-horizon", start, end, List.of(request),
+                2.0, 100.0, 1);
+        if (Math.abs(equalDurationSource.withRcPlusData().getMaxRouteDuration() - 100.0)
+                > TINY_TOL) {
+            violations.add("independent duration provenance when value equals depot horizon");
+        }
+
+        try {
+            PDPTWInstance loaded = PDPTWInstance.loadFromFile(
+                    new File("PDPTW_instances/RC/AA30_12.ll").getPath());
+            PDPTWInstance loadedDerived = loaded.withRcPlusData();
+            if (Math.abs(loadedDerived.getMaxRouteDuration()
+                    - loaded.getMaxRouteDuration()
+                    - PDPTWInstance.RC_PLUS_DUE_EXTENSION) > TINY_TOL) {
+                violations.add("file-loaded depot-horizon duration extension");
+            }
+        } catch (IOException e) {
+            violations.add("file-loaded duration fixture: " + e.getMessage());
+        }
 
         PDPTWInstance fixedThenRc = buildWideThreeRequestInstance()
                 .withVehicleFixedCost(123.0).withRcPlusData();
         PDPTWInstance rcThenFixed = buildWideThreeRequestInstance()
                 .withRcPlusData().withVehicleFixedCost(123.0);
-        if (Math.abs(fixedThenRc.getVehicleFixedCost()
-                    - rcThenFixed.getVehicleFixedCost()) > TINY_TOL
-                || fixedThenRc.getVehicleCapacity() != rcThenFixed.getVehicleCapacity()
-                || fixedThenRc.getStartDepot().getDueTime()
-                    != rcThenFixed.getStartDepot().getDueTime()) {
+        if (!sameInstanceData(fixedThenRc, rcThenFixed)) {
             violations.add("fixed-cost and RC+ derivation commutativity");
         }
 
-        PDPTWInstance preparedRcPlus = Main.applyPaperInstanceGroup(
-                buildWideThreeRequestInstance(), SolverConfig.PaperInstanceGroup.RC_PLUS);
+        for (SolverConfig.PaperInstanceGroup group
+                : SolverConfig.PaperInstanceGroup.values()) {
+            PDPTWInstance prepared = Main.applyPaperInstanceGroup(
+                    buildWideThreeRequestInstance(), group);
+            if (prepared.isRcPlusDerived() != group.usesRcPlusRelaxation()
+                    || Math.abs(prepared.getVehicleFixedCost() - group.vehicleFixedCost())
+                        > TINY_TOL) {
+                violations.add("paper-group preparation mapping for " + group);
+                break;
+            }
+        }
+
         PDPTWInstance preparedReverse = Main.applyPaperInstanceGroup(
                 buildWideThreeRequestInstance(),
                 SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE);
-        PDPTWInstance preparedLl = Main.applyPaperInstanceGroup(
-                buildWideThreeRequestInstance(), SolverConfig.PaperInstanceGroup.LL);
-        if (!preparedRcPlus.isRcPlusDerived()
-                || !preparedReverse.isRcPlusDerived()
-                || preparedLl.isRcPlusDerived()
-                || Math.abs(preparedRcPlus.getVehicleFixedCost()
-                    - SolverConfig.RC_VEHICLE_FIXED_COST) > TINY_TOL
-                || Math.abs(preparedReverse.getVehicleFixedCost()
-                    - SolverConfig.RC_VEHICLE_FIXED_COST) > TINY_TOL
-                || Math.abs(preparedLl.getVehicleFixedCost()) > TINY_TOL) {
-            violations.add("paper-group preparation mapping");
-        }
-
         String config = SolverConfig.configurationLine(true, true, true, false, 6,
                 10, 30.0, SolverConfig.PaperInstanceGroup.RC_PLUS_REVERSE,
                 preparedReverse.getVehicleFixedCost(), preparedReverse.isRcPlusDerived());
         if (!config.contains("paperGroup=RC_PLUS_REVERSE")
                 || !config.contains("rcPlusDerived=true")
+                || !config.contains("rcPlusDueExtension=25.0000000")
+                || !config.contains("rcPlusCapacityExtension=10.0000000")
                 || !config.contains("reverseInput=true")) {
             violations.add("RC+ transformation in structured configuration");
         }
@@ -453,6 +507,50 @@ public class Verify {
             System.out.println("[FAIL] RC+ instance derivation: " + violation);
         }
         return violations.size();
+    }
+
+    private static boolean sameInstanceData(PDPTWInstance left, PDPTWInstance right) {
+        if (!Objects.equals(left.getName(), right.getName())
+                || left.getNumRequests() != right.getNumRequests()
+                || left.getNumNodes() != right.getNumNodes()
+                || left.getNumVehicles() != right.getNumVehicles()
+                || left.isRcPlusDerived() != right.isRcPlusDerived()
+                || Math.abs(left.getVehicleCapacity() - right.getVehicleCapacity()) > TINY_TOL
+                || Math.abs(left.getMaxRouteDuration() - right.getMaxRouteDuration()) > TINY_TOL
+                || Math.abs(left.getVehicleFixedCost() - right.getVehicleFixedCost()) > TINY_TOL) {
+            return false;
+        }
+        for (int i = 0; i < left.getNumRequests(); i++) {
+            Request leftRequest = left.getRequests().get(i);
+            Request rightRequest = right.getRequests().get(i);
+            if (leftRequest.getId() != rightRequest.getId()
+                    || Math.abs(leftRequest.getLoad() - rightRequest.getLoad()) > TINY_TOL) {
+                return false;
+            }
+        }
+        for (int i = 0; i < left.getNumNodes(); i++) {
+            Node leftNode = left.getNode(i);
+            Node rightNode = right.getNode(i);
+            if (leftNode.getId() != rightNode.getId()
+                    || leftNode.getRequestId() != rightNode.getRequestId()
+                    || leftNode.getType() != rightNode.getType()
+                    || Math.abs(leftNode.getX() - rightNode.getX()) > TINY_TOL
+                    || Math.abs(leftNode.getY() - rightNode.getY()) > TINY_TOL
+                    || Math.abs(leftNode.getReadyTime() - rightNode.getReadyTime()) > TINY_TOL
+                    || Math.abs(leftNode.getDueTime() - rightNode.getDueTime()) > TINY_TOL
+                    || Math.abs(leftNode.getServiceTime() - rightNode.getServiceTime()) > TINY_TOL
+                    || Math.abs(leftNode.getLoad() - rightNode.getLoad()) > TINY_TOL) {
+                return false;
+            }
+            for (int j = 0; j < left.getNumNodes(); j++) {
+                if (Math.abs(left.getTravelTime(i, j) - right.getTravelTime(i, j))
+                            > TINY_TOL
+                        || left.isFeasibleArc(i, j) != right.isFeasibleArc(i, j)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
