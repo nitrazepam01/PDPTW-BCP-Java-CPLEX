@@ -23,6 +23,7 @@ public class BranchNode {
     private boolean explored;
     private boolean prunedByBound;
     private boolean prunedByInfeasibility;
+    private long depthFirstPriority;
 
     // The LP solution at this node
     private double[] solution;
@@ -44,6 +45,7 @@ public class BranchNode {
         this.prunedByInfeasibility = false;
         this.lpObjective = Double.MAX_VALUE;
         this.bestIntegerObjective = Double.MAX_VALUE;
+        this.depthFirstPriority = 0L;
         this.columns = new ArrayList<>();
 
         // Inherit branching rules from parent
@@ -80,6 +82,9 @@ public class BranchNode {
 
     public boolean isPrunedByInfeasibility() { return prunedByInfeasibility; }
     public void setPrunedByInfeasibility(boolean val) { this.prunedByInfeasibility = val; }
+
+    public long getDepthFirstPriority() { return depthFirstPriority; }
+    public void setDepthFirstPriority(long priority) { this.depthFirstPriority = priority; }
 
     public double[] getSolution() { return solution; }
     public void setSolution(double[] sol) { this.solution = sol; }

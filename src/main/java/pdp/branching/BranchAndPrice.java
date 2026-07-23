@@ -56,6 +56,7 @@ public class BranchAndPrice {
 
     // Node counter
     private int nextNodeId;
+    private long nextDepthFirstPriority;
     private int exploredNodes;
     private int prunedByBound;
     private int prunedByInfeasibility;
@@ -89,6 +90,7 @@ public class BranchAndPrice {
         this.bestIntegerObjective = Double.MAX_VALUE;
         this.bestIntegerColumns = new ArrayList<>();
         this.nextNodeId = 0;
+        this.nextDepthFirstPriority = 0L;
         this.exploredNodes = 0;
         this.prunedByBound = 0;
         this.prunedByInfeasibility = 0;
@@ -138,8 +140,11 @@ public class BranchAndPrice {
         if (strategy == NodeSelectionStrategy.DEPTH_FIRST) {
             return (a, b) -> {
                 int depthOrder = Integer.compare(b.getDepth(), a.getDepth());
-                return depthOrder != 0
-                        ? depthOrder : Integer.compare(b.getNodeId(), a.getNodeId());
+                if (depthOrder != 0) return depthOrder;
+                int priorityOrder = Long.compare(
+                        b.getDepthFirstPriority(), a.getDepthFirstPriority());
+                return priorityOrder != 0
+                        ? priorityOrder : Integer.compare(a.getNodeId(), b.getNodeId());
             };
         }
         return (a, b) -> Double.compare(a.getLpObjective(), b.getLpObjective());
@@ -153,6 +158,7 @@ public class BranchAndPrice {
         bestIntegerObjective = Double.MAX_VALUE;
         bestIntegerColumns = new ArrayList<>();
         nextNodeId = 0;
+        nextDepthFirstPriority = 0L;
         exploredNodes = 0;
         prunedByBound = 0;
         prunedByInfeasibility = 0;
@@ -696,6 +702,7 @@ public class BranchAndPrice {
 
         // Left child
         BranchNode leftChild = new BranchNode(nextNodeId++, parentNode.getDepth() + 1, parentNode);
+        leftChild.setDepthFirstPriority(nextDepthFirstPriority++);
         leftChild.addBranchingRule(rules.get(0));
         leftChild.setColumns(new ArrayList<>(parentNode.getColumns()));
         leftChild.setLpObjective(parentNode.getLpObjective());
@@ -704,6 +711,7 @@ public class BranchAndPrice {
 
         // Right child
         BranchNode rightChild = new BranchNode(nextNodeId++, parentNode.getDepth() + 1, parentNode);
+        rightChild.setDepthFirstPriority(nextDepthFirstPriority++);
         rightChild.addBranchingRule(rules.get(1));
         rightChild.setColumns(new ArrayList<>(parentNode.getColumns()));
         rightChild.setLpObjective(parentNode.getLpObjective());
@@ -1047,6 +1055,8 @@ public class BranchAndPrice {
             int parentNodeId,
             int depth,
             int branchingRuleCount,
+            Boolean upBranch,
+            long depthFirstPriority,
             int stageACalls,
             int stageBCalls,
             int cgPasses,
@@ -1096,11 +1106,16 @@ public class BranchAndPrice {
             BidirectionalLabelingSolver.PricingResult last =
                     result.hasCurrentRmpSolution()
                             ? result.getLastPricingResult() : null;
+            List<BranchingRule> rules = node.getBranchingRules();
+            Boolean upBranch = rules.isEmpty()
+                    ? null : !rules.get(rules.size() - 1).isLeftBranch();
             return new NodeRunStats(
                     node.getNodeId(),
                     node.getParent() == null ? -1 : node.getParent().getNodeId(),
                     node.getDepth(),
                     node.getBranchingRules().size(),
+                    upBranch,
+                    node.getDepthFirstPriority(),
                     summary.stageACalls,
                     summary.stageBCalls,
                     summary.cgPasses,

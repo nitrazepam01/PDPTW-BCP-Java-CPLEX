@@ -334,6 +334,8 @@ public class Verify {
 
         int validationFailures = checkIntegerIncumbentValidationContract();
         if (validationFailures > 0) return validationFailures;
+        int depthFirstFailures = checkDepthFirstUpBranchPreference();
+        if (depthFirstFailures > 0) return depthFirstFailures;
 
         PDPTWInstance instance = buildFractionalThreeRequestInstance();
         pdp.branching.BranchAndPrice bap = new pdp.branching.BranchAndPrice(
@@ -455,6 +457,35 @@ public class Verify {
                 + checkCutAwareFractionalChildTreeCertificate()
                 + checkDefaultCapSrSeparationChildInheritanceCertificate()
                 + checkSetOutflowFractionalTreeCertificate();
+    }
+
+    private static int checkDepthFirstUpBranchPreference() {
+        Map<String, String> old = new LinkedHashMap<>();
+        setProperty(old, "pdp.branching.nodeSelection", "DEPTH_FIRST");
+        BranchAndPrice.BranchAndPriceResult result;
+        try {
+            PDPTWInstance instance = buildFractionalThreeRequestInstance();
+            BranchAndPrice bap = new BranchAndPrice(instance, null, 2, 30.0);
+            bap.setEnableCuts(false);
+            bap.setUseNGRoutes(false);
+            result = bap.solve();
+        } finally {
+            restoreProperties(old);
+        }
+        List<BranchAndPrice.NodeRunStats> runs = result.getNodeRuns();
+        boolean valid = runs.size() >= 2
+                && runs.get(0).depth() == 0
+                && runs.get(1).depth() == 1
+                && Boolean.TRUE.equals(runs.get(1).upBranch())
+                && runs.get(1).depthFirstPriority() > runs.get(0).depthFirstPriority();
+        if (valid) {
+            System.out.printf("[OK] depth-first branch order: >= child first "
+                            + "(node=%d priority=%d)%n",
+                    runs.get(1).nodeId(), runs.get(1).depthFirstPriority());
+            return 0;
+        }
+        System.out.println("[FAIL] depth-first >= branch preference: " + runs);
+        return 1;
     }
 
     /**
